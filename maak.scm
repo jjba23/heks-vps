@@ -268,7 +268,7 @@
   "Run the Veritas unit suites in separate Guile processes."
   (let ((veritas (veritas-source-directory))
         (specs '("cve-security-spec" "render-spec" "install-spec"
-                 "root-paths-spec")))
+                 "root-paths-spec" "provision-spec")))
     (for-each
      (lambda (spec)
        (log-info "Running ~a" spec)

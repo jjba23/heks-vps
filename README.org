@@ -197,7 +197,7 @@ The unit tests use Veritas.  With Guile and Veritas site files on the load
 path:
 
 #+begin_src sh
-for spec in cve-security-spec render-spec install-spec root-paths-spec; do
+for spec in cve-security-spec render-spec install-spec root-paths-spec provision-spec; do
   GUILE_AUTO_COMPILE=0 guile --no-auto-compile \
     -L src -L test -L /usr/share/guile/site/3.0 \
     -c "((@ (veritas unit $spec) spec))"
