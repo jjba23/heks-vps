@@ -4,6 +4,12 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.2.0 — 2026-12-15
+- **Certbot and HTTPS:** fresh hosts now serve ACME challenges over HTTP, request initial certificates during `apply`, then activate the full TLS config. Add `heks-vps certbot status|request|renew`, staging/dry-run/certificate selection, certificate directory and staging settings, a directory deploy hook, a staging guard for existing production certificates, and stale-PID recovery.
+- **Provisioning and ownership:** fix root-only ownership for accounts, clone handoff, GFS and Icecast paths; keep the checkout root-owned; harden auto-upgrade, ISO options and failures, target disk and initramfs handling.
+- **Maintainability:** share the certbot argv builder and nginx activation script, share common nginx config lines, remove the unused reload script, and add CLI tests for root checks, certificate selection, unknown names, status and renewal flags.
+- **Docs and tests:** update the README and deployment, configuration, testing and ISO docs; add root-path and certbot coverage.
+
 * v3.1.0 — 2026-12-15
 - **Runtime and ownership hardening:** `create-accounts` now fixes ownership for `/etc/byggsteg`, the clone root, the GFS marker directory, the Icecast directories and keeps the checkout root-owned; `clone-applications` hands cloned project directories to the admin user; recursive ownership changes skip symlinks.
 - **Upgrades and backups:** `auto-upgrade` runs as root against the root-owned checkout, keeping the admin/root trust boundary. Backup and prune jobs follow `backup-projects`, including a generic checkout fallback, with strict project-name validation. GFS writes its success marker only after clean runs, detects checksum-copy failures, uses the shared atomic writer, and accepts `--root=DIR` and `--ssh=ALIAS`.
