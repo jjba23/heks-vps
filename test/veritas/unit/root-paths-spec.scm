@@ -612,7 +612,7 @@
                       "-c" (string-append work "/cache")
                       "-H" (string-append work "/host-cache")
                       "-p" "guile" "-S" "dhcpcd" "-C" "heks.auto=1"
-                      "-T" "heks-vps provision"
+                      "-T" (format #f "heks-vps provision ~a" (iso-version))
                       "-r" "https://repo.example/current")
                 #:got build-call
                 #:name "void-mklive receives the resolved paths and options")

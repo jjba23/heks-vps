@@ -37,7 +37,7 @@ renders and builds an unattended provisioning ISO with `void-mklive`.
 ./bin/heks-vps render /etc/nginx/nginx.conf
 ./bin/heks-vps stage --root /tmp/heks-vps-stage
 ./bin/heks-vps iso render /tmp/heks-vps-iso
-sudo ./bin/heks-vps iso build --output dist/heks-vps.iso --ssh-key ~/.ssh/id_ed25519.pub
+sudo ./bin/heks-vps iso build --ssh-key ~/.ssh/id_ed25519.pub  # dist/heks-vps-<version>.iso
 ./bin/heks-vps version
 #+end_src
 
@@ -114,7 +114,7 @@ maak check               # tests, module loads/parse, render/ISO smoke checks, v
 maak render              # list the install plan (placeholders if no secrets)
 maak stage               # stage under /tmp/heks-vps-stage with fixture secrets
 maak iso-render          # render the ISO include tree
-sudo maak iso-build -- --output dist/heks-vps.iso --ssh-key ~/.ssh/id_ed25519.pub
+sudo maak iso-build -- --ssh-key ~/.ssh/id_ed25519.pub  # dist/heks-vps-<version>.iso
 maak secrets bootstrap   # generate the radio passwords
 maak audit               # run the CVE/security audit
 maak version-check       # check prelude.scm and CHANGELOG.org agree

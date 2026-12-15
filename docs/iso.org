@@ -25,9 +25,33 @@ The tree contains:
   and repository.
 - `/heks-vps/authorized_keys`, the SSH public keys from `ssh-authorized-keys`
   plus any keys passed with `--ssh-key`.
+- `/heks-vps/iso-version`, the tree this medium was built from.
 
 The live service runs only when the kernel command line contains
 `heks.auto=1`.
+
+* Which tree the ISO came from
+
+An ISO is named and stamped after the checkout that built it, the way the
+heks-linux media are.  `git describe --tags --dirty` answers with the tag on
+a release (`v3.2.2`), with `<tag>-<commits>-g<hash>` after it
+(`v3.2.2-4-gc5a6f35`) and with a `-dirty` suffix for a modified tree; the
+leading `v` is dropped and anything a filename cannot hold becomes a hyphen.
+A checkout with no git, or with no tags in it, falls back to the version in
+`src/heks-vps/prelude.scm`.
+
+That version is in three places:
+
+- the ISO's name, `dist/heks-vps-<version>.iso`, unless `--output` says
+  otherwise;
+- the `void-mklive` title `heks-vps provision <version>`, which the boot menu
+  and the medium's label show;
+- `/heks-vps/iso-version` on the live system, which the provision service
+  reads and logs when it starts: `provision: starting unattended install
+  (uefi=#t, iso=3.2.2)`.
+
+So a booted medium or a `dist/` directory full of ISOs says which tree each
+one came from, and a name is never a claim its contents do not meet.
 
 * Building the ISO
 
@@ -36,7 +60,6 @@ and the host tools that `void-mklive` uses:
 
 #+begin_src sh
 sudo ./bin/heks-vps iso build \
-  --output dist/heks-vps.iso \
   --disk auto \
   --after reboot \
   --ssh-key ~/.ssh/id_ed25519.pub
@@ -51,7 +74,7 @@ Options:
 
 | Option | Meaning |
 |--------+---------|
-| `-o`, `--output FILE` | Output ISO path, default `dist/heks-vps.iso`. |
+| `-o`, `--output FILE` | Output ISO path, default `dist/heks-vps-<version>.iso` - the version being `git describe --tags --dirty`. |
 | `--disk DEVICE` | Target disk on the new machine, default `auto`.  Auto skips loop, ram, CD-ROM and removable devices and picks a fixed disk of at least 4 GiB. |
 | `--repository URL` | Void XBPS repository for the target. |
 | `--ssh-key FILE` | Add a public key (repeatable) for root and the admin user. |

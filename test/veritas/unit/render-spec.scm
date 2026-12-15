@@ -591,6 +591,12 @@
                             get-string-all)))
                 (assert-true (contains? keys ssh-key)
                   #:name "The SSH key is included"))
+              (assert-equal
+                #:expect (format #f "~a\n" (iso-version))
+                #:got (call-with-input-file
+                          (string-append root "/heks-vps/iso-version")
+                        get-string-all)
+                #:name "The ISO records the tree it was built from")
               (assert-true
                (file-exists? (string-append
                               root "/usr/local/share/heks-vps/bin/heks-vps"))
@@ -639,9 +645,60 @@
           (assert-equal #:expect 2
             #:got (build-iso-command (list "--after" "nonsense"))
             #:name "A bad --after value is rejected")
-          (assert-equal #:expect 2
-            #:got (build-iso-command (list "--bogus"))
-            #:name "An unknown option is rejected"))))
+                     (assert-equal #:expect 2
+                      #:got (build-iso-command (list "--bogus"))
+                      #:name "An unknown option is rejected"))))
+              (test "ISO Artefact Version Carries the Tree's Tag or Commit"
+                (assert-equal #:expect "5.6.0"
+                  #:got (iso-artefact-version "v5.6.0")
+                  #:name "A tag's leading v is the tag's spelling, not the version's")
+                (assert-equal #:expect "5.5.8"
+                  #:got (iso-artefact-version "5.5.8")
+                  #:name "A tag written without a v is taken as it is")
+                (assert-equal #:expect "5.6.0-3-gbe1de47"
+                  #:got (iso-artefact-version "v5.6.0-3-gbe1de47")
+                  #:name "A build after a tag says how far after it is")
+                (assert-equal #:expect "5.6.0-dirty"
+                  #:got (iso-artefact-version "v5.6.0-dirty")
+                  #:name "A modified tree says so")
+                (assert-equal #:expect "nightly-2026-01"
+                  #:got (iso-artefact-version "vnightly/2026-01")
+                  #:name "A character a filename cannot hold becomes a hyphen")
+                (assert-equal #:expect #f #:got (iso-artefact-version "")
+                  #:name "An empty answer has no version")
+                (assert-equal #:expect #f #:got (iso-artefact-version #f)
+                  #:name "A missing answer has no version")
+                (let ((base (make-temporary-directory "heks-vps-iso-version")))
+                  (dynamic-wind
+                    (lambda () #t)
+                    (lambda ()
+                      (let ((tagged (string-append base "/tagged"))
+                            (plain (string-append base "/plain")))
+                        (core:mkdir-p (string-append tagged "/.git"))
+                        (core:mkdir-p plain)
+                                      ;; asked of a real git: without one on PATH there is no
+                                      ;; describe answer to read, which is the fallback case.
+                                                    (when (rt:find-in-path "git")
+                                                      (assert-equal #:expect "3.2.2-4-gabc1234"
+                                                        #:got (iso-git-version
+                                                               #:directory tagged
+                                                               #:runner (lambda (argv)
+                                                                          (values 0 (string-append
+                                                                                     "v3.2.2-4-gabc1234\n"))))
+                                                        #:name "git describe's answer names the ISO's tree")
+                                                      (assert-equal #:expect #f
+                                                        #:got (iso-git-version
+                                                               #:directory tagged
+                                                               #:runner (lambda (argv) (values 128 "")))
+                                                        #:name "A failed describe gives no version"))
+                        (assert-equal #:expect #f
+                          #:got (iso-git-version #:directory plain)
+                          #:name "A directory that is not a checkout has no version")
+                        (parameterize ((iso-version "3.2.2-4-gabc1234"))
+                          (assert-equal #:expect "dist/heks-vps-3.2.2-4-gabc1234.iso"
+                            #:got (iso-default-output)
+                            #:name "The default ISO name carries the version"))))
+                    (lambda () (remove-directory-tree base)))))
     (test "Read-Only Render Works Without Secrets"
       (let ((directory (make-temporary-directory "heks-vps-no-secrets")))
         (dynamic-wind
