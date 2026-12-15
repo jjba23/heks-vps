@@ -65,6 +65,7 @@ read from `/mnt/wolkenschlosslagerung`.  State lives in
 | disk report | hourly at minute 7 | `/etc/heks-vps/jobs/disk-report.scm` |
 | XBPS cache/orphan cleanup | Sunday 03:00 | `/etc/heks-vps/jobs/xbps-clean.scm` |
 | Nix GC (optional, skipped when nix is absent) | Sunday 03:30 | `/etc/heks-vps/jobs/nix-gc.scm` |
+| Guix GC (optional, skipped when guix is absent) | Sunday 04:00 | `/etc/heks-vps/jobs/guix-gc.scm` |
 | verify backups | Sunday 04:00 | `/etc/heks-vps/jobs/verify-backups.scm` |
 | Podman prune | Saturday 04:00 | `/etc/heks-vps/jobs/podman-prune.scm` |
 | user cache cleanup | Saturday 04:30 | `/etc/heks-vps/jobs/cache-clean.scm` |
@@ -78,6 +79,74 @@ Output goes to `/var/log/heks-vps/<job>.log`.  Each job is a Guile script
 calling `(heks-vps maintenance-runtime)`.  `xbps-clean.scm` runs
 `xbps-remove -y -O -O`, `xbps-remove -y -o`, and publishes
 `heks_vps_xbps_cache_bytes` and `heks_vps_xbps_clean_timestamp_seconds`.
+The hourly disk report measures `/nix` and `/gnu` beside the backups and the
+caches, so a store that grows shows up in `heks_vps_dir_bytes` before it
+fills the disk.
+
+* Nix and Guix
+
+Two switches in `(heks-vps settings)` decide whether the host carries the
+package stores, and `(heks-vps stores)` renders what Void's packages do not
+bring.
+
+Nix (`enable-nix?`, on by default): Void's `nix` package is installed from
+XBPS.  It ships `/etc/sv/nix-daemon`, the `nixbld` group and the store
+directories its own install script creates.  This tree adds:
+
+- `/etc/nix/nix.conf`, rendered from the settings: `experimental-features =
+  nix-command flakes`, `build-users-group = nixbld`, `trusted-users` with
+  root, the admin and the runner, the `substituters` list,
+  `auto-optimise-store = true`, and the sandbox setting - false by default,
+  because a VPS kernel does not guarantee unprivileged user namespaces and a
+  daemon that insists on sandboxing where they are refused builds nothing.
+- the `nix-daemon` enable link in `/etc/runit/runsvdir/default`.
+- the `nix-gc` maintenance job (`nix-collect-garbage -d`, falling back to
+  `nix-store --gc`).
+
+Guix (`enable-guix?`, off by default): Void's repository carries no guix, so
+`install-guix.scm` fetches `guix-binary-<guix-version>.x86_64-linux.tar.xz`
+from ftp.gnu.org, checks it against `guix-binary-checksum`, unpacks it into
+`/gnu` and `/var/guix`, creates the `guixbuild` group and the ten
+`guix-builder<N>` accounts, authorises the substitute servers' signing keys
+and links `guix` and `guix-daemon` into `/usr/local/bin`.  Guix's binary
+installation writes a systemd unit and a sysvinit script, neither of which
+Void has, so this tree also renders `/etc/sv/guix-daemon/run` and enables it,
+and `/etc/profile.d/heks-vps-guix.sh` exports `GUIX_LOCPATH` from the
+`/var/lib/heks-vps/guix/profile` profile once the admin has installed
+`glibc-locales` there:
+
+#+begin_src sh
+guix install --profile=/var/lib/heks-vps/guix/profile glibc-locales
+guix pull
+#+end_src
+
+`guix-gc.scm` collects the store weekly and says so in its log when Guix is
+not installed.  `/nix/store` and `/gnu/store` are checked by
+`create-accounts.scm` against `root:nixbld` and `root:guixbuild`: a store
+whose group is wrong is a build that runs as root.
+
+* The collection's own tools
+
+Maak, sift, mutastructura and bewaking are the author's programs and Void's
+repository carries none of them (the `sift` Void does carry is a different
+program with the same name).  `packaging/void/<name>/template` is the xbps-src
+recipe of each and the one place its release is named: `heks-vps apply` reads
+`version`, `distfiles` and `checksum` out of it through
+`(heks-vps packages)` and `install-tools.scm` fetches that archive, verifies
+the digest, copies the Guile modules into `/usr/local/share/guile/site/3.0`
+and the launcher into `/usr/local/bin`, rewriting the launcher's load path
+where it looked for its sources beside itself in a checkout.
+
+A Void host that would rather have them as packages copies the template into
+a `void-packages` checkout and builds it with `xbps-src pkg <name>`; the
+`depends` line names what the distribution must provide.  Void carries no
+`guile-dbi`, `guile-gcrypt` or `guile-uuid`, so `mutastructura` and
+`bewaking` install but only run once those libraries are on Guile's load
+path - `maak` and `sift` need nothing beyond guile.
+
+A tool whose launcher is already on `PATH` is left alone: a machine that
+already has one from a distribution package or a Guix profile is not a
+machine that needs a second copy.
 
 * Application daemons and PostgreSQL
 
@@ -91,8 +160,9 @@ corresponding checkout under `/etc/byggsteg/job-clone/<project>/trunk`:
 The Byggsteg environment sets `BYGGSTEG_CONTAINER_RUNTIME=podman`,
 `BYGGSTEG_CONTAINER_USER=byggsteg-runner`, `CARGO_INCREMENTAL=0`,
 `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`, with umask 002
-and group `users`.  `maak` is installed from the pinned release archive by
-`/etc/heks-vps/jobs/install-maak.scm` into `/usr/local`.
+and group `users`.  `maak` - with `sift`, `mutastructura` and `bewaking` - is installed from its
+pinned release archive by `/etc/heks-vps/jobs/install-tools.scm` into
+`/usr/local`.
 
 PostgreSQL uses `/etc/postgresql/heks-vps.conf`, `/etc/postgresql/pg_hba.conf`
 and data directory `/var/lib/postgresql/heks-vps`, initialized on first start

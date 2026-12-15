@@ -129,7 +129,8 @@
                                   "tempo" "alloy" "podman-api-joe"
                                   "podman-api-byggsteg-runner"))
                       (links '("sshd" "crond" "socklog-unix" "nanoklogd"
-                               "openntpd" "dbus" "elogind" "dhcpcd")))
+                               "openntpd" "dbus" "elogind" "dhcpcd"
+                               "nix-daemon")))
                   (for-each
                    (lambda (name)
                      (assert-true
@@ -243,6 +244,58 @@
                                         commands)
                                 #t #f)
                       #:name "No initial certificate command is queued"))))
+              (test "The Collection Tools and the Nix Store Are Staged"
+                (assert-true
+                 (file-exists?
+                  (format #f "~a/etc/heks-vps/jobs/install-tools.scm" root))
+                 #:name "The collection tool job is staged")
+                (assert-equal #:expect #f
+                  #:got (file-exists?
+                         (format #f "~a/etc/heks-vps/jobs/install-maak.scm" root))
+                  #:name "The maak-only job is gone")
+                (assert-true
+                 (contains?
+                  (read-all (format #f "~a/etc/heks-vps/jobs/install-tools.scm" root))
+                  "\"maak\"")
+                 #:name "The tool job names maak")
+                (assert-true
+                 (contains? (read-all (format #f "~a/etc/nix/nix.conf" root))
+                            "experimental-features = nix-command flakes")
+                 #:name "The Nix configuration is staged")
+                (assert-equal #:expect "/etc/sv/nix-daemon"
+                  #:got (readlink
+                         (format #f "~a/etc/runit/runsvdir/default/nix-daemon" root))
+                  #:name "The nix-daemon service is enabled")
+                (assert-equal #:expect #f
+                  #:got (file-exists?
+                         (format #f "~a/etc/heks-vps/jobs/install-guix.scm" root))
+                  #:name "Guix is not staged while `enable-guix?' is off"))
+              (test "A Host With Guix Stages Its Service and Installer"
+                (let ((guix-root (string-append fixture "/guix-stage")))
+                  (parameterize ((set:secrets-directory secrets)
+                                 (set:enable-guix? #t))
+                    (stage-plan! (install-plan) #:root guix-root))
+                  (assert-true
+                   (file-exists?
+                    (format #f "~a/etc/heks-vps/jobs/install-guix.scm" guix-root))
+                   #:name "The Guix installer job is staged")
+                  (assert-true
+                   (file-exists? (format #f "~a/etc/sv/guix-daemon/run" guix-root))
+                   #:name "The guix-daemon run script is staged")
+                  (assert-equal #:expect "/etc/sv/guix-daemon"
+                    #:got (readlink
+                           (format #f "~a/etc/runit/runsvdir/default/guix-daemon"
+                                   guix-root))
+                    #:name "The guix-daemon service is enabled")
+                  (assert-true
+                   (contains? (read-all
+                               (format #f "~a/etc/profile.d/heks-vps-guix.sh" guix-root))
+                              "GUIX_LOCPATH")
+                   #:name "The login shell gets the store's locales")
+                  (assert-true
+                   (guile-syntax-ok?
+                    (format #f "~a/etc/sv/guix-daemon/run" guix-root))
+                   #:name "The daemon run script parses as Guile")))
               (test "The CLI Wrapper Points at the Checkout"
                 (assert-true
                  (contains? (read-all (format #f "~a/usr/local/bin/heks-vps" root))

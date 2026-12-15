@@ -26,6 +26,7 @@
             current-epoch
             escape-label
             first-token-number
+            string-replace-all
             read-file-safe
             read-lines-safe
             read-first-line
@@ -96,6 +97,24 @@
             ((#\newline) "\\n")
             (else (string character))))
         (string->list (or text "")))))
+
+(define (string-replace-all text from to)
+  "Replace every occurrence of FROM in TEXT with TO.
+
+The needle is literal text rather than a pattern, because it is a piece of a
+launcher's own source: a path with a dot in it - `$here/../src' - is not a
+regular expression, and reading it as one would replace the wrong line."
+  (let ((from-length (string-length from)))
+    (if (or (string-null? from) (string-null? (or text "")))
+        (or text "")
+        (let loop ((position 0) (pieces '()))
+          (let ((hit (string-contains text from position)))
+            (if hit
+                (loop (+ hit from-length)
+                      (cons (string-append (substring text position hit) to)
+                            pieces))
+                (apply string-append
+                       (reverse (cons (substring text position) pieces)))))))))
 
 (define (read-file-safe path)
   "Return PATH's contents, or the empty string when it cannot be read."
@@ -386,10 +405,17 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 (define default-gfs-marker-directory "/var/lib/heks-vps/gfs")
 
 (define (disk-report-directories backup-root)
+  "Return the directories the hourly disk report measures.
+
+The two package stores are in the list whether or not this host has them: a
+path that is not there is skipped, and a store that appears later is measured
+without a second edit.  A store that fills a disk is the one growth in this
+list that has no ceiling of its own - backups are retained, caches are cleaned,
+`/nix' and `/gnu' only grow until something collects them."
   (append '("/var/lib/prometheus" "/var/lib/loki" "/var/lib/tempo"
             "/var/lib/alloy" "/var/lib/grafana" "/var/log"
             "/etc/byggsteg/job-clone" "/root/.cache" "/root/.m2"
-            "/home/joe/.cache" "/var/cache/xbps")
+            "/home/joe/.cache" "/var/cache/xbps" "/nix" "/gnu")
           (list backup-root)))
 
 ;;; core.scm ends here

@@ -35,6 +35,7 @@
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
+  #:use-module (heks-vps packages)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps provision)
   #:use-module ((heks-vps runtime) #:prefix rt:)
@@ -371,7 +372,13 @@ nothing and is not an error."
                                      "-I" include
                                      "-c" cache
                                      "-H" host-cache
-                                     "-p" "guile"
+                                     ;; One argument: `void-mklive' splits the
+                                     ;; package list on whitespace.  Guile runs
+                                     ;; the live provisioning service and the
+                                     ;; rest is the console a medium that boots
+                                     ;; with a driver problem is rescued with -
+                                     ;; see `live-packages'.
+                                     "-p" (string-join (live-packages) " ")
                                      "-S" "dhcpcd"
                                      "-C" "heks.auto=1"
                                      "-T" (format #f "heks-vps provision ~a"

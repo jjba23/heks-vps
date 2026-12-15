@@ -77,8 +77,19 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
      `byggsteg-runner`, `backer-upper`, service accounts) and fixes directory
      ownership: the checkout stays owned by root, and the GFS marker
      directory is handed to `backer-upper`.
-   - `xbps-install -S --yes <packages>` installs the Void package list.
-   - `install-maak.scm` installs the pinned `maak` release into `/usr/local`.
+   - `xbps-install -S --yes <packages>` installs the Void package list: the
+     server packages, the console tools (`bat`, `btop`, `direnv`, `fd`, `fzf`,
+     `less`, `mg`, `yq`, `github-cli`, `nftables`, ...) and the development
+     toolchain (`gcc`, `cargo`, `rust`, `llvm`, `ninja`, `pandoc`,
+     `pkg-config`, `guile`, and `nix` when `enable-nix?`).
+   - `install-tools.scm` installs the collection's own tools - `maak`, `sift`,
+     `mutastructura` and `bewaking` - into `/usr/local` from the release
+     archives their `packaging/void/<name>/template` names, verified against
+     the checksum in that template.
+   - `install-guix.scm` (only when `enable-guix?` is true) unpacks Guix's
+     binary installation into `/gnu` and `/var/guix`, creates the `guixbuild`
+     accounts and authorises the substitute keys.  The `guix-daemon` service
+     this tree renders is what starts the daemon.
    - `install-monitoring.scm` (when monitoring and tarball installation are
      enabled) installs pinned Prometheus, Loki, Grafana, Alloy and Tempo
      binaries with SHA-256 checks, and installs `node_exporter` from XBPS.

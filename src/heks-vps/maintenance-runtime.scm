@@ -28,6 +28,7 @@
   #:export (disk-report
             xbps-clean
             nix-gc
+            guix-gc
             podman-prune
             cache-clean
             tmp-clean
@@ -197,6 +198,27 @@
         (else
          (format #t "nix is not installed, skipped~%")))
        0))))
+
+(define* (guix-gc #:key (log-file "/var/log/heks-vps/guix-gc.log"))
+  "Collect the Guix store's garbage, or say that Guix is not installed.
+
+`guix gc' is the store's own collector: it deletes every path no root points
+at.  It answers through the same daemon a build does, so a host whose daemon is
+not running reports a failure here rather than deleting nothing quietly - which
+is the sentence a person needs, because a store that grows is a disk that fills."
+  (rt:run-job
+   log-file
+   (lambda ()
+     (format #t "== guix store =================================================~%")
+     (let ((guix (or (core:find-in-path "guix")
+                     (and (core:file-executable? "/usr/local/bin/guix")
+                          "/usr/local/bin/guix"))))
+       (if (not guix)
+           (format #t "guix is not installed, skipped~%")
+           (let ((status (rt:run-command (list guix "gc"))))
+             (unless (zero? status)
+               (format #t "guix gc failed (exit ~a)~%" status)))))
+     0)))
 
 (define* (podman-prune #:key
                        (log-file "/var/log/heks-vps/podman-prune.log")

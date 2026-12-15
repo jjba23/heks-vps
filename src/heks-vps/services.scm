@@ -27,6 +27,7 @@
   #:use-module (heks-vps containers)
   #:use-module (heks-vps monitoring)
   #:use-module (heks-vps firewall)
+  #:use-module (heks-vps stores)
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (app-daemons
             package-services
@@ -156,15 +157,30 @@ ClientAliveCountMax 3
    (if (set:enable-monitoring?)
        (monitoring-service-scripts)
        '())
+   ;; Guix has no runit service of its own: the binary installation writes a
+   ;; systemd unit and a sysvinit script, and Void has neither init.  The
+   ;; daemon is a service this tree renders, so it is supervised like the
+   ;; rest of them.
+   (if (set:enable-guix?)
+       (list (cons "guix-daemon" (guix-daemon-run-script)))
+       '())
    (podman-api-service-scripts)))
 
 (define (runit-run-script name)
   (let ((entry (assoc name (service-run-scripts))))
     (and entry (cdr entry))))
 
-;; Package services that come with their own /etc/sv directory.
-(define package-services
-  '("sshd" "crond" "socklog-unix" "nanoklogd" "openntpd" "dbus" "elogind" "dhcpcd"))
+;; Package services that come with their own /etc/sv directory.  Void's nix
+;; package ships /etc/sv/nix-daemon with the nixbld accounts and the store
+;; directories its install script creates, so a host that installs nix has the
+;; service already and only needs it enabled.  A host with `enable-nix?' off
+;; has no such directory, and a link to one that does not exist is a service
+;; runsv reports as missing on every boot.
+(define (package-services)
+  "Return the package services this host enables."
+  (append '("sshd" "crond" "socklog-unix" "nanoklogd" "openntpd" "dbus"
+            "elogind" "dhcpcd")
+          (if (set:enable-nix?) '("nix-daemon") '())))
 
 ;;; ====== Plan entries ======
 
@@ -186,7 +202,7 @@ ClientAliveCountMax 3
           (map (lambda (name)
                  (symlink-entry (format #f "/etc/runit/runsvdir/default/~a" name)
                                 (format #f "/etc/sv/~a" name)))
-               package-services)))
+               (package-services))))
     (append
      service-entries
      package-links

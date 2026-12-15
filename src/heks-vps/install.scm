@@ -15,8 +15,9 @@
 ;; installed next to the runtime library under /etc/heks-vps/lib/heks-vps.
 ;; Commands are argv lists, never shell strings.  Accounts and directory
 ;; ownership are created first, then packages, the pinned monitoring
-;; binaries and the maak task runner are installed, host identity is
-;; applied and the services are restarted.
+;; binaries and the collection's own tools - maak, sift, mutastructura and
+;; bewaking - are installed, host identity is applied and the services are
+;; restarted.
 
 ;;; Code:
 
@@ -41,8 +42,9 @@
   #:use-module (heks-vps host)
   #:use-module (heks-vps apps)
   #:use-module (heks-vps services)
+  #:use-module (heks-vps stores)
   #:export (accounts-script
-            install-maak-script
+            install-tools-script
             cli-wrapper-text
             install-entries
             install-commands
@@ -66,10 +68,16 @@
                        (set:checkout-directory)
                        (set:gfs-marker-directory))))
 
-(define (install-maak-script)
-  (call-script 'runtime "install-maak"
-               (format #f "#:log-file ~s~%  #:version \"1.6.11\"~%  #:checksum \"df4480b36b12ee2819c062b22e71832c2d2915b18e57e6f80a0397b9629fb9f8\""
-                       (service-log-file 'install-maak))))
+(define (install-tools-script)
+  "Return the job script that installs the collection's own tools.
+
+The releases are the ones `packaging/void' names, read when this plan is
+rendered: the job carries them as literals, so the script on the host does not
+need the checkout to know what to fetch or what to check it against."
+  (call-script 'runtime "install-collection-tools"
+               (format #f "#:log-file ~s~%  #:tools '~s"
+                       (service-log-file 'install-tools)
+                       (collection-tool-specs))))
 
 (define (cli-wrapper-text)
   (scheme-script
@@ -81,7 +89,7 @@
 (define (restart-all-script)
   (let* ((services
           (append (map car (service-run-scripts))
-                  package-services)))
+                  (package-services))))
     (call-script 'runtime "restart-services"
                  (format #f "#:log-file ~s~%  #:services '~s"
                          (service-log-file 'restart-all)
@@ -115,8 +123,8 @@
     (file-entry "/etc/heks-vps/jobs/create-accounts.scm"
                 (accounts-script)
                 #:mode #o755)
-    (file-entry "/etc/heks-vps/jobs/install-maak.scm"
-                (install-maak-script)
+    (file-entry "/etc/heks-vps/jobs/install-tools.scm"
+                (install-tools-script)
                 #:mode #o755)
     (file-entry "/etc/heks-vps/jobs/restart-all.scm"
                 (restart-all-script)
@@ -132,7 +140,8 @@
     (command-entry (list "/etc/heks-vps/jobs/create-accounts.scm"))
     (let ((argv (install-packages-argv)))
       (command-entry (cons "/usr/bin/xbps-install" (cdr argv))))
-    (command-entry (list "/etc/heks-vps/jobs/install-maak.scm")))
+    (command-entry (list "/etc/heks-vps/jobs/install-tools.scm")))
+   (stores-commands)
    (if (and (set:enable-monitoring?) (set:install-monitoring-tarballs?))
        (list (command-entry
               (list "/etc/heks-vps/jobs/install-monitoring.scm")))
@@ -165,6 +174,7 @@
    firewall-entries
    sysctl-entries
    (host-entries)
+   (stores-entries)
    (apps-entries)
    (radio-entries)
    (jobs-entries)

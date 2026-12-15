@@ -56,6 +56,12 @@
             minimal-nginx?
             enable-monitoring?
             install-monitoring-tarballs?
+            enable-nix?
+            enable-guix?
+            nix-substituters
+            nix-sandbox?
+            guix-version
+            guix-binary-checksum
             checkout-directory
             domains-for
             domain-name))
@@ -139,6 +145,42 @@
 (define minimal-nginx? (make-parameter #f))
 (define enable-monitoring? (make-parameter #t))
 (define install-monitoring-tarballs? (make-parameter #t))
+
+;; Nix and Guix on the server.  Nix is on by default because Void packages it
+;; with the runit service, the nixbld accounts and the store directories the
+;; package's own install script creates, and because the maintenance job that
+;; collects the store's garbage is already there for a host that has one.  Guix
+;; is off by default: it is not in Void's repository, so having it means
+;; fetching Guix's own binary installation, verifying its signature and running
+;; a daemon that builds as the guixbuild accounts - a host that does not build
+;; with Guix should not carry that.  A host that wants neither sets both to #f
+;; and stays XBPS-only.
+(define enable-nix? (make-parameter #t))
+(define enable-guix? (make-parameter #f))
+
+;; What /etc/nix/nix.conf says about the Nix store.
+;;
+;; `nix-substituters' is where a build fetches prebuilt paths from: the public
+;; binary cache is the default, and the list is a parameter because a host that
+;; runs its own cache should not have to edit a rendered file.  `nix-sandbox?'
+;; is off: the sandbox is Linux user namespaces, and the kernel settings that
+;; give them to a process - `user.max_user_namespaces' above zero and an
+;; unrestricted unprivileged userns clone - are not what a stock Void kernel on
+;; a VPS guarantees.  A build that cannot sandbox fails loudly; a daemon
+;; configured to sandbox where the kernel refuses runs nothing at all.
+(define nix-substituters
+  (make-parameter '("https://cache.nixos.org")))
+(define nix-sandbox? (make-parameter #f))
+
+;; The Guix release the installer job fetches, and the digest of its binary
+;; installation.  Guix is not in Void's repository, so the tree downloads
+;; Guix's own `guix-binary-<version>.x86_64-linux.tar.xz' and checks it against
+;; this digest the way the monitoring binaries are pinned: a version and a
+;; sha256, both written down rather than asked for.
+(define guix-version (make-parameter "1.5.0"))
+(define guix-binary-checksum
+  (make-parameter
+   "aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817"))
 (define checkout-directory
   (make-parameter "/etc/byggsteg/job-clone/heks-vps/trunk"))
 

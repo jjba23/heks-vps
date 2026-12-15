@@ -34,6 +34,7 @@
   #:export (disk-report-script
             xbps-clean-script
             nix-gc-script
+            guix-gc-script
             podman-prune-script
             cache-clean-script
             tmp-clean-script
@@ -68,6 +69,10 @@
 (define (nix-gc-script)
   (maintenance-call "nix-gc"
                     (format #f "#:log-file ~s" (service-log-file 'nix-gc))))
+
+(define (guix-gc-script)
+  (maintenance-call "guix-gc"
+                    (format #f "#:log-file ~s" (service-log-file 'guix-gc))))
 
 (define* (podman-prune-script #:key (users core:default-podman-users))
   (maintenance-call
@@ -161,6 +166,10 @@
    (list "disk-report" "7 * * * *" "root" disk-report-script)
    (list "xbps-clean" "0 3 * * 0" "root" xbps-clean-script)
    (list "nix-gc" "30 3 * * 0" "root" nix-gc-script)
+   ;; Both store jobs are in the cron whether or not the host has the store:
+   ;; like `nix-gc' they say "not installed, skipped" and exit, and a job that
+   ;; appears only after a setting is flipped is a cron entry nobody looks for.
+   (list "guix-gc" "0 4 * * 0" "root" guix-gc-script)
    (list "verify-backups" "0 4 * * 0" "root" verify-backups-script)
    (list "podman-prune" "0 4 * * 6" "root" podman-prune-script)
    (list "cache-clean" "30 4 * * 6" "root" cache-clean-script)

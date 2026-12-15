@@ -1,0 +1,76 @@
+# Template file for 'sift'
+#
+# SPDX-License-Identifier: MIT
+# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+#
+# Copied from `sift`'s own tree (`packaging/void/template` at v1.46.5) so this
+# repository holds one copy of the recipe rather than following whatever
+# upstream is at today.  Void's repository carries a `sift' of its own - the
+# code search tool - which is a different program, so the name here is the
+# reason no xbps-install of `sift' would give a machine this one: the install
+# plan reads `version' and `checksum' out of this file and fetches that archive.
+#
+# Sift formats and lints Scheme, Emacs Lisp and Common Lisp and serves the same
+# analysis over the language server protocol.  It reads and writes source files
+# and nothing else, so guile is the whole dependency list: no JSON library, no
+# fibres, no C to link.  The editor halves under share/doc/sift are
+# documentation - an installed sift formats without them - which is why the Vim,
+# VS Code and Emacs files are files the package carries and not dependencies.
+pkgname=sift
+version=1.46.5
+revision=1
+depends="guile"
+# `guild' byte-compiles the modules at build time, and it ships with Guile.
+hostmakedepends="guile"
+short_desc="Dialect-aware formatter, linter and language server for Scheme, Emacs Lisp and Common Lisp"
+maintainer="Josep Bigorra <jjbigorra@gmail.com>"
+license="MIT"
+homepage="https://github.com/jjba23/sift"
+archs="x86_64* i686* aarch64* armv7l*"
+distfiles="${homepage}/archive/refs/tags/v${version}.tar.gz"
+checksum=ddd85b2ca6e1cf659cc2ba7f2192fe5915d95969ad1680f4b14a2ae0c34a7172
+
+# Guile reads a module from its site directory and its compiled form from the
+# site-ccache; with the `/usr' prefix this distribution installs under, those
+# are the two paths below.  They are Guile's own defaults rather than a guess.
+site_dir="usr/share/guile/site/3.0"
+ccache_dir="usr/lib/guile/3.0/site-ccache"
+
+do_build() {
+	# One module at a time, so a file that does not compile names itself
+	# rather than a loop.
+	local scm_file rel_path go_file
+
+	for scm_file in $(find src/sift -name '*.scm'); do
+		rel_path=${scm_file#src/}
+		go_file="ccache/${rel_path%.scm}.go"
+		mkdir -p "$(dirname "$go_file")"
+		guild compile -L src -o "$go_file" "$scm_file"
+	done
+}
+
+do_install() {
+	vinstall bin/sift 755 usr/bin
+	# In a checkout the launcher's load path is the sources beside it; installed
+	# there is no such directory, so the fallback names Guile's site directory.
+	# $SIFT_LOAD_PATH is left alone: a caller that sets it still wins.
+	sed -i 's|\$here/\.\./src|/usr/share/guile/site/3.0|' \
+		"${DESTDIR}/usr/bin/sift"
+
+	vmkdir "$site_dir"
+	vcopy src/sift "$site_dir"
+	vmkdir "$ccache_dir"
+	vcopy ccache/sift "$ccache_dir"
+
+	vlicense LICENSE
+	vinstall README.org 644 usr/share/doc/sift
+	# `docs', plural: sift 1.46.3 renamed the directory, and a template that
+	# still says `doc' is a build that fails at install time with a sentence
+	# about a file rather than about a rename.
+	vcopy docs usr/share/doc/sift
+	vcopy resources usr/share/doc/sift
+	# Editor support: files a reader copies into their own editor, never
+	# something the formatter loads.
+	vcopy emacs usr/share/doc/sift
+	vcopy editors usr/share/doc/sift
+}

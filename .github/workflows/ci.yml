@@ -51,8 +51,8 @@ jobs:
         run: |
           for module in settings core prelude plan nginx certbot firewall packages \
                         secrets gfs radio jobs maintenance containers cve \
-                        security monitoring services install host apps runtime \
-                        maintenance-runtime provision iso cli; do
+                        security monitoring services stores install host apps \
+                        runtime maintenance-runtime provision iso cli; do
             echo "Loading (heks-vps $module)"
             guile --no-auto-compile -L src -c "(use-modules (heks-vps $module))"
           done

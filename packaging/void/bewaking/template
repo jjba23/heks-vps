@@ -1,0 +1,75 @@
+# Template file for 'bewaking'
+#
+# SPDX-License-Identifier: MIT
+# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+#
+# The recipe for `bewaking`, written here because its tree packages itself for
+# Arch and Debian and not yet for Void.  Void's repository carries no bewaking,
+# so this file names the release the install plan fetches, and an xbps-src build
+# of it is that same release built by Void's own tool.
+#
+# Bewaking double-encrypts and decrypts data with a custom obfuscation step, and
+# provides a DSL for authorization, authentication and token generation, a
+# simple user permission system and a password-strength module, all usable from
+# Guile Scheme.  Its two dependencies outside Guile are the two halves of what
+# it stores: guile-gcrypt is the encryption and the hashing, and guile-uuid is
+# the identifier every generated key is filed under.  bash runs the launcher and
+# coreutils is the `dirname' and `readlink' it finds its prefix with.
+#
+# Neither guile-gcrypt nor guile-uuid is in Void's repository, and the second
+# has no Void package at all yet - the same gap bewaking's Debian control file
+# names.  A build of this template needs both first.
+pkgname=bewaking
+version=3.0.1
+revision=1
+depends="guile guile-gcrypt guile-uuid bash coreutils"
+# `guild' byte-compiles the modules at build time, and it ships with Guile.
+hostmakedepends="guile"
+# `guild compile' below reads the modules each file imports, so the libraries
+# they come from are needed at build time too: a package named only in
+# `depends' is installed for the install and not for the build, and the
+# compiler stops with `no code for module'.
+makedepends="guile-gcrypt guile-uuid"
+short_desc="Authentication and authorization library for Guile Scheme"
+maintainer="Josep Bigorra <jjbigorra@gmail.com>"
+license="MIT"
+homepage="https://github.com/jjba23/bewaking"
+archs="x86_64* i686* aarch64* armv7l*"
+distfiles="${homepage}/archive/refs/tags/v${version}.tar.gz"
+checksum=875580263c49102819a981c065ce62d84b786472fcd4b92439da8cb5eade9395
+
+# Guile reads a module from its site directory and its compiled form from the
+# site-ccache; with the `/usr' prefix this distribution installs under, those
+# are the two paths below.  They are Guile's own defaults rather than a guess.
+site_dir="usr/share/guile/site/3.0"
+ccache_dir="usr/lib/guile/3.0/site-ccache"
+
+do_build() {
+	# One module at a time, so a file that does not compile names itself
+	# rather than a loop.
+	local scm_file rel_path go_file
+
+	for scm_file in $(find src/bewaking -name '*.scm'); do
+		rel_path=${scm_file#src/}
+		go_file="ccache/${rel_path%.scm}.go"
+		mkdir -p "$(dirname "$go_file")"
+		guild compile -L src -o "$go_file" "$scm_file"
+	done
+}
+
+do_install() {
+	vinstall bin/bewaking 755 usr/bin
+	# In a checkout the launcher's load path is the sources beside it; installed
+	# there is no such directory, so the fallback names Guile's site directory.
+	# The quoting in the launcher is what this pattern is written against.
+	sed -i 's|load_path="\$here/src"|load_path="/usr/share/guile/site/3.0"|' \
+		"${DESTDIR}/usr/bin/bewaking"
+
+	vmkdir "$site_dir"
+	vcopy src/bewaking "$site_dir"
+	vmkdir "$ccache_dir"
+	vcopy ccache/bewaking "$ccache_dir"
+
+	vlicense LICENSE
+	vinstall README.org 644 usr/share/doc/bewaking
+}

@@ -44,8 +44,21 @@ parameters.  It is loaded before every command, so `render`, `stage`, `apply`,
 | `minimal-nginx?` | `#f` | When true, render only the core site, radio and monitoring vhosts. |
 | `enable-monitoring?` | `#t` | Render the monitoring stack and its entries. |
 | `install-monitoring-tarballs?` | `#t` | Download and verify pinned monitoring release archives on apply. |
+| `enable-nix?` | `#t` | Install Void's `nix`, render `/etc/nix/nix.conf` and enable `nix-daemon`.  `#f` keeps the host XBPS-only. |
+| `enable-guix?` | `#f` | Fetch Guix's binary installation, run `guix-daemon` and export `GUIX_LOCPATH`.  Off by default: Guix is not in Void's repository. |
+| `nix-substituters` | `("https://cache.nixos.org")` | The `substituters` line of `/etc/nix/nix.conf`. |
+| `nix-sandbox?` | `#f` | The `sandbox` setting; off because a VPS kernel does not guarantee user namespaces. |
+| `guix-version` | `1.5.0` | The Guix release the installer job fetches. |
+| `guix-binary-checksum` | sha256 of that archive | The digest the downloaded binary installation must have. |
 | `nginx-sites` | full site list | Domains that get vhosts and certificates; `:www` adds the `www.` alias. |
 | `backup-projects` | seven projects | Projects backed up locally and retained with GFS. |
+
+Nix and Guix are the two package stores a host may carry.  With both switches
+off the machine is XBPS-only: no store directory, no daemon and no `/etc/nix`.
+Nix is on by default because Void packages it with its runit service and its
+`nixbld` accounts; Guix is off because having it means downloading Guix's own
+binary installation and running a second daemon.  What each switch renders is
+in [[file:operations.org][operations]].
 
 `nginx-sites` maps domains to blocks: the two main domains are static sites;
 `byggsteg`, `lucidplan`, `torikomi`, `api.symbanta`, `grafana`, `prometheus`,

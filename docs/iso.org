@@ -30,6 +30,21 @@ The tree contains:
 The live service runs only when the kernel command line contains
 `heks.auto=1`.
 
+* What the medium installs from Void
+
+`void-mklive` is handed the package list `(heks-vps packages)`' `live-packages`
+names: `guile`, which runs the provisioning service, and the console tools a
+medium that boots with a driver problem is rescued with - `less`, `jq`, `fd`,
+`fzf`, `mg`, `yq`, `7zip`, `github-cli`, `nftables` and the rest of the core
+utility list.  The development toolchain stays off the medium: it is what the
+installed system gets from `heks-vps apply`, and gcc, rust and llvm on the
+ISO would be a gigabyte of programs nobody runs while provisioning.
+
+The collection's own tools - maak, sift, mutastructura and bewaking - are not
+Void packages, so the medium does not carry them either; `apply` installs
+them on the target from their pinned release archives (see
+[[file:operations.org][operations]]).
+
 * Which tree the ISO came from
 
 An ISO is named and stamped after the checkout that built it, the way the

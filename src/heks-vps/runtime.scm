@@ -82,7 +82,8 @@
             certificates-ready?
             certificate-state
             activate-nginx-config
-            install-maak
+            install-collection-tools
+            install-guix
             install-monitoring-binaries
             create-accounts
             account-ownership-specs
@@ -1197,49 +1198,202 @@ Return an exit status.  When RELOAD? is true, reload or start nginx."
 
 ;;; ====== Installers and account setup ======
 
-(define* (install-maak #:key
-                       (log-file #f)
-                       (version "1.6.11")
-                       (checksum "df4480b36b12ee2819c062b22e71832c2d2915b18e57e6f80a0397b9629fb9f8")
-                       (url #f))
-  "Install the pinned maak task runner into /usr/local unless present."
+(define (tool-field spec key)
+  "Return KEY's value in the tool SPEC, or #f."
+  (let ((entry (assq key spec)))
+    (and entry (cdr entry))))
+
+(define (install-tool! spec work prefix)
+  "Install one collection tool from its pinned release archive.
+
+SPEC is the alist `(heks-vps packages)' renders into the job script: the
+release - name, version, checksum, url - and the layout of the program in its
+own archive.  WORK is a scratch directory and PREFIX is where the launcher and
+the library land; `@PREFIX@' in one of the spec's rewrites is that prefix, so a
+launcher that has to be told where its library went is told the right path
+wherever the tool is installed.
+
+A tool whose launcher is already on PATH, or already in PREFIX, is left alone:
+a machine that has one from somewhere else - a distribution package, a Guix
+profile, a checkout on PATH - is not a machine that needs a second copy, and
+the copy this tree installs would be the older one.  That is the same rule the
+task runner has always been installed under."
+  (let* ((name (tool-field spec 'name))
+         (version (tool-field spec 'version))
+         (checksum (tool-field spec 'checksum))
+         (url (tool-field spec 'url))
+         (launcher (tool-field spec 'launcher))
+         (library (tool-field spec 'library))
+         (extras (or (tool-field spec 'extras) '()))
+         (rewrites (or (tool-field spec 'rewrites) '()))
+         (launcher-path (string-append prefix "/" (cadr launcher))))
+    (if (or (find-in-path name) (file-executable? launcher-path))
+        (begin
+          (format #t "~a is already installed~%" name)
+          #t)
+        (let* ((tarball (string-append work "/" name ".tar.gz"))
+               (extract (string-append work "/" name))
+               ;; GitHub packs a tag without its leading v, which is the
+               ;; directory `${pkgname}-${version}' names.
+               (source (string-append extract "/" name "-" version)))
+          (mkdir-p extract #o755)
+          (let ((status (run-command (list "curl" "-fsSL" url "-o" tarball))))
+            (unless (zero? status)
+              (error "tool download failed" name status)))
+          (let ((actual (sha256-of-file tarball)))
+            (unless (equal? actual (string-downcase checksum))
+              (error "tool checksum mismatch" name actual checksum)))
+          (let ((status (run-command (list "tar" "-xzf" tarball "-C" extract))))
+            (unless (zero? status)
+              (error "tool archive extraction failed" name status)))
+          (unless (directory? source)
+            (error "tool archive holds no such directory" name source))
+          (mkdir-p (dirname launcher-path))
+          (let ((text (fold (lambda (rewrite current)
+                              (string-replace-all
+                               current
+                               (car rewrite)
+                               (string-replace-all (cdr rewrite)
+                                                   "@PREFIX@" prefix)))
+                            (read-file-safe (string-append source "/"
+                                                           (car launcher)))
+                            rewrites)))
+            (write-file-atomic launcher-path text #:mode #o755))
+          (let ((destination (string-append prefix "/" (cadr library))))
+            (rm-rf destination)
+            (mkdir-p (dirname destination))
+            (copy-tree (string-append source "/" (car library)) destination))
+          (for-each
+           (lambda (extra)
+             (let ((from (string-append source "/" (car extra)))
+                   (to (string-append prefix "/" (cdr extra))))
+               (if (directory? from)
+                   (begin
+                     (rm-rf to)
+                     (mkdir-p (dirname to))
+                     (copy-tree from to))
+                   (begin
+                     (mkdir-p (dirname to))
+                     (copy-file-mode from to #o644)))))
+           extras)
+          (format #t "~a ~a installed~%" name version)
+          #t))))
+
+(define* (install-collection-tools #:key
+                                   (log-file #f)
+                                   (tools '())
+                                   (prefix "/usr/local"))
+  "Install the collection's Guile tools from their pinned release archives.
+
+Each tool in TOOLS is a spec from `(heks-vps packages)', which read the release
+out of `packaging/void/<name>/template': the same archive an xbps-src build of
+that template builds, fetched here and verified against the same checksum.  A
+host without an xbps-src checkout and root to bootstrap one still gets maak,
+sift, mutastructura and bewaking; a host that wants them as packages builds the
+templates.
+
+The download, the checksum and the extraction are one tool's, in a directory of
+its own, so a failure names the tool it was working on."
   (run-job
    log-file
    (lambda ()
-     (if (or (find-in-path "maak") (file-executable? "/usr/local/bin/maak"))
+     (if (null? tools)
          (begin
-           (format #t "maak is already installed~%")
+           (format #t "no collection tools to install~%")
+           0)
+         (let ((work (format #f "/tmp/heks-vps-tools-~a" (getpid))))
+           (mkdir-p work #o700)
+           (dynamic-wind
+             (lambda () #t)
+             (lambda ()
+               (for-each (lambda (spec)
+                           (install-tool! spec work prefix))
+                         tools)
+               (format #t "collection tools are installed~%")
+               0)
+             (lambda () (rm-rf work))))))))
+
+(define* (install-guix #:key
+                       (log-file #f)
+                       (version "1.5.0")
+                       (checksum "aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817")
+                       (url #f))
+  "Install Guix's binary installation into /gnu and /var/guix.
+
+Void's repository carries no guix, so this is the installation Guix publishes
+for a foreign distribution: an archive of the store with the daemon, the
+root profile and the database already built, verified against the digest the
+settings pin and unpacked where Guix's own instructions put it - /gnu for the
+store and /var/guix for the database and profiles.
+
+What the archive does not do is the half a distribution's init would: the
+build accounts, the authorised substitute keys and the two symlinks in
+/usr/local/bin.  Those are here, and the runit service that starts the daemon
+is rendered by `(heks-vps stores)'.  The installer skips a host that already
+has /var/guix/db/db.sqlite: a store is not something to unpack twice."
+  (run-job
+   log-file
+   (lambda ()
+     (if (file-exists? "/var/guix/db/db.sqlite")
+         (begin
+           (format #t "guix is already installed~%")
            0)
          (let* ((url (or url
-                         (format #f "https://github.com/jjba23/maak/archive/refs/tags/v~a.tar.gz"
+                         (format #f "https://ftp.gnu.org/gnu/guix/guix-binary-~a.x86_64-linux.tar.xz"
                                  version)))
-                (work (format #f "/tmp/heks-vps-maak-~a" (getpid)))
-                (tarball (string-append work "/maak.tar.gz"))
-                (source (format #f "~a/maak-~a" work version)))
+                (work (format #f "/tmp/heks-vps-guix-~a" (getpid)))
+                (tarball (string-append work "/guix-binary.tar.xz"))
+                (profile "/var/guix/profiles/per-user/root/current-guix"))
            (mkdir-p work #o700)
            (dynamic-wind
              (lambda () #t)
              (lambda ()
                (let ((status (run-command (list "curl" "-fsSL" url "-o" tarball))))
                  (unless (zero? status)
-                   (error "maak download failed" status)))
+                   (error "guix download failed" status)))
                (let ((actual (sha256-of-file tarball)))
                  (unless (equal? actual (string-downcase checksum))
-                   (error "maak checksum mismatch" actual checksum)))
-               (let ((status (run-command (list "tar" "-xzf" tarball "-C" work))))
+                   (error "guix checksum mismatch" actual checksum)))
+               (let ((status (run-command (list "tar" "-xJf" tarball "-C" work))))
                  (unless (zero? status)
-                   (error "maak archive extraction failed" status)))
+                   (error "guix archive extraction failed" status)))
+               (mkdir-p "/gnu")
+               (mkdir-p "/var")
+               (copy-tree (string-append work "/gnu") "/gnu")
+               (copy-tree (string-append work "/var/guix") "/var/guix")
+               (mkdir-p "/var/empty" #o555)
+               (ensure-group "guixbuild")
+               (let loop ((index 1))
+                 (when (<= index 10)
+                   (ensure-system-user (format #f "guix-builder~a" index)
+                                       "guixbuild" "/var/empty")
+                   (loop (+ index 1))))
+               ;; The substitute servers' signing keys are what let the daemon
+               ;; fetch a prebuilt path instead of building it: without them
+               ;; every `guix install' compiles the world.
+               (let ((keys (string-append profile "/share/guix")))
+                 (if (directory? keys)
+                     (for-each
+                      (lambda (name)
+                        (when (string-suffix? ".pub" name)
+                          (let ((status (run-with-stdin-file
+                                         (string-append keys "/" name)
+                                         (list (string-append profile "/bin/guix")
+                                               "archive" "--authorize"))))
+                            (format #t "guix: authorised ~a (exit ~a)~%"
+                                    name status))))
+                      (sort (catch #t (lambda () (scandir keys))
+                                   (lambda args '()))
+                            string<?))
+                     (format #t "guix: no substitute keys under ~a~%" keys)))
                (mkdir-p "/usr/local/bin")
-               (mkdir-p "/usr/local/share/guile/site/3.0")
-               (mkdir-p "/usr/local/share/resources")
-               (copy-file-mode (string-append source "/scripts/maak")
-                               "/usr/local/bin/maak" #o755)
-               (rm-rf "/usr/local/share/guile/site/3.0/maak")
-               (copy-tree (string-append source "/src/maak")
-                          "/usr/local/share/guile/site/3.0/maak")
-               (copy-file-mode (string-append source "/resources/help.txt")
-                               "/usr/local/share/resources/help.txt" #o644)
-               (format #t "maak installed~%")
+               (for-each
+                (lambda (program)
+                  (run-command (list "ln" "-sf"
+                                     (string-append profile "/bin/" program)
+                                     (string-append "/usr/local/bin/" program))))
+                '("guix" "guix-daemon"))
+               (format #t "guix ~a installed~%" version)
                0)
              (lambda () (rm-rf work))))))))
 
@@ -1419,7 +1573,15 @@ chown-file or chmod."
                backup-user "users" #o664)
          (list 'chown-file "/var/log/heks-vps/gfs-backup.log"
                backup-user "users" #o664)
-         (list 'chown-tree gfs-marker-directory backup-user "users" #o755))))
+         (list 'chown-tree gfs-marker-directory backup-user "users" #o755))
+   ;; The two package stores are the one ownership this job checks rather than
+   ;; creates: nix's install script and Guix's installer make them, and a store
+   ;; whose group is wrong is a build that runs as root.  Only the top directory
+   ;; is looked at - a recursive chown of /nix/store is hundreds of thousands of
+   ;; files on every apply - and a host without the store has no such directory,
+   ;; which the spec's application skips.
+   (list (list 'chown-dir "/nix/store" "root" "nixbld" #o1775)
+         (list 'chown-dir "/gnu/store" "root" "guixbuild" #o1775))))
 
 (define (apply-account-ownership-spec spec)
   "Apply one ownership spec to the host, ignoring missing paths and errors."

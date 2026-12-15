@@ -25,6 +25,7 @@
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps core) #:prefix core:)
   #:use-module ((heks-vps runtime) #:prefix rt:)
+  #:use-module (heks-vps packages)
   #:use-module (heks-vps iso)
   #:use-module (heks-vps provision)
   #:export (spec))
@@ -214,7 +215,12 @@
                     "backer-upper" "users" #o664)
               (list 'chown-file "/var/log/heks-vps/gfs-backup.log"
                     "backer-upper" "users" #o664)
-              (list 'chown-tree "/srv/gfs" "backer-upper" "users" #o755)))
+              (list 'chown-tree "/srv/gfs" "backer-upper" "users" #o755)
+              ;; The two stores' group ownership is checked, not created: a
+              ;; host without the store has no such directory and the spec is
+              ;; skipped; a host with one gets its store back to root:<group>.
+              (list 'chown-dir "/nix/store" "root" "nixbld" #o1775)
+              (list 'chown-dir "/gnu/store" "root" "guixbuild" #o1775)))
             #:got (sorted-specs specs)
             #:name "The full ownership plan matches")))
       (let ((without-checkout
@@ -611,7 +617,8 @@
                       "-I" (string-append work "/include")
                       "-c" (string-append work "/cache")
                       "-H" (string-append work "/host-cache")
-                      "-p" "guile" "-S" "dhcpcd" "-C" "heks.auto=1"
+                      "-p" (string-join (live-packages) " ")
+                      "-S" "dhcpcd" "-C" "heks.auto=1"
                       "-T" (format #f "heks-vps provision ~a" (iso-version))
                       "-r" "https://repo.example/current")
                 #:got build-call
@@ -1307,11 +1314,115 @@
         (assert-true (if (member "--dry-run" (car calls)) #t #f)
           #:name "Dry run is passed to renewal")))))
 
+(define (tool-archive! base)
+  "Build a release archive of a fake collection tool under BASE.
+
+The archive holds the three pieces every tool this tree installs has: a
+launcher that finds its library beside itself, the library, and a resource the
+launcher reads at run time.  What the installer does with them - the verified
+download, the rewritten launcher, the library and the resource under the
+prefix - is then tested over a local file: URL, with no network."
+  (let* ((tree (string-append base "/fake-tool-1.0"))
+         (archive (string-append base "/fake-tool-1.0.tar.gz")))
+    (core:mkdir-p (string-append tree "/bin"))
+    (core:mkdir-p (string-append tree "/src/faketool"))
+    (core:mkdir-p (string-append tree "/resources"))
+    (core:write-file-atomic
+     (string-append tree "/bin/fake-tool")
+     "#!/bin/sh\nexec guile -L \"$here/../src\" -c '(exit 0)' \"$@\"\n"
+     #:mode #o755)
+    (core:write-file-atomic
+     (string-append tree "/src/faketool/faketool.scm")
+     "(define-module (faketool faketool))\n")
+    (core:write-file-atomic (string-append tree "/resources/help.txt")
+                            "fake tool help\n")
+    (system* "tar" "-czf" archive "-C" base "fake-tool-1.0")
+    archive))
+
+(define (tool-spec archive checksum)
+  "Return the install spec of the fake tool built from ARCHIVE."
+  `((name . "fake-tool")
+    (version . "1.0")
+    (checksum . ,checksum)
+    (url . ,(string-append "file://" archive))
+    (launcher "bin/fake-tool" "bin/fake-tool")
+    (library "src/faketool" "share/guile/site/3.0/faketool")
+    (extras ("resources/help.txt" . "share/fake-tool/resources/help.txt"))
+    (rewrites ("$here/../src" . "@PREFIX@/share/guile/site/3.0"))))
+
+(define (tools-suite)
+  (suite "Collection tool installation"
+    #:concurrent? #f
+    (test "A Pinned Release Archive Is Verified and Installed"
+      (let* ((base (make-temporary-directory "heks-vps-tool-install"))
+             (prefix (string-append base "/prefix"))
+             (log (string-append base "/install.log"))
+             (archive (tool-archive! base))
+             (checksum (rt:sha256-of-file archive))
+             (spec (tool-spec archive checksum)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (assert-equal #:expect 0
+              #:got (rt:install-collection-tools
+                     #:log-file log #:tools (list spec) #:prefix prefix)
+              #:name "The installer succeeds on a verified archive")
+            (assert-true (core:file-executable?
+                          (string-append prefix "/bin/fake-tool"))
+              #:name "The launcher is installed as an executable")
+            (assert-equal #:expect #o755
+              #:got (logand (stat:mode (stat (string-append prefix "/bin/fake-tool")))
+                            #o7777)
+              #:name "and keeps the mode it was installed with")
+            (assert-true
+             (contains? (call-with-input-file
+                            (string-append prefix "/bin/fake-tool")
+                          get-string-all)
+                        (string-append prefix "/share/guile/site/3.0"))
+             #:name "The launcher's load path names the prefix's site directory")
+            (assert-true
+             (file-exists?
+              (string-append prefix "/share/guile/site/3.0/faketool/faketool.scm"))
+             #:name "The library is installed under the prefix")
+            (assert-true
+             (file-exists?
+              (string-append prefix "/share/fake-tool/resources/help.txt"))
+             #:name "The resource is installed where the launcher reads it")
+            ;; A marker appended to the installed launcher: a second run that
+            ;; reinstalled the tool would replace the file and lose it, and a
+            ;; run that honours the installed copy keeps it.
+            (let ((launcher (string-append prefix "/bin/fake-tool")))
+              (core:write-file-atomic
+               launcher
+               (string-append (call-with-input-file launcher get-string-all)
+                              "# kept\n")
+               #:mode #o755)
+              (assert-equal #:expect 0
+                #:got (rt:install-collection-tools
+                       #:log-file log #:tools (list spec) #:prefix prefix)
+                #:name "A second run succeeds")
+              (assert-true
+               (contains? (call-with-input-file launcher get-string-all)
+                          "# kept")
+               #:name "and leaves the installed tool alone"))
+            (assert-equal #:expect 1
+              #:got (rt:install-collection-tools
+                     #:log-file log
+                     #:tools (list (tool-spec archive (make-string 64 #\0)))
+                     #:prefix (string-append base "/unused"))
+              #:name "A digest that does not match installs nothing")
+            (assert-equal #:expect #f
+              #:got (file-exists?
+                     (string-append base "/unused/bin/fake-tool"))
+              #:name "The refused archive left no launcher behind"))
+          (lambda () (remove-directory-tree base)))))))
+
 (define (spec)
   (veritas-run #:concurrent? #f #:shuffle? #f
     (ownership-suite)
     (upgrade-suite)
     (iso-suite)
-    (certbot-suite)))
+    (certbot-suite)
+    (tools-suite)))
 
 ;;; root-paths-spec.scm ends here

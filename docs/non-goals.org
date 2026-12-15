@@ -25,6 +25,15 @@ Void's `dhcpcd` provides the server network configuration instead.  If a
 machine needs one of these services, enable it with the package service's
 own runit directory; heks-vps does not manage it.
 
+* The stores are the host's, not this tree's
+
+heks-vps carries Nix and can carry Guix (see [[file:operations.org][operations]]), and neither is a
+non-goal any more than XBPS is: a switch turns each on, and what this tree owns
+is the daemon's configuration and the service it did not ship.  What it does
+not do is build with them.  The Void packages are installed with XBPS, the
+pinned monitoring binaries with their own digests, and the collection's tools
+from their release archives; a store is for what a person installs there.
+
 * No local MTA or mail aliases
 
 Local mail delivery is deliberately omitted.  Outbound mail that the server
