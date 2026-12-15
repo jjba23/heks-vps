@@ -27,6 +27,7 @@
   #:use-module (ice-9 ftw)
   #:use-module (ice-9 optargs)
   #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-11)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps runtime) #:prefix rt:)
   #:use-module ((heks-vps core) #:prefix core:)

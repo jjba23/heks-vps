@@ -608,6 +608,17 @@
                                "-L" (string-append root "/usr/local/lib")
                                "-c" "(use-modules (heks-vps core) (heks-vps runtime) (heks-vps provision) (heks-vps cve))"))
                #:name "The rendered ISO runtime library loads without the checkout")
+              (assert-true
+               (zero? (system* "guile" "--no-auto-compile"
+                               "-L" (string-append root "/usr/local/lib")
+                               "-c"
+                               (string-append
+                                "(use-modules (heks-vps provision))"
+                                "(unless (string=? \"ok\""
+                                " ((@@ (heks-vps provision) capture)"
+                                " (list \"/bin/echo\" \"ok\")))"
+                                " (exit 1))")))
+               #:name "The live provision helpers run with only the ISO runtime library")
               (let ((shell-files
                      (filter (lambda (path) (string-suffix? ".sh" path))
                              (tree-files root))))
