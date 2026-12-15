@@ -215,8 +215,17 @@ The console tools travel with it: a medium that boots to a prompt with a
 driver problem is a medium whose rescue is `fd', `less', `jq' and the rest of
 the list above.  The development toolchain does not - it is what the installed
 system gets from `heks-vps apply', and a medium carrying gcc and rust would be
-a gigabyte larger for programs nobody runs while provisioning."
-  (cons "guile" core-utility-packages))
+a gigabyte larger for programs nobody runs while provisioning.
+
+`nix' is the exception, and it is on the medium for the reason the stores are
+carried at all: Void packages it with the runit service and the store
+directories its own install script makes, so a host that boots the medium has
+the Nix command without the network, and the machine it provisions gets the
+store from the same package.  Guix is not a Void package - its binary archive
+travels in the include tree instead, see `(heks-vps iso)'."
+  (append '("guile")
+          (if (set:enable-nix?) '("nix") '())
+          core-utility-packages))
 
 ;;; ====== The collection's own tools ======
 

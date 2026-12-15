@@ -75,6 +75,17 @@
 (enable-monitoring? #t)
 (install-monitoring-tarballs? #t)
 
+;; Package stores.  Nix comes from Void's repository - with its runit
+;; service, its nixbld accounts and the store directories the package's
+;; install script makes - and this tree renders /etc/nix/nix.conf.  Guix is
+;; not in Void's repository, so the installer job fetches Guix's binary
+;; installation (pinned by version and digest); the ISO build carries that
+;; archive on the medium and the provisioner copies it into the new system,
+;; so a machine installed from the medium gets both stores without the
+;; network.  Set either to #f to keep the host XBPS-only.
+(enable-nix? #t)
+(enable-guix? #t)
+
 ;; Every domain that gets a vhost and a Let's Encrypt certificate.  A
 ;; `:www' suffix adds the `www.' alias to the certificate and redirects
 ;; it to the bare domain.

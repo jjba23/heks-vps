@@ -49,16 +49,21 @@ parameters.  It is loaded before every command, so `render`, `stage`, `apply`,
 | `nix-substituters` | `("https://cache.nixos.org")` | The `substituters` line of `/etc/nix/nix.conf`. |
 | `nix-sandbox?` | `#f` | The `sandbox` setting; off because a VPS kernel does not guarantee user namespaces. |
 | `guix-version` | `1.5.0` | The Guix release the installer job fetches. |
-| `guix-binary-checksum` | sha256 of that archive | The digest the downloaded binary installation must have. |
+| `guix-binary-checksum` | sha256 of that archive | The digest the binary installation must have, downloaded or carried. |
+| `guix-archive` | `#f` | Path to a Guix binary archive `iso build` should carry instead of downloading the pinned release. |
 | `nginx-sites` | full site list | Domains that get vhosts and certificates; `:www` adds the `www.` alias. |
 | `backup-projects` | seven projects | Projects backed up locally and retained with GFS. |
 
 Nix and Guix are the two package stores a host may carry.  With both switches
 off the machine is XBPS-only: no store directory, no daemon and no `/etc/nix`.
 Nix is on by default because Void packages it with its runit service and its
-`nixbld` accounts; Guix is off because having it means downloading Guix's own
-binary installation and running a second daemon.  What each switch renders is
-in [[file:operations.org][operations]].
+`nixbld` accounts; Guix is off by default because having it means installing
+Guix's own binary installation and running a second daemon - this repository's
+`config.scm` turns it on.  With `enable-guix?` on, `iso build` also carries
+the Guix archive on the medium so the machine it installs gets the store
+without the network (see [[file:iso.org][ISO]]); `guix-archive` names a copy to
+carry instead of downloading one.  What each switch renders is in
+[[file:operations.org][operations]].
 
 `nginx-sites` maps domains to blocks: the two main domains are static sites;
 `byggsteg`, `lucidplan`, `torikomi`, `api.symbanta`, `grafana`, `prometheus`,

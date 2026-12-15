@@ -90,7 +90,8 @@ package stores, and `(heks-vps stores)` renders what Void's packages do not
 bring.
 
 Nix (`enable-nix?`, on by default): Void's `nix` package is installed from
-XBPS.  It ships `/etc/sv/nix-daemon`, the `nixbld` group and the store
+XBPS - and the live medium carries the same package, so a booted medium has
+the command.  It ships `/etc/sv/nix-daemon`, the `nixbld` group and the store
 directories its own install script creates.  This tree adds:
 
 - `/etc/nix/nix.conf`, rendered from the settings: `experimental-features =
@@ -103,16 +104,21 @@ directories its own install script creates.  This tree adds:
 - the `nix-gc` maintenance job (`nix-collect-garbage -d`, falling back to
   `nix-store --gc`).
 
-Guix (`enable-guix?`, off by default): Void's repository carries no guix, so
-`install-guix.scm` fetches `guix-binary-<guix-version>.x86_64-linux.tar.xz`
-from ftp.gnu.org, checks it against `guix-binary-checksum`, unpacks it into
-`/gnu` and `/var/guix`, creates the `guixbuild` group and the ten
-`guix-builder<N>` accounts, authorises the substitute servers' signing keys
-and links `guix` and `guix-daemon` into `/usr/local/bin`.  Guix's binary
-installation writes a systemd unit and a sysvinit script, neither of which
-Void has, so this tree also renders `/etc/sv/guix-daemon/run` and enables it,
-and `/etc/profile.d/heks-vps-guix.sh` exports `GUIX_LOCPATH` from the
-`/var/lib/heks-vps/guix/profile` profile once the admin has installed
+Guix (`enable-guix?`, off by default, on in this repository's `config.scm`):
+Void's repository carries no guix, so `install-guix.scm` installs Guix's
+binary installation: `guix-binary-<guix-version>.x86_64-linux.tar.xz`,
+unpacked into `/gnu` and `/var/guix`, with the `guixbuild` group, the ten
+`guix-builder<N>` accounts, the substitute servers' signing keys authorised
+and `guix`/`guix-daemon` linked into `/usr/local/bin`.  The archive is
+`/var/cache/heks-vps/guix-binary-<version>.x86_64-linux.tar.xz` when it is
+there - which is where a medium that carries Guix has the provisioner copy it
+- and a download from ftp.gnu.org when it is not.  Either way it is checked
+against `guix-binary-checksum` before anything is unpacked.
+
+Guix's binary installation writes a systemd unit and a sysvinit script,
+neither of which Void has, so this tree also renders `/etc/sv/guix-daemon/run`
+and enables it, and `/etc/profile.d/heks-vps-guix.sh` exports `GUIX_LOCPATH`
+from the `/var/lib/heks-vps/guix/profile` profile once the admin has installed
 `glibc-locales` there:
 
 #+begin_src sh

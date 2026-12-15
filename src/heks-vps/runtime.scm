@@ -1317,7 +1317,8 @@ its own, so a failure names the tool it was working on."
                        (log-file #f)
                        (version "1.5.0")
                        (checksum "aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817")
-                       (url #f))
+                       (url #f)
+                       (archive #f))
   "Install Guix's binary installation into /gnu and /var/guix.
 
 Void's repository carries no guix, so this is the installation Guix publishes
@@ -1325,6 +1326,12 @@ for a foreign distribution: an archive of the store with the daemon, the
 root profile and the database already built, verified against the digest the
 settings pin and unpacked where Guix's own instructions put it - /gnu for the
 store and /var/guix for the database and profiles.
+
+The archive is looked for at ARCHIVE first and downloaded only when it is not
+there.  That is the medium's half of this job: a live ISO that carries Guix
+copies the archive into this path on the machine being installed, so the
+install needs no network for a store it already has on the medium.  The digest
+is checked either way - a file on disk is not trusted because it is on disk.
 
 What the archive does not do is the half a distribution's init would: the
 build accounts, the authorised substitute keys and the two symlinks in
@@ -1343,14 +1350,20 @@ has /var/guix/db/db.sqlite: a store is not something to unpack twice."
                                  version)))
                 (work (format #f "/tmp/heks-vps-guix-~a" (getpid)))
                 (tarball (string-append work "/guix-binary.tar.xz"))
+                (carried? (and archive (file-exists? archive)))
                 (profile "/var/guix/profiles/per-user/root/current-guix"))
            (mkdir-p work #o700)
            (dynamic-wind
              (lambda () #t)
              (lambda ()
-               (let ((status (run-command (list "curl" "-fsSL" url "-o" tarball))))
-                 (unless (zero? status)
-                   (error "guix download failed" status)))
+               (if carried?
+                   (begin
+                     (format #t "guix: unpacking the archive the medium carried (~a)~%"
+                             archive)
+                     (copy-file-mode archive tarball #o600))
+                   (let ((status (run-command (list "curl" "-fsSL" url "-o" tarball))))
+                     (unless (zero? status)
+                       (error "guix download failed" status))))
                (let ((actual (sha256-of-file tarball)))
                  (unless (equal? actual (string-downcase checksum))
                    (error "guix checksum mismatch" actual checksum)))
@@ -1393,6 +1406,12 @@ has /var/guix/db/db.sqlite: a store is not something to unpack twice."
                                      (string-append profile "/bin/" program)
                                      (string-append "/usr/local/bin/" program))))
                 '("guix" "guix-daemon"))
+               ;; The carried archive has done its job: 130 MiB of it in
+               ;; /var/cache is disk a small VPS does not have to spare, and a
+               ;; second run of this job would not use it - the store is there.
+               (when (and carried? (file-exists? archive))
+                 (rm-rf archive)
+                 (format #t "guix: removed the carried archive ~a~%" archive))
                (format #t "guix ~a installed~%" version)
                0)
              (lambda () (rm-rf work))))))))

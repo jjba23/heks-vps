@@ -60,9 +60,18 @@ BODY is extra shell text run after the argv is recorded."
         (disk (string-append base "/fakedisk"))
         (keys (string-append base "/authorized_keys"))
         (log (string-append base "/calls.log"))
+        (guix (string-append base "/guix"))
         (conf (string-append base "/provision.conf")))
     (core:mkdir-p bin)
     (core:mkdir-p (string-append checkout "/bin"))
+    ;; The archive the medium carries: the provisioner copies it into the new
+    ;; system's cache so `install-guix' unpacks it instead of downloading it.
+    (core:mkdir-p guix)
+    (core:write-file-atomic
+     (string-append guix "/" (core:guix-archive-filename "1.5.0"))
+     "fake guix archive\n" #:mode #o644)
+    (core:write-file-atomic (string-append guix "/notes.txt") "not an archive\n"
+                            #:mode #o644)
     (core:write-file-atomic (string-append checkout "/bin/heks-vps")
                             "#!/bin/sh\n" #:mode #o755)
     ;; The live install checks that `secrets bootstrap' created this
@@ -112,7 +121,7 @@ BODY is extra shell text run after the argv is recorded."
                   "fi\n"))
     (list (cons 'bin bin) (cons 'root root) (cons 'disk disk)
           (cons 'keys keys) (cons 'log log) (cons 'conf conf)
-          (cons 'checkout checkout))))
+          (cons 'checkout checkout) (cons 'guix guix))))
 
 (define (fixture-ref fixture key)
   (cdr (assoc key fixture)))
@@ -153,6 +162,7 @@ BODY is extra shell text run after the argv is recorded."
                (list (string-append target "1"))))
          #:checkout-source (fixture-ref fixture 'checkout)
          #:keys-file (fixture-ref fixture 'keys)
+         #:guix-source (fixture-ref fixture 'guix)
          #:xbps-install
          (string-append (fixture-ref fixture 'bin) "/xbps-install"))))))
 
@@ -267,6 +277,25 @@ BODY is extra shell text run after the argv is recorded."
                (file-exists?
                 (string-append root checkout "/bin/heks-vps"))
                #:name "The checkout is copied into the target")
+              (assert-true
+               (file-exists?
+                (string-append root "/var/cache/heks-vps/"
+                               (core:guix-archive-filename "1.5.0")))
+               #:name "The Guix archive the medium carries is copied into the target")
+              (assert-equal #:expect "fake guix archive\n"
+                #:got (read-text
+                       (string-append root "/var/cache/heks-vps/"
+                                      (core:guix-archive-filename "1.5.0")))
+                #:name "and is the archive, byte for byte")
+              (assert-equal #:expect #o644
+                #:got (file-mode
+                       (string-append root "/var/cache/heks-vps/"
+                                      (core:guix-archive-filename "1.5.0")))
+                #:name "The copied archive is world-readable and not executable")
+              (assert-equal #:expect #f
+                #:got (file-exists?
+                       (string-append root "/var/cache/heks-vps/notes.txt"))
+                #:name "Only the archive is copied, not everything in the directory")
               (assert-true
                (contains? log (format #f "~a~a secrets bootstrap"
                                       prefix heks-cli))

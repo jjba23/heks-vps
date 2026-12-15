@@ -59,6 +59,10 @@
             network-ipv6-rules
             sshd-config-path
             sshd-dropin-dir
+            guix-archive-directory
+            guix-archive-cache-directory
+            guix-archive-filename
+            guix-archive-url
             app-daemons
             app-daemon-names
             default-podman-users
@@ -364,6 +368,24 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 (define network-ipv6-rules "/etc/iptables/ip6tables.rules")
 (define sshd-config-path "/etc/ssh/sshd_config")
 (define sshd-dropin-dir "/etc/ssh/sshd_config.d")
+
+;; Guix's binary installation, and the two places the same archive lives: on
+;; the medium `iso render' writes it under `guix-archive-directory', and the
+;; live provisioner copies it into the new system's cache so `install-guix'
+;; finds it there instead of downloading 130 MiB while the machine is being
+;; installed.  Both paths are here because the renderer, the provisioner and
+;; the install job are three programs that must agree on them.
+(define guix-archive-directory "/heks-vps/guix")
+(define guix-archive-cache-directory "/var/cache/heks-vps")
+
+(define (guix-archive-filename version)
+  "Return the file name Guix publishes its binary installation under."
+  (format #f "guix-binary-~a.x86_64-linux.tar.xz" version))
+
+(define (guix-archive-url version)
+  "Return the URL of the Guix binary installation for VERSION."
+  (string-append "https://ftp.gnu.org/gnu/guix/"
+                 (guix-archive-filename version)))
 
 ;;; ====== Shared service and maintenance data ======
 

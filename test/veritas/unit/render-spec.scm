@@ -1056,8 +1056,55 @@
           #:name "The live medium carries guile")
         (assert-true (if (member "less" live) #t #f)
           #:name "The live medium carries the console tools")
+        (assert-true (if (member "nix" live) #t #f)
+          #:name "The live medium carries Void's nix package")
+        (assert-equal #:expect #f
+          #:got (if (member "nix"
+                            (parameterize ((set:enable-nix? #f))
+                              (live-packages)))
+                    #t #f)
+          #:name "and does not carry it when `enable-nix?' is off")
         (assert-equal #:expect #f #:got (if (member "gcc" live) #t #f)
           #:name "The live medium does not carry the development toolchain")))
+    (test "The Live Medium Carries the Guix Archive"
+      (let* ((directory (make-temporary-directory "heks-vps-guix-archive"))
+             (archive (string-append directory "/downloaded.tar.xz")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:write-file-atomic archive "fake guix archive\n" #:mode #o644)
+            (assert-equal #:expect '()
+              #:got (guix-archive-entries #:archive archive)
+              #:name "Nothing is carried while `enable-guix?' is off")
+            (parameterize ((set:enable-guix? #t))
+              (assert-equal #:expect '()
+                #:got (guix-archive-entries #:archive #f)
+                #:name "No archive at hand means nothing is carried")
+              (assert-equal #:expect '("/heks-vps/guix")
+                #:got (map entry-path (guix-archive-entries #:archive archive))
+                #:name "A carried archive gets its directory on the medium")
+              (assert-equal #:expect 0
+                #:got (copy-guix-archive! directory #:archive #f)
+                #:name "There is nothing to copy without an archive")
+              (assert-equal #:expect 1
+                #:got (copy-guix-archive! directory #:archive archive)
+                #:name "The archive is copied into the rendered tree")
+              (let ((copied (string-append
+                             directory
+                             "/heks-vps/guix/guix-binary-1.5.0.x86_64-linux.tar.xz")))
+                (assert-equal #:expect "fake guix archive\n"
+                  #:got (call-with-input-file copied get-string-all)
+                  #:name "The copy is the archive, byte for byte")
+                (assert-equal #:expect #o644
+                  #:got (logand (stat:mode (stat copied)) #o7777)
+                  #:name "and is readable by the provisioner"))
+              (assert-true
+               (if (find (lambda (entry)
+                           (string=? (entry-path entry) "/heks-vps/guix"))
+                         (iso-include-entries #:guix-archive archive))
+                   #t #f)
+               #:name "The include tree carries it with `--guix-archive'")))
+          (lambda () (remove-directory-tree directory)))))
     (test "The Nix Configuration Follows the Settings"
       (let ((conf (nix-conf-text)))
         (assert-true (contains? conf "experimental-features = nix-command flakes")
@@ -1129,6 +1176,12 @@
           (assert-true (contains? (entry-content installer)
                                   (set:guix-binary-checksum))
             #:name "The installer pins the archive digest")
+          (assert-true
+           (contains? (entry-content installer)
+                      (string-append "/var/cache/heks-vps/guix-binary-"
+                                     (set:guix-version)
+                                     ".x86_64-linux.tar.xz"))
+           #:name "The installer looks for the archive the medium carried first")
           (assert-true (contains? run "guix-daemon")
             #:name "The daemon run script starts guix-daemon")
           (assert-true (contains? run "--build-users-group=guixbuild")

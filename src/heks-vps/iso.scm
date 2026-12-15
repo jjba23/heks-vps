@@ -36,6 +36,7 @@
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps packages)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps provision)
   #:use-module ((heks-vps runtime) #:prefix rt:)
@@ -46,7 +47,10 @@
             iso-version-text
             iso-default-output
             iso-include-entries
+            guix-archive-entries
+            copy-guix-archive!
             render-iso
+            carry-guix-archive!
             build-iso-command))
 
 (define mklive-url "https://github.com/void-linux/void-mklive.git")
@@ -164,11 +168,51 @@ nothing and is not an error."
        result
        names))))
 
+(define* (guix-archive-entries #:key (archive (set:guix-archive)))
+  "Return the include entries that make room for Guix's binary installation.
+
+The medium carries the archive rather than the store: the live root is an
+overlay on the squashfs and a store unpacked into it would be hundreds of
+megabytes of RAM, while the archive is one compressed file that the
+provisioner copies into the new system, where `install-guix' unpacks it.  So a
+machine provisioned from the medium has Guix without the network, and the live
+system is not asked to hold a store it does not build in.
+
+The archive is not one of the plan's file entries.  A plan entry's content is
+text written through a UTF-8 port, and 130 MiB of compressed store is not
+text: read and written that way it comes out one byte different and no longer
+the archive whose digest the installer checks.  `copy-guix-archive!' copies it
+byte for byte into the rendered tree, and this is the directory it lands in.
+
+Nothing is carried when `enable-guix?' is off - a medium whose target does not
+want a store has no reason to be 130 MiB bigger - or when no archive is at
+hand: `iso render' stays a pure render, and `iso build' is what fetches one."
+  (if (not (and (set:enable-guix?) archive (file-exists? archive)))
+      '()
+      (list (directory-entry core:guix-archive-directory #:mode #o755))))
+
+(define* (copy-guix-archive! directory #:key (archive (set:guix-archive)))
+  "Copy ARCHIVE into the rendered include tree under DIRECTORY.
+
+Returns 1 when an archive was copied and 0 when there was none to copy.  The
+name it is copied to is the pinned release's, whatever the file was called
+where it was read from: it is the name `install-guix' looks for in the new
+system's cache, and the digest is the pinned release's or `iso build' says so."
+  (if (not (and (set:enable-guix?) archive (file-exists? archive)))
+      0
+      (let ((destination
+             (join-path directory core:guix-archive-directory
+                        (core:guix-archive-filename (set:guix-version)))))
+        (rt:mkdir-p (dirname destination))
+        (rt:copy-file-mode archive destination #o644)
+        1)))
+
 (define* (iso-include-entries #:key
                              (ssh-keys '())
                              (target-disk (set:iso-target-disk))
                              (after-action (set:iso-after-action))
-                             (repository (set:iso-repository)))
+                             (repository (set:iso-repository))
+                             (guix-archive (set:guix-archive)))
   "Return the install plan entries for the ISO include tree."
   (let* ((source (iso-source-directory))
          (provision-run
@@ -215,19 +259,26 @@ nothing and is not an error."
       (file-entry "/heks-vps/iso-version"
                   (iso-version-text)
                   #:mode #o644))
+     (guix-archive-entries #:archive guix-archive)
      (checkout-file-entries (project-root)))))
 
 (define* (render-iso directory #:key
                      (ssh-keys '())
                      (target-disk (set:iso-target-disk))
                      (after-action (set:iso-after-action))
-                     (repository (set:iso-repository)))
-  "Write the ISO include tree under DIRECTORY and return its entry count."
-  (let ((plan (iso-include-entries #:ssh-keys ssh-keys
-                                   #:target-disk target-disk
-                                   #:after-action after-action
-                                   #:repository repository)))
-    (stage-plan! plan #:root directory)))
+                     (repository (set:iso-repository))
+                     (guix-archive (set:guix-archive)))
+  "Write the ISO include tree under DIRECTORY and return its entry count.
+
+The Guix archive is copied beside the plan rather than staged through it - see
+`guix-archive-entries' - and counts as one entry when it is there."
+  (let* ((plan (iso-include-entries #:ssh-keys ssh-keys
+                                    #:target-disk target-disk
+                                    #:after-action after-action
+                                    #:repository repository
+                                    #:guix-archive guix-archive))
+         (count (stage-plan! plan #:root directory)))
+    (+ count (copy-guix-archive! directory #:archive guix-archive))))
 
 (define (parse-iso-build-options arguments)
   "Return an alist of iso build options or an error string."
@@ -240,7 +291,8 @@ nothing and is not an error."
            ((member argument '("--help" "-h"))
             (cons (cons 'help #t) options))
            ((member argument '("--output" "-o" "--disk" "--repository" "-r"
-                               "--ssh-key" "--after" "--work-dir"))
+                               "--ssh-key" "--after" "--work-dir"
+                               "--guix-archive"))
             (if (null? more)
                 (format #f "missing value for ~a" argument)
                 (let* ((key (case (string->symbol argument)
@@ -250,6 +302,7 @@ nothing and is not an error."
                               ((--ssh-key) 'ssh-key)
                               ((--after) 'after)
                               ((--work-dir) 'work-dir)
+                              ((--guix-archive) 'guix-archive)
                               (else (string->symbol argument))))
                        (value (car more)))
                   (if (and (eq? key 'after)
@@ -272,6 +325,8 @@ nothing and is not an error."
             (loop more (cons (cons 'ssh-key (string-drop argument 10)) options)))
            ((string-prefix? "--work-dir=" argument)
             (loop more (cons (cons 'work-dir (string-drop argument 11)) options)))
+           ((string-prefix? "--guix-archive=" argument)
+            (loop more (cons (cons 'guix-archive (string-drop argument 15)) options)))
            (else
             (format #f "unknown option: ~a" argument)))))))
 
@@ -284,6 +339,47 @@ nothing and is not an error."
       (error "iso build: SSH key file does not exist" path)
       (rt:read-lines-safe path)))
 
+(define* (carry-guix-archive! #:key
+                              (archive #f)
+                              (work "/tmp/heks-vps-iso")
+                              (command-runner rt:run-command)
+                              (port (current-output-port)))
+  "Return the Guix binary archive the medium should carry, or #f.
+
+ARCHIVE is the file the caller already has - `--guix-archive' or the
+`guix-archive' setting - and it is used as it is.  Without one, the pinned
+release is downloaded into WORK: a build has the network for void-mklive and
+for XBPS, and asking for a 130 MiB download by hand before every build is the
+step this removes.
+
+Either way the digest is the pinned one.  A local file is not a reason to skip
+the check: it is the reason the check can be made without the network."
+  (if (not (set:enable-guix?))
+      #f
+      (let* ((name (core:guix-archive-filename (set:guix-version)))
+             (wanted (string-downcase (set:guix-binary-checksum)))
+             (path (or archive (join-path work "guix" name))))
+        (if (or archive (file-exists? path))
+            (begin
+              (unless (file-exists? path)
+                (error "iso build: the Guix archive does not exist" path))
+              (format port "heks-vps: carrying Guix ~a from ~a~%"
+                      (set:guix-version) path))
+            (begin
+              (rt:mkdir-p (dirname path))
+              (format port "heks-vps: downloading Guix ~a~%" (set:guix-version))
+              (unless (zero? (command-runner
+                              (list "curl" "-fsSL"
+                                    (core:guix-archive-url (set:guix-version))
+                                    "-o" path)))
+                (error "iso build: cannot download the Guix archive"
+                       (core:guix-archive-url (set:guix-version))))))
+        (let ((actual (rt:sha256-of-file path)))
+          (unless (equal? actual wanted)
+            (error "iso build: the Guix archive does not match the pinned digest"
+                   actual wanted)))
+        path)))
+
 (define* (build-iso-command arguments #:key
                             (port (current-output-port))
                             (uid (getuid))
@@ -294,7 +390,7 @@ nothing and is not an error."
   (let ((parsed (parse-iso-build-options arguments)))
     (cond
      ((and (list? parsed) (assoc 'help parsed))
-      (display "Usage: heks-vps iso build [OPTIONS]\n\n  -o, --output FILE       ISO output path (default dist/heks-vps-<version>.iso,\n                          the version being `git describe --tags --dirty')\n      --disk DEVICE       target disk on the new machine (default auto)\n      --repository URL    Void XBPS repository\n      --ssh-key FILE      add a public key for root and the admin user\n      --after ACTION      reboot, poweroff or none (default reboot)\n      --work-dir DIR      keep build files under DIR\n"
+      (display "Usage: heks-vps iso build [OPTIONS]\n\n  -o, --output FILE       ISO output path (default dist/heks-vps-<version>.iso,\n                          the version being `git describe --tags --dirty')\n      --disk DEVICE       target disk on the new machine (default auto)\n      --repository URL    Void XBPS repository\n      --ssh-key FILE      add a public key for root and the admin user\n      --after ACTION      reboot, poweroff or none (default reboot)\n      --work-dir DIR      keep build files under DIR\n      --guix-archive FILE carry this Guix binary archive instead of downloading\n                          the pinned release (only with `enable-guix?')\n"
                port)
       0)
      ((string? parsed)
@@ -317,6 +413,11 @@ nothing and is not an error."
                                (and (eq? (car entry) 'ssh-key) (cdr entry)))
                              parsed))
                  (keys (append-map read-key-file key-files))
+                 (guix-option (option-ref parsed 'guix-archive (set:guix-archive)))
+                 (guix-file (and guix-option
+                                 (if (string-prefix? "/" guix-option)
+                                     guix-option
+                                     (join-path (getcwd) guix-option))))
                  (work-option (option-ref parsed 'work-dir default-work-dir))
                  (work (if (string-prefix? "/" work-option)
                            work-option
@@ -337,11 +438,17 @@ nothing and is not an error."
                 (begin
                   (rt:mkdir-p (dirname output-path))
                   (rt:mkdir-p work)
-                  (let ((count (render-iso include
+                  (let* ((guix-archive (carry-guix-archive!
+                                        #:archive guix-file
+                                        #:work work
+                                        #:command-runner command-runner
+                                        #:port port))
+                         (count (render-iso include
                                            #:ssh-keys keys
                                            #:target-disk disk
                                            #:after-action after
-                                           #:repository repository)))
+                                           #:repository repository
+                                           #:guix-archive guix-archive)))
                     (format port "heks-vps: rendered ~a ISO include entries under ~a~%"
                             count include))
                   (if (or (file-exists? mklive-dir)

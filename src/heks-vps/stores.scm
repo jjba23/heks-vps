@@ -33,6 +33,7 @@
   #:export (nix-conf-text
             guix-daemon-run-script
             guix-install-script
+            guix-archive-cache-path
             guix-profile-text
             stores-entries
             stores-commands))
@@ -92,16 +93,29 @@ needs, `auto-optimise-store' hard-links duplicate files in the store, and
                   \"--build-users-group=guixbuild\")"
                        (service-log-file 'guix-daemon))))
 
+(define (guix-archive-cache-path)
+  "Return where the job looks for a Guix archive before downloading one.
+
+The live provisioner copies the archive the medium carries into this path, so
+a machine provisioned from an ISO that carries Guix gets it without the
+network.  A host installed some other way has no such file, and the job falls
+back to the download the settings pin."
+  (join-path core:guix-archive-cache-directory
+             (core:guix-archive-filename (set:guix-version))))
+
 (define (guix-install-script)
   "Return the job script that installs Guix's binary installation.
 
 The version and the digest are `(heks-vps settings)'s, so a host that pins a
-different release pins it in config.scm rather than in a job script."
+different release pins it in config.scm rather than in a job script.  The
+archive path is rendered too: the job uses a file there when there is one and
+downloads the release when there is not."
   (call-script 'runtime "install-guix"
-               (format #f "#:log-file ~s~%  #:version ~s~%  #:checksum ~s"
+               (format #f "#:log-file ~s~%  #:version ~s~%  #:checksum ~s~%  #:archive ~s"
                        (service-log-file 'install-guix)
                        (set:guix-version)
-                       (set:guix-binary-checksum))))
+                       (set:guix-binary-checksum)
+                       (guix-archive-cache-path))))
 
 ;; Guix's locales are in the store, and a program looks for them where
 ;; GUIX_LOCPATH says.  Without it every Guix-built program prints its messages

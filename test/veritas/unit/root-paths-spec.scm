@@ -24,6 +24,7 @@
   #:use-module (srfi srfi-11)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps core) #:prefix core:)
+  #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module ((heks-vps runtime) #:prefix rt:)
   #:use-module (heks-vps packages)
   #:use-module (heks-vps iso)
@@ -709,6 +710,134 @@
             #:name "A non-root uid is refused")
           (assert-true (contains? (get-output-string err) "run as root")
             #:name "The root requirement is explained"))))
+    (test "ISO Build Carries the Guix Archive Into the Medium"
+      (let* ((base (make-temporary-directory "heks-vps-iso-guix"))
+             (archive (string-append base "/guix-binary.tar.xz"))
+             (work (string-append base "/work"))
+             (name "guix-binary-1.5.0.x86_64-linux.tar.xz")
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:write-file-atomic archive "fake guix archive\n" #:mode #o644)
+            (chdir base)
+            (let* ((digest (rt:sha256-of-file archive))
+                   (out (open-output-string))
+                   (err (open-output-string))
+                   (runner (lambda (argv)
+                             (set! calls (cons argv calls))
+                             (cond
+                              ((and (string=? (car argv) "git")
+                                    (member "clone" argv))
+                               (core:mkdir-p (last argv))
+                               0)
+                              (else 0)))))
+              (parameterize ((current-output-port out)
+                             (current-error-port err)
+                             (set:enable-guix? #t)
+                             (set:guix-binary-checksum digest))
+                (assert-equal #:expect 0
+                  #:got (build-iso-command
+                         (list "--output" (string-append base "/out.iso")
+                               "--work-dir" work
+                               "--guix-archive" archive
+                               "--after" "poweroff")
+                         #:uid 0
+                         #:command-runner runner)
+                  #:name "The build succeeds with a local archive")
+                (assert-equal #:expect "fake guix archive\n"
+                  #:got (call-with-input-file
+                            (string-append work "/include/heks-vps/guix/" name)
+                          get-string-all)
+                  #:name "The include tree carries the archive under the pinned name")
+                (assert-true
+                 (contains? (get-output-string out) "carrying Guix 1.5.0")
+                 #:name "The build says which archive it carries"))
+              (set! calls '())
+              (parameterize ((current-output-port (open-output-string))
+                             (current-error-port (open-output-string))
+                             (set:enable-guix? #t)
+                             (set:guix-binary-checksum (make-string 64 #\0)))
+                (let ((caught
+                       (catch #t
+                         (lambda ()
+                           (build-iso-command
+                            (list "--output" (string-append base "/out.iso")
+                                  "--work-dir" work
+                                  "--guix-archive" archive
+                                  "--after" "poweroff")
+                            #:uid 0
+                            #:command-runner runner)
+                           #f)
+                         (lambda args args))))
+                  (assert-true
+                   (if (and caught
+                            (error-mentions? caught "does not match the pinned digest"))
+                       #t #f)
+                   #:name "An archive whose digest is not the pinned one is refused")
+                  (assert-equal #:expect '() #:got calls
+                    #:name "Nothing is built from an unverified archive")))))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "ISO Build Downloads the Guix Archive When None Is at Hand"
+      (let* ((base (make-temporary-directory "heks-vps-iso-guix-download"))
+             (work (string-append base "/work"))
+             (name "guix-binary-1.5.0.x86_64-linux.tar.xz")
+             (content "downloaded guix archive\n")
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let* ((digest (begin
+                             (core:mkdir-p base)
+                             (core:write-file-atomic (string-append base "/probe")
+                                                     content)
+                             (rt:sha256-of-file (string-append base "/probe"))))
+                   (out (open-output-string))
+                   (err (open-output-string))
+                   (runner (lambda (argv)
+                             (set! calls (cons argv calls))
+                             (cond
+                              ((string=? (car argv) "curl")
+                               (core:write-file-atomic (last argv) content)
+                               0)
+                              ((and (string=? (car argv) "git")
+                                    (member "clone" argv))
+                               (core:mkdir-p (last argv))
+                               0)
+                              (else 0)))))
+              (parameterize ((current-output-port out)
+                             (current-error-port err)
+                             (set:enable-guix? #t)
+                             (set:guix-binary-checksum digest))
+                (assert-equal #:expect 0
+                  #:got (build-iso-command
+                         (list "--output" (string-append base "/out.iso")
+                               "--work-dir" work
+                               "--after" "poweroff")
+                         #:uid 0
+                         #:command-runner runner)
+                  #:name "The build downloads the pinned release and succeeds")
+                (assert-true
+                 (if (find (lambda (argv)
+                             (and (string=? (car argv) "curl")
+                                  (member "https://ftp.gnu.org/gnu/guix/guix-binary-1.5.0.x86_64-linux.tar.xz"
+                                          argv)))
+                           calls)
+                     #t #f)
+                 #:name "curl is asked for the pinned Guix release")
+                (assert-equal #:expect content
+                  #:got (call-with-input-file
+                            (string-append work "/include/heks-vps/guix/" name)
+                          get-string-all)
+                  #:name "The downloaded archive is carried on the medium"))))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
     (test "ISO Build Fails When Mklive Clone Fails"
       (let* ((base (make-temporary-directory "heks-vps-iso-clone-fail"))
              (work (string-append base "/work"))

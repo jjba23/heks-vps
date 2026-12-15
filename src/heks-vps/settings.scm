@@ -62,6 +62,7 @@
             nix-sandbox?
             guix-version
             guix-binary-checksum
+            guix-archive
             checkout-directory
             domains-for
             domain-name))
@@ -181,6 +182,14 @@
 (define guix-binary-checksum
   (make-parameter
    "aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817"))
+
+;; A copy of that archive to carry on the medium instead of fetching it while
+;; the medium is built.  A host that already has the archive - a mirror, an
+;; earlier build's `dist/', a machine without the bandwidth - sets this and
+;; `iso build' reads it rather than downloading 130 MiB again.  It is verified
+;; against `guix-binary-checksum' either way: a local file is not a reason to
+;; skip the check, it is a reason to be able to make it without the network.
+(define guix-archive (make-parameter #f))
 (define checkout-directory
   (make-parameter "/etc/byggsteg/job-clone/heks-vps/trunk"))
 

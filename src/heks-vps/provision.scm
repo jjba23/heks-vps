@@ -40,6 +40,7 @@
             authorized-keys-text
             select-target-disk
             kernel-versions
+            copy-guix-archives!
             generate-initramfs!
             provision-service-main))
 
@@ -421,6 +422,35 @@ then hand to `blkid' and `string-join'."
                 (string-join packages " "))
       (run! argv))))
 
+(define* (copy-guix-archives! target #:key
+                              (source core:guix-archive-directory)
+                              (cache core:guix-archive-cache-directory))
+  "Copy the Guix archive the live medium carries into TARGET's cache.
+
+The medium carries Guix's binary installation so the install does not have to
+fetch 130 MiB over whatever link the machine has: the archive lands where
+`install-guix' looks for it before it thinks of downloading, and the job
+verifies the same pinned digest either way.  A medium that carries none - a
+build with `enable-guix?' off - is not an error: the job downloads it.
+Returns the names it copied."
+  (let ((names (if (not (core:directory? source))
+                   '()
+                   (sort (filter (lambda (name)
+                                   (and (string-prefix? "guix-binary-" name)
+                                        (string-suffix? ".tar.xz" name)))
+                                 (catch #t (lambda () (scandir source))
+                                   (lambda args '())))
+                         string<?))))
+    (for-each
+     (lambda (name)
+       (let ((destination (string-append target cache "/" name)))
+         (rt:mkdir-p (dirname destination))
+         (rt:copy-file-mode (string-append source "/" name) destination #o644)
+         (log-line "provision: copied the Guix archive ~a into the new system"
+                   name)))
+     names)
+    names))
+
 (define (configure-checkout! root config)
   (let ((checkout "/etc/byggsteg/job-clone/heks-vps/trunk")
         (admin (or (config-ref config "admin_user" "joe") "joe"))
@@ -481,6 +511,7 @@ then hand to `blkid' and `string-join'."
                           (partitions partitions-of)
                           (checkout-source "/usr/local/share/heks-vps")
                           (keys-file "/heks-vps/authorized_keys")
+                          (guix-source core:guix-archive-directory)
                           (xbps-install "/usr/bin/xbps-install"))
   (rt:mkdir-p root #o755)
   (run-with-script
@@ -510,6 +541,9 @@ then hand to `blkid' and `string-join'."
         (install-target-system! root config uefi? disk
                                 #:xbps-install xbps-install)
         (copy-checkout! root #:source checkout-source)
+        ;; Before `apply' runs in the chroot: the archive has to be there for
+        ;; the Guix install job to find instead of downloading it.
+        (copy-guix-archives! root #:source guix-source)
         (configure-checkout! root config)
         (write-target-keys! root config #:keys-file keys-file)
         (let ((root-uuid (partition-uuid root-part))
