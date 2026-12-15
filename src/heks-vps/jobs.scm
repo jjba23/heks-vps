@@ -74,75 +74,87 @@
                        (or log-file "/var/log/heks-vps/prune.log")
                        pwd keep-amount keep-days pattern)))
 
-(define (project-backup job-name project archive-name checkout includes sqlite-dbs)
-  (list job-name project archive-name checkout includes sqlite-dbs))
+(define (backup-project-spec project clone)
+  "Return the backup spec for PROJECT: (PWD ARCHIVE INCLUDES SQLITE
+BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
+  (cond
+   ((string=? project "wikimusic")
+    (list (join-path clone "wikimusic" "trunk")
+          "wikimusic-backup" '() '("wikimusic.db")
+          "0 */12 * * *" "15 * * * *" 6 45))
+   ((string=? project "byggsteg")
+    (list (join-path clone "byggsteg" "trunk")
+          "byggsteg-backup" '() '("byggsteg.db")
+          "45 */12 * * *" "50 * * * *" 6 45))
+   ((string=? project "static-sites")
+    (let ((web-root (string-trim-right (set:web-root) #\/)))
+      (list (dirname web-root)
+            "static-sites-backup" (list (basename web-root)) '()
+            "0 */12 * * *" "10 * * * *" 6 90)))
+   ((string=? project "lucidplan")
+    (list (join-path clone "lucidplan" "trunk")
+          "lucidplan-backup" '() '("lucidplan.db")
+          "15 */12 * * *" "25 * * * *" 6 45))
+   ((string=? project "torikomi")
+    (list "/srv" "torikomi-backup" '("torikomi") '()
+          "30 */12 * * *" "35 * * * *" 6 90))
+   ((string=? project "pingwing")
+    (list (join-path clone "pingwing" "trunk")
+          "pingwing-backup" '() '("pingwing.db")
+          "45 */12 * * *" "55 * * * *" 6 45))
+   (else
+    (list (join-path clone project "trunk")
+          (format #f "~a-backup" project)
+          '(".") '()
+          "10 */12 * * *" "5 * * * *" 6 45))))
 
 ;; Each entry: (job-name schedule script)
 (define (backup-jobs)
   (let ((root (backup-root))
-        (clone (set:clone-root)))
-    (let* ((wikimusic-pwd (join-path clone "wikimusic" "trunk"))
-           (byggsteg-pwd (join-path clone "byggsteg" "trunk"))
-           (lucidplan-pwd (join-path clone "lucidplan" "trunk"))
-           (pingwing-pwd (join-path clone "pingwing" "trunk"))
-           (backup (lambda (name pwd archive db)
-                     (format #f "~a/~a" root name)))
-           (b (lambda (job-name schedule pwd dest name includes sqlite)
-                (list job-name schedule
+        (clone (set:clone-root))
+        (projects (delete-duplicates (set:backup-projects))))
+    (append-map
+     (lambda (project)
+       (assert-name project "backup project")
+       (let ((job-name (string->symbol (format #f "backup-~a" project)))
+             (prune-name (string->symbol (format #f "prune-~a" project)))
+             (dest (format #f "~a/~a" root project)))
+         (if (string=? project "postgres")
+             (list
+              (list job-name "30 */12 * * *"
+                    (make-dump-backups-script
+                     #:log-file (service-log-file job-name)
+                     #:dest-dir dest
+                     #:name "postgres-backup"
+                     #:command-argv '("sudo" "-u" "postgres"
+                                      "/usr/bin/pg_dumpall" "--clean" "--if-exists")
+                     #:suffix "sql.gz"))
+              (list prune-name "40 * * * *"
+                    (clean-backups-script
+                     #:log-file (service-log-file prune-name)
+                     #:pwd dest #:keep-amount 6 #:keep-days 45)))
+             (let* ((spec (backup-project-spec project clone))
+                    (pwd (car spec))
+                    (archive-name (cadr spec))
+                    (includes (caddr spec))
+                    (sqlite-dbs (cadddr spec))
+                    (backup-cron (list-ref spec 4))
+                    (prune-cron (list-ref spec 5))
+                    (keep (list-ref spec 6))
+                    (days (list-ref spec 7)))
+               (list
+                (list job-name backup-cron
                       (make-backups-script
                        #:log-file (service-log-file job-name)
                        #:pwd pwd #:dest-dir dest
-                       #:name name #:includes includes
-                       #:sqlite-dbs sqlite))))
-           (p (lambda (job-name schedule dest keep days)
-                (list job-name schedule
+                       #:name archive-name #:includes includes
+                       #:sqlite-dbs sqlite-dbs))
+                (list prune-name prune-cron
                       (clean-backups-script
-                       #:log-file (service-log-file job-name)
+                       #:log-file (service-log-file prune-name)
                        #:pwd dest #:keep-amount keep
-                       #:keep-days days)))))
-      (list
-       ;; Wikimusic
-       (b 'backup-wikimusic "0 */12 * * *" wikimusic-pwd
-          (backup "wikimusic" wikimusic-pwd "wikimusic-backup" "wikimusic.db")
-          "wikimusic-backup" '() '("wikimusic.db"))
-       (p 'prune-wikimusic "15 * * * *"
-          (format #f "~a/wikimusic" root) 6 45)
-       ;; Byggsteg
-       (b 'backup-byggsteg "45 */12 * * *" byggsteg-pwd
-          (format #f "~a/byggsteg" root) "byggsteg-backup" '() '("byggsteg.db"))
-       (p 'prune-byggsteg "50 * * * *"
-          (format #f "~a/byggsteg" root) 6 45)
-       ;; Static sites
-       (b 'backup-static-sites "0 */12 * * *" "/srv"
-          (format #f "~a/static-sites" root) "static-sites-backup" '("http") '())
-       (p 'prune-static-sites "10 * * * *"
-          (format #f "~a/static-sites" root) 6 90)
-       ;; LucidPlan
-       (b 'backup-lucidplan "15 */12 * * *" lucidplan-pwd
-          (format #f "~a/lucidplan" root) "lucidplan-backup" '() '("lucidplan.db"))
-       (p 'prune-lucidplan "25 * * * *"
-          (format #f "~a/lucidplan" root) 6 45)
-       ;; Torikomi
-       (b 'backup-torikomi "30 */12 * * *" "/srv"
-          (format #f "~a/torikomi" root) "torikomi-backup" '("torikomi") '())
-       (p 'prune-torikomi "35 * * * *"
-          (format #f "~a/torikomi" root) 6 90)
-       ;; PingWing
-       (b 'backup-pingwing "45 */12 * * *" pingwing-pwd
-          (format #f "~a/pingwing" root) "pingwing-backup" '() '("pingwing.db"))
-       (p 'prune-pingwing "55 * * * *"
-          (format #f "~a/pingwing" root) 6 45)
-       ;; PostgreSQL
-       (list 'backup-postgres "30 */12 * * *"
-             (make-dump-backups-script
-              #:log-file (service-log-file 'backup-postgres)
-              #:dest-dir (format #f "~a/postgres" root)
-              #:name "postgres-backup"
-              #:command-argv '("sudo" "-u" "postgres"
-                               "/usr/bin/pg_dumpall" "--clean" "--if-exists")
-              #:suffix "sql.gz"))
-       (p 'prune-postgres "40 * * * *"
-          (format #f "~a/postgres" root) 6 45)))))
+                       #:keep-days days)))))))
+     projects)))
 
 (define (backup-upload-script)
   (call-script 'runtime "backup-upload"

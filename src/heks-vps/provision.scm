@@ -214,9 +214,11 @@
   (if (and configured
            (not (string=? configured "auto"))
            (> (string-length configured) 0))
-      (begin
-        (log-line "provision: using configured target disk ~a" configured)
-        configured)
+      (let ((resolved (catch #t
+                        (lambda () (canonicalize-path configured))
+                        (lambda args configured))))
+        (log-line "provision: using configured target disk ~a" resolved)
+        resolved)
       (let ((candidates
              (filter (lambda (name)
                        (and (not (block-removable? name))
@@ -419,15 +421,15 @@
 
 (define (generate-initramfs! root)
   (let ((versions (delete-duplicates (kernel-versions root))))
-    (if (null? versions)
-        (log-line "provision: warning: no kernel modules found for dracut")
-        (for-each
-         (lambda (version)
-           (chroot-run! root
-                        (list "dracut" "--force" "--no-hostonly"
-                              "--kver" version)
-                        #:fatal? #f))
-         versions))))
+    (when (null? versions)
+      (error "provision: no kernel modules found for dracut"))
+    (for-each
+     (lambda (version)
+       (chroot-run! root
+                    (list "dracut" "--force" "--no-hostonly"
+                          "--kver" version)
+                    #:fatal? #t))
+     versions)))
 
 (define (install-bootloader! root uefi? disk)
   (let* ((grub-argv (grub-install-argv uefi? disk))

@@ -197,13 +197,18 @@ ARGUMENTS is already formatted Scheme keyword arguments, for example
     (error (format #f "expected a string for ~a" what) value))
   value)
 
+(define %name-first-chars
+  (string->list "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"))
+
+(define %name-chars
+  (append %name-first-chars (string->list "._-")))
+
 (define (assert-name value what)
   "Check that VALUE is a safe single path or service component."
   (ensure-string value what)
   (when (or (string-null? value)
-            (string-index value #\/)
-            (string-index value #\space)
-            (string-prefix? "-" value))
+            (not (memv (string-ref value 0) %name-first-chars))
+            (string-index value (lambda (c) (not (memv c %name-chars)))))
     (error (format #f "invalid ~a name" what) value))
   value)
 

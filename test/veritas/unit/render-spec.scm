@@ -117,7 +117,32 @@
                             (equal? (cdr cert)
                                     '("jointhefreeworld.org" "www.jointhefreeworld.org")))
                           certs)
-          #:name "The main certificate carries the www alias")))))
+          #:name "The main certificate carries the www alias")))
+    (test "www Aliases and Web Root Follow Settings"
+      (parameterize ((set:nginx-sites '("example.org" "ex2.org" "ex2.org:www"))
+                     (set:web-root "/srv/custom-http"))
+        (let ((certs (nginx-certificates))
+              (conf (nginx-conf-text #:minimal-conf #f)))
+          (assert-equal #:expect '("example.org")
+            #:got (cdr (assoc "example.org" certs))
+            #:name "A bare site gets no www alias")
+          (assert-equal #:expect '("ex2.org" "www.ex2.org")
+            #:got (cdr (assoc "ex2.org" certs))
+            #:name "A :www site gets its alias")
+          (assert-true (contains? conf "server_name example.org ex2.org www.ex2.org;")
+            #:name "The HTTP server block lists each alias once")
+          (assert-true (contains? conf "server_name ex2.org;")
+            #:name "The site block binds the bare domain")
+          (assert-true (contains? conf "server_name www.ex2.org;")
+            #:name "A separate block binds the www alias")
+          (assert-true (contains? conf "return 301 https://ex2.org$request_uri;")
+            #:name "The www alias redirects to the bare domain")
+          (assert-equal #:expect #f #:got (contains? conf "www.example.org")
+            #:name "A bare site gets no www server block")
+          (assert-true (contains? conf "root /srv/custom-http;")
+            #:name "The challenge and metrics roots follow web-root")
+          (assert-equal #:expect #f #:got (contains? conf "/srv/http")
+            #:name "No default web root is left behind"))))))
 
 (define (firewall-suite)
   (suite "Firewall and sysctl"
@@ -168,6 +193,14 @@
                   '("radio.opus" "radio-low.opus" "radio.mp3"))
         (assert-true (contains? conf "encoder \"lame\"")
           #:name "The MP3 stream uses lame")))
+    (test "MPD Passwords Are Escaped"
+      (let ((conf (radio-mpd-config-text #:source-password "src"
+                                          #:admin-password "a\"b\\c"
+                                          #:read-password "r\"q")))
+        (assert-true (contains? conf "password \"a\\\"b\\\\c@read,add,control,admin\"")
+          #:name "Quotes and backslashes in the admin password are escaped")
+        (assert-true (contains? conf "password \"r\\\"q@read,add,control\"")
+          #:name "Quotes in the read password are escaped")))
     (test "Icecast Reads the Passwords and Port"
       (let ((xml (icecast-config-text #:source-password "src"
                                        #:admin-password "adm")))
@@ -204,6 +237,42 @@
           #:name "PostgreSQL is backed up")
         (assert-true (if (memq 'backup-torikomi names) #t #f)
           #:name "Torikomi is backed up")))
+    (test "Backup Jobs Follow backup-projects"
+      (parameterize ((set:backup-projects '("wikimusic" "custom-app")))
+        (let* ((jobs (backup-jobs))
+               (names (map car jobs))
+               (script (caddr (assoc 'backup-custom-app jobs))))
+          (assert-equal #:expect
+            '(backup-wikimusic prune-wikimusic backup-custom-app prune-custom-app)
+            #:got names
+            #:name "Only the configured projects get backup and prune jobs")
+          (assert-equal #:expect #f
+            #:got (if (memq 'backup-postgres names) #t #f)
+            #:name "Unconfigured projects get no jobs")
+          (assert-true (contains? script "/custom-app/trunk")
+            #:name "An unknown project backs up its checkout")
+          (assert-true (contains? script "\".\"")
+            #:name "An unknown project includes its whole checkout")
+          (for-each
+           (lambda (bad)
+             (assert-true
+              (catch #t
+                (lambda ()
+                  (parameterize ((set:backup-projects (list bad)))
+                    (backup-jobs))
+                  #f)
+                (lambda args #t))
+              #:name (format #f "Reject backup project name ~s" bad)))
+           '(".." "../evil" "with space" "line\nbreak" "semi;colon"
+             "-leading")))))
+    (test "Auto-Upgrade Runs as Root on the Checkout"
+      (let ((script (auto-upgrade-script)))
+        (assert-true (contains? script
+                                (format #f "#:checkout-directory ~s"
+                                        (set:checkout-directory)))
+          #:name "The cron job names the checkout directory")
+        (assert-equal #:expect #f #:got (contains? script "#:admin-user")
+          #:name "The root job does not run an admin-owned checkout")))
     (test "PostgreSQL Uses pg_dumpall in Scheme"
       (let ((script (caddr (assoc 'backup-postgres (backup-jobs)))))
         (assert-true (contains? script "dump-backup")
@@ -245,6 +314,26 @@
                      (string=? (entry-path entry) "/etc/cron.d/heks-vps-maintenance")))
               entries)
           #:name "The maintenance cron file is rendered")))
+    (test "GFS Markers Use the Shared Atomic Writer"
+      (let ((directory (make-temporary-directory "heks-vps-gfs-marker")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (assert-true
+             (write-run-marker '(("wikimusic" . 2))
+                               #:directory directory #:now 1234)
+             #:name "The marker is written")
+            (assert-equal #:expect "1234\n"
+              #:got (call-with-input-file
+                        (string-append directory "/last-success")
+                        get-string-all)
+              #:name "The last-success timestamp is recorded")
+            (assert-equal #:expect "wikimusic 2\n"
+              #:got (call-with-input-file
+                        (string-append directory "/archive-counts")
+                        get-string-all)
+              #:name "The archive counts are recorded"))
+          (lambda () (remove-directory-tree directory)))))
     (test "GFS Runs From the Maintenance Cron File"
       (let* ((entries (maintenance-entries))
              (cron (find (lambda (entry)
@@ -463,7 +552,10 @@
         (assert-true (contains? script "(heks-vps runtime)")
           #:name "The clone job calls the runtime")
         (assert-true (contains? script "clone-applications")
-          #:name "It clones missing checkouts")))
+          #:name "It clones missing checkouts")
+        (assert-true (contains? script
+                                (format #f "#:owner ~s" (set:admin-user)))
+          #:name "It hands cloned projects to the admin user")))
     (test "ISO Include Tree Contains the Guile Provision Service"
       (let* ((root (make-temporary-directory "heks-vps-iso-include"))
              (ssh-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey test@example"))

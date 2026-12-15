@@ -202,6 +202,17 @@
                  (contains? (read-all (format #f "~a/etc/heks-vps/monitoring/alloy.alloy" root))
                             "/var/log/socklog/*/current")
                   #:name "Alloy tails Void's socklog files"))
+              (test "Account and Clone Jobs Pass Ownership Settings"
+                (let ((accounts (read-all (format #f "~a/etc/heks-vps/jobs/create-accounts.scm" root)))
+                      (clone (read-all (format #f "~a/etc/heks-vps/jobs/clone-applications.scm" root))))
+                  (assert-true (contains? accounts "#:clone-root")
+                    #:name "create-accounts receives the clone root")
+                  (assert-true (contains? accounts "#:checkout-directory")
+                    #:name "create-accounts receives the checkout directory")
+                  (assert-true (contains? accounts "#:gfs-marker-directory")
+                    #:name "create-accounts receives the GFS marker directory")
+                  (assert-true (contains? clone "#:owner")
+                    #:name "clone-applications receives the admin owner")))
               (test "The CLI Wrapper Points at the Checkout"
                 (assert-true
                  (contains? (read-all (format #f "~a/usr/local/bin/heks-vps" root))

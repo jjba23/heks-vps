@@ -136,11 +136,25 @@
     (if proxy-pass (list proxy-pass) '()))))
 
 (define (with-www-for domain)
-  (not (or (string-prefix? "api.symbanta." domain)
-           (string-prefix? "pingwing." domain))))
+  "Return #t when DOMAIN has a `www.` alias in `nginx-sites`."
+  (pair? (cdr (set:domains-for domain))))
 
 (define (site-certificate-name domain)
   domain)
+
+(define* (www-redirect-conf domain #:key (cert-dir "/etc/letsencrypt/live"))
+  "Return a server block that redirects www.DOMAIN to DOMAIN."
+  (render-server
+   (append
+    (map (lambda (listen-spec) (format #f "listen ~a;" listen-spec))
+         '("443 ssl" "443 quic"))
+    http-2-3-settings
+    (list (format #f "server_name www.~a;" domain)
+          (format #f "ssl_certificate ~a/~a/fullchain.pem;" cert-dir domain)
+          (format #f "ssl_certificate_key ~a/~a/privkey.pem;" cert-dir domain)
+          (format #f "return 301 https://~a$request_uri;" domain))
+    ssl-settings
+    security-settings)))
 
 (define* (make-static-site-conf #:key
                                 domain
@@ -158,10 +172,7 @@
                                 (locations '())
                                 (root-location "try_files $uri $uri/ =404;")
                                 (raw-content '()))
-  (let* ((server-name (append (list domain)
-                              (if with-www?
-                                  (list (format #f "www.~a" domain))
-                                  '())))
+  (let* ((server-name (list domain))
          (served-root (if name-in-root-path?
                           (format #f "~a/~a" root domain)
                           root))
@@ -191,15 +202,20 @@
            security-settings
            (if with-no-store? no-store-settings '())
            raw-content)))
-    (render-server
-     (append
-      server-lines
-      (list dotfile-location)
-      (if cache-assets?
-          (list (static-assets-cache-location #:cors? with-cors?))
-          '())
-      locations
-      (list (render-location "/" (list root-location)))))))
+    (let ((main
+           (render-server
+            (append
+             server-lines
+             (list dotfile-location)
+             (if cache-assets?
+                 (list (static-assets-cache-location #:cors? with-cors?))
+                 '())
+             locations
+             (list (render-location "/" (list root-location)))))))
+      (if with-www?
+          (string-append main "\n\n"
+                         (www-redirect-conf domain #:cert-dir cert-dir))
+          main))))
 
 (define* (make-reverse-proxied-service-conf #:key
                                             domain
@@ -215,10 +231,7 @@
                                             (with-cors? #f)
                                             (with-gzip? #t)
                                             (locations '()))
-  (let* ((server-name (append (list domain)
-                              (if with-www?
-                                  (list (format #f "www.~a" domain))
-                                  '())))
+  (let* ((server-name (list domain))
          (cert-name (site-certificate-name domain))
          (limit-conn (if with-admin-lockdown?
                          (list "limit_conn conn_per_ip 10;"
@@ -235,36 +248,41 @@
          (body-size (if with-admin-lockdown?
                         (list "client_max_body_size 2m;")
                         (list "client_max_body_size 20M;"))))
-    (render-server
-     (append
-      (map (lambda (listen-spec) (format #f "listen ~a;" listen-spec)) listen)
-      http-2-3-settings
-      (list (format #f "server_name ~a;" (string-join server-name " "))
-            (format #f "ssl_certificate ~a/~a/fullchain.pem;" cert-dir cert-name)
-            (format #f "ssl_certificate_key ~a/~a/privkey.pem;" cert-dir cert-name)
-            (format #f "root ~a;" root))
-      body-size
-      limit-conn
-      (if with-gzip? '() (list "gzip off;"))
-      rate-limit
-      ssl-settings
-      security-settings
-      reverse-proxy-headers
-      raw-content
-      (list dotfile-location)
-      (if with-static-asset-cache?
-          (list (static-assets-cache-location
-                 #:proxy-pass (format #f "proxy_pass http://~a;" upstream-name)
-                 #:cors? with-cors?))
-          '())
-      locations
-      (list (render-location
-             "/"
-             (list (format #f "proxy_pass http://~a;" upstream-name)
-                   "proxy_connect_timeout 10s;"
-                   "proxy_send_timeout 60s;"
-                   "proxy_read_timeout 60s;"
-                   "proxy_buffering on;")))))))
+    (let ((main
+           (render-server
+            (append
+             (map (lambda (listen-spec) (format #f "listen ~a;" listen-spec)) listen)
+             http-2-3-settings
+             (list (format #f "server_name ~a;" (string-join server-name " "))
+                   (format #f "ssl_certificate ~a/~a/fullchain.pem;" cert-dir cert-name)
+                   (format #f "ssl_certificate_key ~a/~a/privkey.pem;" cert-dir cert-name)
+                   (format #f "root ~a;" root))
+             body-size
+             limit-conn
+             (if with-gzip? '() (list "gzip off;"))
+             rate-limit
+             ssl-settings
+             security-settings
+             reverse-proxy-headers
+             raw-content
+             (list dotfile-location)
+             (if with-static-asset-cache?
+                 (list (static-assets-cache-location
+                        #:proxy-pass (format #f "proxy_pass http://~a;" upstream-name)
+                        #:cors? with-cors?))
+                 '())
+             locations
+             (list (render-location
+                    "/"
+                    (list (format #f "proxy_pass http://~a;" upstream-name)
+                          "proxy_connect_timeout 10s;"
+                          "proxy_send_timeout 60s;"
+                          "proxy_read_timeout 60s;"
+                          "proxy_buffering on;")))))))
+      (if with-www?
+          (string-append main "\n\n"
+                         (www-redirect-conf domain #:cert-dir cert-dir))
+          main))))
 
 (define* (radio-stream-locations #:key (upstream "radio-icecast"))
   (list
@@ -368,10 +386,7 @@
      "  listen [::]:80;\n"
      (format #f "  server_name ~a;\n"
              (string-join
-              (append-map (lambda (domain)
-                            (if (with-www-for domain)
-                                (list domain (format #f "www.~a" domain))
-                                (list domain)))
+              (append-map (lambda (domain) (set:domains-for domain))
                           domains)
               " "))
    (format #f "  root ~a;\n" (set:web-root))
@@ -380,14 +395,14 @@
    "  limit_req zone=static_rate_limited burst=50 nodelay;\n"
    "  limit_req_status 429;\n"
    "  location ^~ /.well-known {\n"
-   "    root /srv/http;\n"
+   (format #f "    root ~a;\n" (set:web-root))
    "  }\n"
      "  location / {\n"
      "    return 301 https://$host$request_uri;\n"
      "  }\n"
      "}")))
 
-(define metrics-nginx-conf
+(define (metrics-nginx-conf)
   (format #f
           "server {\n  listen 81 default_server;\n  listen [::]:81 default_server;\n  root ~a;\n  location / {\n    try_files $uri $uri/ =404;\n  }\n  location /nginx_status {\n    stub_status;\n    allow 127.0.0.1;\n    deny all;\n  }\n}"
           (format #f "~a/~a" (set:web-root) (set:primary-domain))))
@@ -442,7 +457,7 @@
 (define* (nginx-server-blocks #:key (minimal-conf (set:minimal-nginx?)))
   "Return the rendered server blocks, app vhosts included unless MINIMAL-CONF."
   (let ((base (list (certbot-nginx-conf #:minimal-conf minimal-conf)
-                          metrics-nginx-conf))
+                          (metrics-nginx-conf)))
         (app (if minimal-conf
                  '()
                  (map (lambda (domain)
@@ -482,10 +497,7 @@
   "Return the list of (CERT-NAME DOMAIN...) for every configured site.
 Includes sift, which is requested before its vhost exists."
   (map (lambda (domain)
-         (cons domain
-               (if (with-www-for domain)
-                   (list domain (format #f "www.~a" domain))
-                   (list domain))))
+         (cons domain (set:domains-for domain)))
        (site-domains)))
 
 (define* (nginx-conf-text #:key (minimal-conf (set:minimal-nginx?)))
@@ -590,11 +602,17 @@ Includes sift, which is requested before its vhost exists."
                       "  endscript\n"
                       "}\n")
                      #:mode #o644)
-         (directory-entry "/var/lib/nginx/client_body" #:mode #o755)
-         (directory-entry "/var/lib/nginx/proxy" #:mode #o755)
-         (directory-entry "/var/lib/nginx/fastcgi" #:mode #o755)
-         (directory-entry "/var/lib/nginx/uwsgi" #:mode #o755)
-         (directory-entry "/var/lib/nginx/scgi" #:mode #o755)
+         (directory-entry "/var/lib/nginx" #:mode #o755)
+         (directory-entry "/var/lib/nginx/client_body" #:mode #o755
+                          #:owner "nginx" #:group "nginx")
+         (directory-entry "/var/lib/nginx/proxy" #:mode #o755
+                          #:owner "nginx" #:group "nginx")
+         (directory-entry "/var/lib/nginx/fastcgi" #:mode #o755
+                          #:owner "nginx" #:group "nginx")
+         (directory-entry "/var/lib/nginx/uwsgi" #:mode #o755
+                          #:owner "nginx" #:group "nginx")
+         (directory-entry "/var/lib/nginx/scgi" #:mode #o755
+                          #:owner "nginx" #:group "nginx")
          (directory-entry "/var/log/nginx" #:mode #o755))))
 
 ;;; nginx.scm ends here

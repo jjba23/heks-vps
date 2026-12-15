@@ -100,9 +100,10 @@ with `/usr/bin/initdb` and started with `/usr/bin/postgres` by
 `/etc/sv/postgresql/run`.  Only the app database and loopback access are
 exposed; the firewall does not open 5432.
 
-`auto-upgrade.scm` runs from cron as `joe`, pulls the checkout with
-`git pull --ff-only`, and reapplies the plan when it changed.  `heks-vps`
-itself runs from `/etc/byggsteg/job-clone/heks-vps/trunk` through the wrapper
+`auto-upgrade.scm` runs from cron as root, pulls the root-owned checkout with
+`git pull --ff-only`, updates packages with `xbps-install -Suy`, reapplies
+the plan, and reboots.  `heks-vps` itself runs from
+`/etc/byggsteg/job-clone/heks-vps/trunk` through the wrapper
 `/usr/local/bin/heks-vps`.
 
 * Containers

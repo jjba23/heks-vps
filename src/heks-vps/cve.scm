@@ -42,6 +42,9 @@
 
 (define minimum-word-length 3)
 
+(define %json-number-rx
+  (make-regexp "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?"))
+
 ;;; ====== A small JSON reader ======
 
 (define (json-error message)
@@ -105,22 +108,21 @@ Return (values STRING NEXT-POSITION)."
                         (if decoded
                             (loop (+ p 2) (cons decoded chunks))
                             (json-error "unknown escape"))))))))
+             ((< (char->integer c) 32)
+              (json-error "unescaped control character"))
              (else
               (loop (+ p 1) (cons (string c) chunks)))))))))
 
 (define (parse-json-number text position)
-  (let* ((length (string-length text))
-         (end (let loop ((p position))
-                (if (and (< p length)
-                         (memv (string-ref text p)
-                               '(#\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9
-                                 #\- #\+ #\. #\e #\E)))
-                    (loop (+ p 1))
-                    p)))
-         (token (substring text position end)))
-    (if (or (string-index token #\.) (string-index token #\e) (string-index token #\E))
-        (values (string->number token) end)
-        (values (string->number token) end))))
+  (let ((match (regexp-exec %json-number-rx (substring text position))))
+    (unless match
+      (json-error "invalid number"))
+    (let* ((token (match:substring match 0))
+           (end (+ position (match:end match 0)))
+           (value (string->number token)))
+      (unless (number? value)
+        (json-error "invalid number"))
+      (values value end))))
 
 (define (parse-json-value text position)
   (let ((p (json-skip-whitespace text position)))
@@ -146,8 +148,11 @@ Return (values STRING NEXT-POSITION)."
                         (json-error "unterminated object"))
                       (cond
                        ((char=? (string-ref text next) #\,)
-                        (loop (json-skip-whitespace text (+ next 1))
-                              (cons (cons key value) members)))
+                        (let ((after (json-skip-whitespace text (+ next 1))))
+                          (when (and (< after (string-length text))
+                                     (char=? (string-ref text after) #\}))
+                            (json-error "trailing comma in object"))
+                          (loop after (cons (cons key value) members))))
                        ((char=? (string-ref text next) #\})
                         (values (reverse (cons (cons key value) members))
                                 (+ next 1)))
@@ -164,8 +169,11 @@ Return (values STRING NEXT-POSITION)."
                     (json-error "unterminated array"))
                   (cond
                    ((char=? (string-ref text next) #\,)
-                    (loop (json-skip-whitespace text (+ next 1))
-                          (cons value items)))
+                    (let ((after (json-skip-whitespace text (+ next 1))))
+                      (when (and (< after (string-length text))
+                                 (char=? (string-ref text after) #\]))
+                        (json-error "trailing comma in array"))
+                      (loop after (cons value items))))
                    ((char=? (string-ref text next) #\])
                     (values (reverse (cons value items)) (+ next 1)))
                    (else (json-error "expected , or ]"))))))))
@@ -181,8 +189,13 @@ Return (values STRING NEXT-POSITION)."
 
 (define (parse-json text)
   "Parse TEXT as JSON: objects become alists, arrays lists."
+  (unless (string? text)
+    (json-error "document must be a string"))
   (let-values (((value next-position) (parse-json-value text 0)))
-    value))
+    (let ((end (json-skip-whitespace text next-position)))
+      (unless (= end (string-length text))
+        (json-error "trailing data"))
+      value)))
 
 ;;; ====== Package matching ======
 

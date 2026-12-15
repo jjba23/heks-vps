@@ -84,7 +84,8 @@
    "[analytics]\nreporting_enabled = false\n"
    "check_for_updates = false\n"
    "[security]\n"
-   (format #f "csrf_trusted_origins = ~a www.~a\n" domain domain)
+   (format #f "csrf_trusted_origins = ~a\n"
+           (string-join (set:domains-for domain) " "))
    "csrf_additional_headers = X-Forwarded-Host\n"
    "cookie_samesite = lax\n"
    "cookie_secure = true\n"

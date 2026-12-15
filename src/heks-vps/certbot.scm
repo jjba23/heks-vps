@@ -30,9 +30,6 @@
   "Return the (CERT-NAME . DOMAINS) list requested from Let's Encrypt."
   (nginx-certificates))
 
-(define (domains-with-www domain)
-  (append (list domain) (list (format #f "www.~a" domain))))
-
 (define (certbot-command cert-name domains)
   "Return the argv list that requests one certificate."
   (append

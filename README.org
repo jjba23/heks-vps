@@ -7,7 +7,7 @@ library only: it renders every configuration file as text, builds an install
 plan, and can either stage the plan under a directory (for review and tests)
 or apply it to the host and run the bootstrap commands.
 
-It is the third generation of the author's server configuration.  it keeps
+It is the third generation of the author's server configuration.  It keeps
 the full web-server feature set: nginx with TLS/HTTP2/HTTP3 and application
 vhosts, Certbot, a hardened SSH drop-in, an iptables and sysctl baseline,
 PostgreSQL, the application daemons, the MPD + Icecast radio, encrypted
@@ -97,7 +97,7 @@ task runner:
 #+begin_src sh
 maak                     # list all tasks
 maak test                # run the Veritas unit suites
-maak check               # tests, render/ISO smoke checks and version check
+maak check               # tests, module loads/parse, render/ISO smoke checks, version check
 maak render              # list the install plan (placeholders if no secrets)
 maak stage               # stage under /tmp/heks-vps-stage with fixture secrets
 maak iso-render          # render the ISO include tree

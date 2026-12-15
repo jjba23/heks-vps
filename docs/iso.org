@@ -56,7 +56,10 @@ Options:
 | `--repository URL` | Void XBPS repository for the target. |
 | `--ssh-key FILE` | Add a public key (repeatable) for root and the admin user. |
 | `--after ACTION` | `reboot`, `poweroff` or `none`; default comes from `iso-after-action`. |
-| `--work-dir DIR` | Keep the build files under DIR for inspection. |
+| `--work-dir DIR` | Keep the build files under DIR for inspection.  A relative path is resolved from the current directory. |
+
+The work directory is removed after a successful build unless `--work-dir`
+is given; it is always kept when the build fails.
 
 * What the live service does
 

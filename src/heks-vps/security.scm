@@ -45,7 +45,8 @@
         (cons 127 "")
         (let ((output (get-string-all port))
               (status (close-pipe port)))
-          (cons (status:exit-val status) output)))))
+          (let ((code (status:exit-val status)))
+            (cons (if (integer? code) code 1) output))))))
 
 (define (log template . arguments)
   (apply format (current-error-port) template arguments))
@@ -63,7 +64,9 @@
                        (or (string=? line needle)
                            (string-prefix? (string-append needle " ") line)))
                      lines)))
-            '("passwordauthentication" "permitrootlogin" "x11forwarding"))))
+            '("passwordauthentication" "permitrootlogin"
+              "permitemptypasswords" "kbdinteractiveauthentication"
+              "x11forwarding"))))
 
 (define (mode-exposed? path)
   (catch #t
@@ -142,7 +145,7 @@
                                   setting)))
                   weak)
       (metric "heks_vps_security_permissions_ok" "gauge"
-              "1 when /etc/shadow and /etc/sudoers are root-only."
+              "1 when /etc/shadow and /etc/sudoers are not readable or writable by other users."
               (if (null? exposed) 1 0)))
      "")))
 
@@ -176,13 +179,7 @@
                        #:sshd-config sshd-config)))
         (catch #t
           (lambda ()
-            (unless (file-exists? metrics-directory)
-              (mkdir metrics-directory))
-            (let ((temporary (string-append metrics-file ".tmp")))
-              (call-with-output-file temporary
-                (lambda (out) (display content out)))
-              (chmod temporary #o644)
-              (rename-file temporary metrics-file))
+            (write-file-atomic metrics-file content #:mode #o644)
             (or port (current-output-port))
             0)
           (lambda (key . args)

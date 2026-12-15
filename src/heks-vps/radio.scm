@@ -61,6 +61,10 @@
 (define (stream-bitrate stream) (caddr stream))
 (define (stream-name stream) (cadddr stream))
 
+;; MPD string values need quotes and backslashes escaped.
+(define (stream-encoder-pass value)
+  (string-replace-all (string-replace-all (or value "") "\\" "\\\\") "\"" "\\\""))
+
 (define* (radio-output-text stream #:key (source-password ""))
   (format #f
           "audio_output {
@@ -103,8 +107,10 @@
    (format #f "port \"~a\"\n" radio-mpd-port)
    "auto_update \"yes\"\n"
    (format #f "audio_buffer_size \"~a\"\n" audio-buffer-size)
-   (format #f "password \"~a@read,add,control,admin\"\n" admin-password)
-   (format #f "password \"~a@read,add,control\"\n" read-password)
+   (format #f "password \"~a@read,add,control,admin\"\n"
+           (stream-encoder-pass admin-password))
+   (format #f "password \"~a@read,add,control\"\n"
+           (stream-encoder-pass read-password))
    "decoder {\n  plugin \"mikmod\"\n  enabled \"yes\"\n}\n"
    "decoder {\n  plugin \"openmpt\"\n  enabled \"yes\"\n  repeat_count \"-1\"\n  interpolation_filter \"1\"\n}\n"
    "resampler {\n  plugin \"libsamplerate\"\n  type \"0\"\n}\n"
@@ -114,13 +120,6 @@
            (radio-output-text stream #:source-password source-password))
          streams)
     "\n")))
-
-;; A typo guard: passwords are base64 by default, but a passphrase pasted
-;; from a password manager can contain a quote or backslash.  MPD string
-;; syntax allows those escaped; use a conservative escape for both
-;; MPD and XML contexts.
-(define (stream-encoder-pass value)
-  (string-replace-all (string-replace-all (or value "") "\\" "\\\\") "\"" "\\\""))
 
 (define* (icecast-config-text #:key
                               (source-password "")
@@ -262,6 +261,7 @@
     (list
      (directory-entry "/var/lib/mpd" #:mode #o755 #:owner "mpd" #:group "mpd")
      (directory-entry "/var/lib/mpd/playlists" #:mode #o755 #:owner "mpd" #:group "mpd")
+     (directory-entry "/var/lib/icecast" #:mode #o755 #:owner "icecast" #:group "icecast")
      (directory-entry "/var/log/icecast" #:mode #o755 #:owner "icecast" #:group "icecast")
      (directory-entry (set:radio-state-directory) #:mode #o755)
      (file-entry "/etc/mpd.conf"

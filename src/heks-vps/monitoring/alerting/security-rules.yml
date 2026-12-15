@@ -304,7 +304,7 @@ groups:
           severity: critical
         annotations:
           summary: "sshd still allows {{ $labels.setting }}"
-          description: "The audit runs `sshd -T`, which prints the configuration the daemon will actually load -- including anything an Include adds -- and found a setting that must not be on: passwordauthentication (a password can be guessed), permitrootlogin (root is reached with a key only) or x11forwarding (there is no X server). /etc/ssh/sshd_config.d/heks-vps.conf (rendered by (heks-vps services)) sets all three, so a running daemon that disagrees with it was edited outside heks-vps or sshd was not restarted after an apply. Check `sshd -T`, fix the drop-in by running `sudo heks-vps apply`, then `sudo sv restart sshd`."
+          description: "The audit runs `sshd -T`, which prints the configuration the daemon will actually load -- including anything an Include adds -- and found a setting that must not be on: passwordauthentication (a password can be guessed), permitrootlogin (root is reached with a key only), permitemptypasswords (empty passwords must never be accepted), kbdinteractiveauthentication (a challenge-response password login) or x11forwarding (there is no X server). /etc/ssh/sshd_config.d/heks-vps.conf (rendered by (heks-vps services)) disables password and keyboard-interactive logins, restricts root to keys and turns X11 forwarding off, and OpenSSH defaults empty passwords off. A running daemon that disagrees was edited outside heks-vps or sshd was not restarted after an apply. Check `sshd -T`, fix the drop-in by running `sudo heks-vps apply`, then `sudo sv restart sshd`."
 
       - uid: security-permissions-insecure
         title: A root-only file is readable by others

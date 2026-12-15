@@ -226,18 +226,20 @@
          (if gr (group:gid gr) 0)))))
 
 (define (chown-recursive path owner group)
-  "chown PATH and everything below it to OWNER:GROUP, ignoring errors."
+  "chown PATH and everything below it to OWNER:GROUP, ignoring errors.
+Symbolic links are not followed and keep their ownership."
   (let ((ids (safe-owner-ids owner group)))
     (let loop ((current path))
       (catch #t
         (lambda ()
-          (chown current (car ids) (cadr ids))
           (let ((st (lstat current)))
-            (when (eq? (stat:type st) 'directory)
-              (for-each (lambda (name)
-                          (unless (member name '("." ".."))
-                            (loop (string-append current "/" name))))
-                        (scandir current)))))
+            (unless (eq? (stat:type st) 'symlink)
+              (chown current (car ids) (cadr ids))
+              (when (eq? (stat:type st) 'directory)
+                (for-each (lambda (name)
+                            (unless (member name '("." ".."))
+                              (loop (string-append current "/" name))))
+                          (scandir current))))))
         (lambda args #f))))
   (values))
 

@@ -10,8 +10,8 @@ plan, obtain certificates and keep the host updateable.
 - Guile 3 is available (the package list includes `guile`).
 - A fresh VPS can instead be provisioned unattended from the ISO; see
 [[file:iso.org][docs/iso.org]].  The checkout is at
-`/etc/byggsteg/job-clone/heks-vps/trunk` or
-  `checkout-directory` is changed in `config.scm`.
+`/etc/byggsteg/job-clone/heks-vps/trunk` unless `checkout-directory` is
+changed in `config.scm`.
 - Root can run `xbps-install`, create users, write `/etc` and restart services.
 - The Storage Box alias `wolkenschlosslagerung` is configured in
   `/root/.ssh/config` and `/home/backer-upper/.ssh/config`, and the CIFS
@@ -32,6 +32,7 @@ before or after the first apply:
 | `/etc/secrets/dockerhub-token` | Token for registry user `jjba23`; consumed by `secrets-apply`. |
 | `/etc/secrets/grafana-smtp` | SMTP credential for Grafana alert notifications. |
 | `/etc/secrets/mpd-admin`, `mpd-read`, `icecast-source`, `icecast-admin` | Radio passwords; `heks-vps secrets bootstrap` generates them if absent. |
+| `/srv/.htpasswd` | Basic-auth credentials for the admin vhosts (`prometheus`, `exporter`, `torikomi`, `pingwing`); readable by the nginx worker. |
 | `/mnt/wolkenschlosslagerung` | CIFS mount of the Storage Box music and backup storage. |
 
 Keep `/etc/secrets` mode 0700 and its files mode 0600.
@@ -74,7 +75,8 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
 
    - `create-accounts.scm` creates the groups and users (`joe`,
      `byggsteg-runner`, `backer-upper`, service accounts) and fixes directory
-     ownership.
+     ownership: the checkout stays owned by root, and the GFS marker
+     directory is handed to `backer-upper`.
    - `xbps-install -S --yes <packages>` installs the Void package list.
    - `install-maak.scm` installs the pinned `maak` release into `/usr/local`.
    - `install-monitoring.scm` (when monitoring and tarball installation are
@@ -85,7 +87,8 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
    - `configure-host.scm` applies hostname, timezone, locale and hosts entries
      and activates the configured locales (non-fatal).
    - `clone-applications.scm` clones missing application repositories into
-     `/etc/byggsteg/job-clone/<name>/trunk` and points existing checkouts at
+     `/etc/byggsteg/job-clone/<name>/trunk`, gives each project directory to
+     the admin account's `users` group, and points existing checkouts at
      their configured remote (non-fatal).
    - `secrets-apply.scm` writes the container login files (non-fatal).
    - `nginx -t` validates the rendered configuration (non-fatal).
@@ -134,16 +137,18 @@ tail -n 100 /var/log/heks-vps/nginx.log
 
 * Upgrading
 
-`auto-upgrade.scm` runs from cron as the admin account, pulls the checkout
-with `git pull --ff-only`, and applies the plan again when the checkout
-changed.  The wrapper installed at `/usr/local/bin/heks-vps` always runs the
-CLI from `/etc/byggsteg/job-clone/heks-vps/trunk`.
+`auto-upgrade.scm` runs from cron as root.  It pulls the root-owned checkout
+with `git pull --ff-only`, updates packages with `xbps-install -Suy`, applies
+the plan again, and reboots.  Because the checkout is owned by root, the
+admin account cannot change code that the root cron job executes.  The
+wrapper installed at `/usr/local/bin/heks-vps` always runs the CLI from
+`/etc/byggsteg/job-clone/heks-vps/trunk`.
 
 To upgrade by hand:
 
 #+begin_src sh
+sudo git -C /etc/byggsteg/job-clone/heks-vps/trunk pull --ff-only
 cd /etc/byggsteg/job-clone/heks-vps/trunk
-git pull --ff-only
 ./bin/heks-vps render /etc/nginx/nginx.conf
 sudo ./bin/heks-vps apply
 #+end_src

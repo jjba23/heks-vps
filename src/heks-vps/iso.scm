@@ -200,7 +200,7 @@
             (format #f "unknown option: ~a" argument)))))))
 
 (define (option-ref options key default)
-  (let ((entry (assoc key options)))
+  (let ((entry (assoc key (reverse options))))
     (if entry (cdr entry) default)))
 
 (define (read-key-file path)
@@ -236,8 +236,11 @@
                                (and (eq? (car entry) 'ssh-key) (cdr entry)))
                              parsed))
                  (keys (append-map read-key-file key-files))
-                 (work (option-ref parsed 'work-dir
-                                   (format #f "/tmp/heks-vps-iso-~a" (getpid))))
+                 (work-option (option-ref parsed 'work-dir
+                                          (format #f "/tmp/heks-vps-iso-~a" (getpid))))
+                 (work (if (string-prefix? "/" work-option)
+                           work-option
+                           (join-path (getcwd) work-option)))
                  (include (join-path work "include"))
                  (cache (join-path work "cache"))
                  (host-cache (join-path work "host-cache"))
@@ -259,7 +262,7 @@
                                            #:target-disk disk
                                            #:after-action after
                                            #:repository repository)))
-                    (format port "heks-vps: rendered ~a ISO include entries under ~a~%\n"
+                    (format port "heks-vps: rendered ~a ISO include entries under ~a~%"
                             count include))
                   (if (or (file-exists? mklive-dir)
                           (zero? (rt:run-command
@@ -275,7 +278,7 @@
                                  (list "git" "-C" mklive-dir "checkout" mklive-commit))))
                     (unless (zero? status)
                       (error "heks-vps iso build: cannot check out pinned void-mklive")))
-                  (format port "heks-vps: building ISO with void-mklive ~a~%\n" mklive-commit)
+                  (format port "heks-vps: building ISO with void-mklive ~a~%" mklive-commit)
                   (let* ((original (getcwd))
                          (build-status
                           (dynamic-wind
@@ -295,13 +298,13 @@
                                      "-r" repository)))
                             (lambda () (chdir original)))))
                     (if (zero? build-status)
-                        (format port "heks-vps: wrote ~a~%\n" output-path)
+                        (format port "heks-vps: wrote ~a~%" output-path)
                         (format (current-error-port)
                                 "heks-vps iso build: void-mklive failed (exit ~a)~%"
                                 build-status))
-                    (if keep-work?
-                        (format port "heks-vps: kept work directory ~a~%\n" work)
-                        (rt:rm-rf work))
+                    (if (and (zero? build-status) (not keep-work?))
+                        (rt:rm-rf work)
+                        (format port "heks-vps: kept work directory ~a~%" work))
                     build-status)))))))))
 
 ;;; iso.scm ends here

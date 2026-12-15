@@ -10,7 +10,7 @@ The repository task manifest runs the suites for you:
 
 #+begin_src sh
 maak test
-maak check       # suites, render smoke test, ISO include render, version-check
+maak check       # suites, module loads/parse, render smoke test, ISO include render, version-check
 #+end_src
 
 `maak test` finds Veritas in `/usr/share/guile/site/3.0`, in `/tmp/veritas/src`
@@ -44,10 +44,13 @@ staged `.scm` file, and checks that the CLI version matches
 `CHANGELOG.org`.
 
 The release task (`maak release [VERSION [NOTES]]`) requires a clean
-git worktree, updates `src/heks-vps/prelude.scm` and `CHANGELOG.org`, runs
-the tests, commits, creates an annotated `vX.Y.Z` tag, pushes the branch and
-tag, and publishes the GitHub release with `gh`.  `maak version-check`
-checks that `prelude.scm` and `CHANGELOG.org` agree without changing anything.
+git worktree.  Before changing files it checks that the local and remote
+tags do not exist and that `gh` is installed and authenticated.  It updates
+`src/heks-vps/prelude.scm` and `CHANGELOG.org`, runs the full `maak check`,
+commits, creates an annotated `vX.Y.Z` tag, pushes the branch and tag, and
+publishes the GitHub release with `gh release create --verify-tag`.
+`maak version-check` checks that `prelude.scm` and `CHANGELOG.org` agree
+without changing anything.
 The ISO is not built in CI because `void-mklive` needs root and a
 root-capable Void build host; build it with `sudo maak iso-build`.
 
@@ -55,9 +58,9 @@ root-capable Void build host; build it with `sudo maak iso-build`.
 
 | Spec | Coverage |
 |------+----------|
-| `test/veritas/unit/cve-security-spec.scm` | Minimal RFC 8259 JSON reader (objects, arrays, numbers, booleans, null, string escapes, truncated input error), XBPS package-name parsing, KEV matching by package word and date window, and the `heks_vps_*` security textfile contract. |
-| `test/veritas/unit/render-spec.scm` | nginx vhosts, security headers, radio proxy, TLS/HTTP2/HTTP3, minimal mode; firewall v4/v6 ports and sysctl hardening; radio config and Guile runtime jobs; backup job list, PostgreSQL dump job, cron files, maintenance jobs; base64, `auth.json`, GFS retention planning, SSH drop-in; host identity, application checkouts, ISO include tree, provision helpers, runtime helpers, shared core helpers, verification of a valid encrypted backup archive, and loading the rendered ISO runtime library without the checkout. |
-| `test/veritas/unit/install-spec.scm` | Full install plan stages into a temporary root (no host writes), every expected service has a `run` script and enable symlink, package services are enabled, every generated Guile script parses, no `.sh` file is staged, staged files contain no forbidden old names or ports, secrets/monitoring wiring is present, and the installed CLI wrapper points at the checkout. |
+| `test/veritas/unit/cve-security-spec.scm` | Minimal RFC 8259 JSON reader (objects, arrays, numbers, booleans, null, string escapes, strict rejection of trailing data, invalid numbers and control characters), XBPS package-name parsing, KEV matching by package word and date window, and the `heks_vps_*` security textfile contract, including empty-password SSH settings. |
+| `test/veritas/unit/render-spec.scm` | nginx vhosts, security headers, radio proxy, TLS/HTTP2/HTTP3, minimal mode, `:www` aliases and redirects and configured web-root; firewall v4/v6 ports and sysctl hardening; radio config, escaped MPD passwords and Guile runtime jobs; config-driven backup and prune jobs with strict project names, PostgreSQL dump job, root-owned auto-upgrade script, cron files, maintenance jobs, GFS marker writing; base64, `auth.json`, GFS retention planning, SSH drop-in; host identity, application checkouts with owner, ISO include tree, provision helpers, runtime helpers, shared core helpers, verification of a valid encrypted backup archive, and loading the rendered ISO runtime library without the checkout. |
+| `test/veritas/unit/install-spec.scm` | Full install plan stages into a temporary root (no host writes), every expected service has a `run` script and enable symlink, package services are enabled, every generated Guile script parses, no `.sh` file is staged, staged files contain no forbidden old names or ports, secrets/monitoring wiring is present, account and clone ownership arguments are passed, and the installed CLI wrapper points at the checkout. |
 
 All suites run with `#:concurrent? #f` and `#:shuffle? #f` where state or
 ordering matters (the install spec stages once and then inspects the tree).

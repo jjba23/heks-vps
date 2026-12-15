@@ -168,7 +168,8 @@ Environment:
    ((and (pair? arguments) (string=? (car arguments) "clone"))
     (let ((status (runtime:clone-applications
                    #:clone-root (set:clone-root)
-                   #:repositories (apps:application-repositories))))
+                   #:repositories (apps:application-repositories)
+                   #:owner (set:admin-user))))
       (format port "heks-vps: application clone finished with status ~a~%"
               status)
       status))

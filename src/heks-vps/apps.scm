@@ -32,10 +32,12 @@
    (format #f "(use-modules (heks-vps runtime))
 (exit (clone-applications
        #:clone-root ~s
-       #:repositories '~s))
+       #:repositories '~s
+       #:owner ~s))
 "
            (set:clone-root)
-           (application-repositories))))
+           (application-repositories)
+           (set:admin-user))))
 
 (define (apps-entries)
   (list

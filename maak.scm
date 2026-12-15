@@ -277,6 +277,34 @@
                   "-c" (format #f "((@ (veritas unit ~a) spec))" spec))))
      specs)))
 
+(define (source-module-names)
+  "Return the module names discovered in src/heks-vps."
+  (map (lambda (filename) (string-drop-right filename 4))
+       (filter (lambda (filename) (string-suffix? ".scm" filename))
+               (sort (scandir "src/heks-vps") string<?))))
+
+(define (module-load-check)
+  "Load every module under src/heks-vps in a fresh Guile process."
+  (for-each
+   (lambda (module)
+     (log-info "Loading (heks-vps ~a)" module)
+     (run (list "env" "GUILE_AUTO_COMPILE=0" "guile" "--no-auto-compile"
+                "-L" "src" "-c"
+                (format #f "(use-modules (heks-vps ~a))" module))))
+   (source-module-names)))
+
+(define (parse-repository-file path)
+  "Read PATH with Guile's reader to check its Scheme syntax."
+  (log-info "Parsing ~a" path)
+  (run (list "env" "GUILE_AUTO_COMPILE=0" "guile" "--no-auto-compile"
+             "-c"
+             (format #f "(call-with-input-file ~s (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))"
+                     path))))
+
+(define (parse-repository-files)
+  (for-each parse-repository-file
+            '("config.scm" "maak.scm" "bin/heks-vps")))
+
 (define (render . args)
   "List the install plan or print one planned file.
 Arguments are passed to `bin/heks-vps render`."
@@ -309,9 +337,11 @@ Arguments are passed to `bin/heks-vps iso build`."
   (run (list "./bin/heks-vps" "audit")))
 
 (define (check)
-  "Run the test suites, a render smoke check, an ISO include render and the
-version check."
+  "Run the test suites, load every module, parse the repository Scheme files,
+a render smoke check, an ISO include render and the version check."
   (test)
+  (module-load-check)
+  (parse-repository-files)
   (run (list "./bin/heks-vps" "render") #:dev-null? #t)
   (let ((directory (format #f "/tmp/heks-vps-check-iso-~a" (getpid))))
     (dynamic-wind
@@ -341,14 +371,31 @@ version check."
         (string-trim-both
          (capture (format #f "git tag --list ~a" tag))))))
 
+(define (remote-tag-exists? tag)
+  (catch #t
+    (lambda ()
+      (not (string-null?
+            (string-trim-both
+             (capture (format #f "git ls-remote --tags origin refs/tags/~a"
+                              tag))))))
+    (lambda args
+      (task-error "release: cannot check remote tags"
+                  #:hint "Check the origin remote and network access."))))
+
+(define (gh-ready?)
+  (and (which "gh")
+       (catch #t
+         (lambda () (capture "gh auth status >/dev/null 2>&1") #t)
+         (lambda args #f))))
+
 (define (release . args)
   "Cut and publish a release.
 Usage: maak release [VERSION [NOTES]]
 VERSION defaults to the version in src/heks-vps/prelude.scm.  NOTES is a
 sentence or the path of a notes file and fills a missing CHANGELOG entry and
-the GitHub release.  The worktree must be clean.  The task runs the tests,
-commits, tags vVERSION, pushes the branch and tag, and creates the GitHub
-release with gh."
+the GitHub release.  The worktree must be clean.  The task runs the full
+check, commits, tags vVERSION, pushes the branch and tag, and creates the
+GitHub release with gh."
   (when (not (string-null? (string-trim-both (capture "git status --porcelain"))))
     (task-error "release: the worktree is not clean"
                 #:hint "Commit or stash your changes first."))
@@ -364,11 +411,18 @@ release with gh."
         (task-error "release: ~a already exists"
                     #:args (list tag)
                     #:hint "Bump the version and try again."))
+      (when (remote-tag-exists? tag)
+        (task-error "release: ~a already exists on origin"
+                    #:args (list tag)
+                    #:hint "Fetch tags or bump the version."))
+      (unless (gh-ready?)
+        (task-error "release: gh is not installed or not authenticated"
+                    #:hint "Install GitHub CLI and run `gh auth login`."))
       (write-version! version)
       (ensure-changelog! version notes)
       (version-check)
-      (test)
-      (run (list "git" "add" "--all"))
+      (check)
+      (run (list "git" "add" version-source changelog-file))
       (run (list "git" "commit" "--allow-empty"
                  "-m" (format #f "chore: Release v~a" version)))
       (run (list "git" "tag" "-a" tag
@@ -381,6 +435,7 @@ release with gh."
         (run (list "git" "push" "origin" branch))
         (run (list "git" "push" "origin" tag))
         (run (list "gh" "release" "create" tag
+                   "--verify-tag"
                    "--title" (format #f "~a ~a" package-name version)
                    "--notes" body))
         (log-info "Released ~a ~a." package-name version)))))

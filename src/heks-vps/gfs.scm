@@ -341,9 +341,13 @@ Return (values COUNTS FAILURES)."
                          (throw 'gfs-error
                                 (format #f "cannot copy ~a to the archive tree"
                                         (cdr entry))))
-                       (remote-copy-file remote
-                                         (string-append source ".sha256")
-                                         (string-append target ".sha256"))))
+                       (unless (zero? (remote-copy-file
+                                       remote
+                                       (string-append source ".sha256")
+                                       (string-append target ".sha256")))
+                         (throw 'gfs-error
+                                (format #f "cannot copy checksum for ~a"
+                                        (cdr entry))))))
                    promotions))
                 (let* ((archive* (merge-archives promotions archive))
                        (kept (call-with-values
@@ -381,15 +385,10 @@ Return (values COUNTS FAILURES)."
 
 ;;; ====== Markers for the metrics ======
 
-(define (write-lines-atomically file lines)
-  (let* ((temporary (string-append file ".tmp"))
-         (port (open-output-file temporary)))
-    (for-each (lambda (line)
-                (display line port)
-                (newline port))
-              lines)
-    (close-port port)
-    (rename-file temporary file)))
+(define (lines-text lines)
+  (if (null? lines)
+      ""
+      (string-append (string-join lines "\n") "\n")))
 
 (define* (write-run-marker counts #:key
                            (directory (gfs-marker-directory))
@@ -398,13 +397,14 @@ Return (values COUNTS FAILURES)."
 project keeps in DIRECTORY."
   (catch #t
     (lambda ()
-      (write-lines-atomically (format #f "~a/last-success" directory)
-                              (list (number->string now)))
-      (write-lines-atomically (format #f "~a/archive-counts" directory)
-                              (map (lambda (entry)
-                                     (format #f "~a ~a"
-                                             (car entry) (cdr entry)))
-                                   counts))
+      (write-file-atomic (format #f "~a/last-success" directory)
+                         (format #f "~a\n" now))
+      (write-file-atomic (format #f "~a/archive-counts" directory)
+                         (lines-text
+                          (map (lambda (entry)
+                                 (format #f "~a ~a"
+                                         (car entry) (cdr entry)))
+                               counts)))
       #t)
     (lambda (key . args)
       (format (current-error-port)
@@ -436,6 +436,8 @@ and HEKS_VPS_STORAGE_BOX (the ssh alias) override the defaults.
     (cond ((null? rest) #f)
           ((string=? (car rest) flag)
            (and (pair? (cdr rest)) (cadr rest)))
+          ((string-prefix? (string-append flag "=") (car rest))
+           (string-drop (car rest) (+ 1 (string-length flag))))
           (else (loop (cdr rest))))))
 
 (define (positional-arguments arguments)
@@ -482,7 +484,7 @@ and HEKS_VPS_STORAGE_BOX (the ssh alias) override the defaults.
                             #:apply? (and apply? #t)
                             #:port port))
               (lambda (counts failures)
-                (when apply?
+                (when (and apply? (null? failures))
                   (write-run-marker counts))
                 (if (null? failures)
                     0

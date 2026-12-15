@@ -138,7 +138,8 @@
 ;; Application domains that get a Let's Encrypt certificate and a vhost.
 ;; The first and secondary domains are answered by the static main site;
 ;; the applications live under the primary domain.  A `:www` suffix
-;; requests the `www.` alias on its certificate.
+;; adds the `www.` alias to the certificate and redirects it to the bare
+;; domain.
 (define nginx-sites
   (make-parameter
    (list "jointhefreeworld.org"
@@ -168,25 +169,17 @@
      "byggsteg" "pingwing" "postgres")))
 
 (define (domains-for name)
-  "Return the domain names in `nginx-sites` that NAME represents.
-A bare name gets its `www.` alias, except when the list names it with
-`:www`; entries already qualified with a dot stay as they are."
+  "Return the bare domain NAME represents and its `www.` alias when
+`nginx-sites` includes NAME with the `:www` suffix."
   (let* ((sites (nginx-sites))
-         (wanted (if (string-suffix? ":www" name)
-                     name
-                     (string-append name ":www")))
          (bare (if (string-suffix? ":www" name)
                    (substring name 0 (- (string-length name) 4))
                    name))
-         (found (filter (lambda (s)
-                          (or (string=? s bare)
-                              (string=? s wanted)))
-                        sites)))
-    (map (lambda (s)
-           (if (string-suffix? ":www" s)
-               (string-append "www." bare)
-               s))
-         found)))
+         (with-www? (or (string-suffix? ":www" name)
+                        (and (member (string-append bare ":www") sites) #t))))
+    (if with-www?
+        (list bare (format #f "www.~a" bare))
+        (list bare))))
 
 (define (domain-name name)
   "Return the primary domain for NAME, or NAME when it is already a FQDN."

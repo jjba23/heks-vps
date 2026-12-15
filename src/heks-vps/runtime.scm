@@ -276,48 +276,57 @@ the file changed."
 (define* (clone-applications #:key
                              (clone-root "/etc/byggsteg/job-clone")
                              (repositories '())
+                             (owner #f)
                              (log-file #f))
-  "Clone each (NAME . URL) into CLONE-ROOT/NAME/trunk when missing."
+  "Clone each (NAME . URL) into CLONE-ROOT/NAME/trunk when missing.
+When OWNER is set, give each project directory to OWNER:users."
   (run-job
    log-file
    (lambda ()
      (umask #o002)
      (mkdir-p clone-root #o2775)
-     (let loop ((rest repositories) (failures 0))
-       (if (null? rest)
-           (begin
-             (format #t "clone-applications: ~a failure(s)~%" failures)
-             (if (zero? failures) 0 1))
-           (let* ((entry (car rest))
-                  (name (car entry))
-                  (url (cdr entry))
-                  (destination (string-append clone-root "/" name "/trunk")))
-             (cond
-              ((directory? (string-append destination "/.git"))
-               (catch #t
-                 (lambda ()
-                   (run-command (list "git" "-C" destination "remote"
-                                      "set-url" "origin" url)))
-                 (lambda args #f))
-               (format #t "clone-applications: ~a already exists~%" name)
-               (loop (cdr rest) failures))
-              ((file-exists? destination)
-               (format (current-error-port)
-                       "clone-applications: ~a exists but is not a git checkout~%"
-                       destination)
-               (loop (cdr rest) (+ failures 1)))
-              (else
-               (mkdir-p (dirname destination))
-               (let ((status (run-command (list "git" "clone" url destination))))
-                 (if (zero? status)
-                     (begin
-                       (format #t "clone-applications: cloned ~a~%" name)
-                       (loop (cdr rest) failures))
-                     (begin
-                       (format (current-error-port)
-                               "clone-applications: git clone failed for ~a (exit ~a)~%"
-                               name status)
-                       (loop (cdr rest) (+ failures 1)))))))))))))
+     (let ((give-project
+            (lambda (project-directory)
+              (when (and owner (directory? project-directory))
+                (chown-recursive project-directory owner "users")))))
+       (let loop ((rest repositories) (failures 0))
+         (if (null? rest)
+             (begin
+               (format #t "clone-applications: ~a failure(s)~%" failures)
+               (if (zero? failures) 0 1))
+             (let* ((entry (car rest))
+                    (name (car entry))
+                    (url (cdr entry))
+                    (project-directory (string-append clone-root "/" name))
+                    (destination (string-append project-directory "/trunk")))
+               (cond
+                ((directory? (string-append destination "/.git"))
+                 (catch #t
+                   (lambda ()
+                     (run-command (list "git" "-C" destination "remote"
+                                        "set-url" "origin" url)))
+                   (lambda args #f))
+                 (give-project project-directory)
+                 (format #t "clone-applications: ~a already exists~%" name)
+                 (loop (cdr rest) failures))
+                ((file-exists? destination)
+                 (format (current-error-port)
+                         "clone-applications: ~a exists but is not a git checkout~%"
+                         destination)
+                 (loop (cdr rest) (+ failures 1)))
+                (else
+                 (mkdir-p project-directory)
+                 (let ((status (run-command (list "git" "clone" url destination))))
+                   (if (zero? status)
+                       (begin
+                         (give-project project-directory)
+                         (format #t "clone-applications: cloned ~a~%" name)
+                         (loop (cdr rest) failures))
+                       (begin
+                         (format (current-error-port)
+                                 "clone-applications: git clone failed for ~a (exit ~a)~%"
+                                 name status)
+                         (loop (cdr rest) (+ failures 1))))))))))))))
 
 ;;; ====== runit service runners ======
 
@@ -369,7 +378,9 @@ chpst.  This is the shared tail of every runit run script."
 
 (define* (run-nginx-service #:key (log-file "/var/log/heks-vps/nginx.log"))
   (mkdir-p "/run/nginx")
-  (for-each (lambda (directory) (mkdir-p directory))
+  (for-each (lambda (directory)
+              (mkdir-p directory)
+              (chown-recursive directory "nginx" "nginx"))
             '("/var/lib/nginx/client_body" "/var/lib/nginx/proxy"
               "/var/lib/nginx/fastcgi" "/var/lib/nginx/uwsgi"
               "/var/lib/nginx/scgi"))
@@ -377,6 +388,8 @@ chpst.  This is the shared tail of every runit run script."
   (drop-exec #f (list "/usr/bin/nginx" "-g" "daemon off;")))
 
 (define* (run-icecast-service #:key (log-file "/var/log/heks-vps/icecast.log"))
+  (mkdir-p "/run/icecast")
+  (chown-recursive "/run/icecast" "icecast" "icecast")
   (redirect-to-log! log-file)
   (drop-exec "icecast:icecast"
              (list "/usr/bin/icecast" "-c" "/etc/icecast.xml")))
@@ -892,15 +905,11 @@ wikimusic-backup-123.tar.gz)."
    (lambda ()
      (unless (directory? checkout-directory)
        (error "auto-upgrade: checkout directory does not exist" checkout-directory))
-     (let ((original (getcwd)))
-       (dynamic-wind
-         (lambda () (chdir checkout-directory))
-         (lambda ()
-           (let ((status (run-command (list "git" "pull" "--ff-only"))))
-             (unless (zero? status)
-               (format (current-error-port)
-                       "auto-upgrade: git pull failed, continuing with the installed tree~%"))))
-         (lambda () (chdir original))))
+     (let ((status (run-command
+                    (list "git" "-C" checkout-directory "pull" "--ff-only"))))
+       (unless (zero? status)
+         (format (current-error-port)
+                 "auto-upgrade: git pull failed, continuing with the installed tree~%")))
      (let ((status (run-command (list "xbps-install" "-Suy"))))
        (unless (zero? status)
          (error "auto-upgrade: xbps-install -Suy failed" status)))
@@ -1152,7 +1161,10 @@ with a checksum is a (name . alist) pair in a list."
                           (log-file #f)
                           admin-user
                           runner-user
-                          backup-user)
+                          backup-user
+                          (clone-root "/etc/byggsteg/job-clone")
+                          (checkout-directory #f)
+                          (gfs-marker-directory "/var/lib/heks-vps/gfs"))
   "Create service groups and accounts, login accounts and directory
 ownership for a fresh Void host."
   (run-job
@@ -1193,10 +1205,27 @@ ownership for a fresh Void host."
      (chown-recursive "/var/lib/tempo" "tempo" "tempo")
      (chown-recursive "/var/lib/postgresql" "postgres" "postgres")
      (chown-recursive "/var/lib/mpd" "mpd" "mpd")
+     (chown-recursive "/var/lib/icecast" "icecast" "icecast")
      (chown-recursive "/var/log/icecast" "icecast" "icecast")
      (chown-recursive "/var/log/heks-vps" "root" "alloy")
      (when (directory? "/var/log/heks-vps")
        (catch #t (lambda () (chmod "/var/log/heks-vps" #o2755)) (lambda args #f)))
+     (let ((users-entry (getgrnam "users")))
+       (when users-entry
+         (for-each
+          (lambda (directory)
+            (when (directory? directory)
+              (catch #t
+                (lambda ()
+                  (chown directory 0 (group:gid users-entry))
+                  (chmod directory #o2775))
+                (lambda args #f))))
+          (list "/etc/byggsteg" clone-root))))
+     (when (and checkout-directory (directory? checkout-directory))
+       (catch #t
+         (lambda ()
+           (chown-recursive checkout-directory "root" "root"))
+         (lambda args #f)))
      (when (file-exists? "/root/.backup-password")
        (catch #t (lambda () (chmod "/root/.backup-password" #o600)) (lambda args #f)))
      (for-each
@@ -1239,7 +1268,13 @@ ownership for a fresh Void host."
                              (passwd:gid backup-account)))
                   (chmod path #o664))
                 (lambda args #f)))))
-        '("backup-upload.log" "gfs-backup.log")))
+        '("backup-upload.log" "gfs-backup.log"))
+       (when (and users-entry (directory? gfs-marker-directory))
+         (catch #t
+           (lambda ()
+             (chown-recursive gfs-marker-directory backup-user "users")
+             (chmod gfs-marker-directory #o755))
+           (lambda args #f))))
      (format #t "create-accounts: accounts and directory ownership are in place~%")
      0)))
 
