@@ -4,6 +4,13 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.1.0 — 2026-12-15
+- **Runtime and ownership hardening:** `create-accounts` now fixes ownership for `/etc/byggsteg`, the clone root, the GFS marker directory, the Icecast directories and keeps the checkout root-owned; `clone-applications` hands cloned project directories to the admin user; recursive ownership changes skip symlinks.
+- **Upgrades and backups:** `auto-upgrade` runs as root against the root-owned checkout, keeping the admin/root trust boundary. Backup and prune jobs follow `backup-projects`, including a generic checkout fallback, with strict project-name validation. GFS writes its success marker only after clean runs, detects checksum-copy failures, uses the shared atomic writer, and accepts `--root=DIR` and `--ssh=ALIAS`.
+- **Nginx, radio and security:** `:www` sites get a dedicated redirect to the bare domain, and certbot and metrics roots follow `web-root`; MPD passwords are escaped; the security audit flags `permitemptypasswords` and `kbdinteractiveauthentication`, updates the alert text and uses the shared atomic writer; the CVE JSON reader enforces strict RFC 8259 syntax, including rejection of trailing data, trailing commas, invalid numbers and unescaped control characters.
+- **Provisioning and tooling:** ISO builds resolve relative work dirs from the caller, keep failed work dirs, honor the last repeated option and treat missing kernel modules or dracut failures as fatal; the configured target disk is canonicalized. Packages list `glibc-locales`, `tzdata` and `dhcpcd` explicitly. `maak check` discovers and loads every module and parses repository Scheme files; `maak release` checks local and remote tags plus `gh` authentication before editing, runs the full check, stages only release files and verifies the tag.
+- **Docs and tests:** deployment, operations, testing and ISO docs plus the README are updated; Veritas specs now cover `:www` redirects and web-root, config-driven backups and validation, the root auto-upgrade script, MPD escaping, GFS markers, strict JSON, SSH weak settings and staged ownership arguments.
+
 * v3.0.0 — 2026-12-15
 
 This is the first public release of the third-generation heks-vps server
