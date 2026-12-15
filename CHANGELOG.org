@@ -4,6 +4,9 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.2.2 — 2026-12-15
+- Fix two bugs that aborted the unattended provisioning ISO after the service started: `wait-for` called its loop with two arguments although the loop takes one, so the service died with `Wrong number of arguments to loop` on the first missed network check, and `parse-provision-conf` returned `#<unspecified>` for the comment line `provision-config-text` always writes, so the first `config-ref` died in `assoc`. Add a Veritas spec that runs the live installer end to end as a normal user against `sfdisk`, `mkfs.*`, `mount`, `blkid`, `xbps-install` and `chroot` stubs first in `PATH`, covering UEFI, BIOS and a failing chroot step, and wire it into `maak test`.
+
 * v3.2.1 — 2026-12-15
 - Fix the unattended provisioning ISO: the live runit service aborted on boot with `Unbound variable: let-values` because `(heks-vps provision)` used `let-values` in `capture` without importing `(srfi srfi-11)`, so the ISO never partitioned or installed anything. Import `srfi srfi-11` and assert in the ISO include-tree test that the live provision helpers run in a fresh Guile that only has the rendered `/usr/local/lib`. Also document that `maak iso-build` options need a `--` separator.
 
