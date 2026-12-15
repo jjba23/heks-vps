@@ -100,6 +100,11 @@ If a step fails, the log is written to `/var/log/heks-vps-provision.log` and
 - Reboot after install may boot the ISO again if the firmware prefers the CD
   or USB entry.  In that case the live service finds the installed marker and
   powers off; remove the ISO and boot from the disk.
+- The first `apply` requests the initial certificates.  DNS may not point at
+  the new host yet, so the request can fail without failing the install.  The
+  HTTP-only bootstrap stays active; after DNS is ready run
+  `sudo /usr/local/bin/heks-vps certbot request` and check
+  `sudo /usr/local/bin/heks-vps certbot status`.
 - The ISO build uses `void-mklive` (a Bash script) as an upstream build tool.
   All heks-vps generated configuration, jobs, services and provisioning logic
   are Guile Scheme.

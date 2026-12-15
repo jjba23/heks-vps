@@ -137,18 +137,25 @@
        (list (command-entry
               (list "/etc/heks-vps/jobs/install-monitoring.scm")))
        '())
-   (list
-    (command-entry (list "/etc/heks-vps/jobs/enable-sshd-include.scm")
-                   #:fatal? #f)
-    (command-entry (list "/etc/heks-vps/jobs/configure-host.scm")
-                   #:fatal? #f)
-    (command-entry (list "/etc/heks-vps/jobs/clone-applications.scm")
-                   #:fatal? #f)
-    (command-entry (list "/etc/heks-vps/jobs/secrets-apply.scm")
-                   #:fatal? #f)
-    (command-entry (list "/usr/sbin/nginx" "-t") #:fatal? #f)
-    (command-entry (list "/etc/heks-vps/jobs/restart-all.scm")
-                   #:fatal? #f))))
+   (append
+    (list
+     (command-entry (list "/etc/heks-vps/jobs/enable-sshd-include.scm")
+                    #:fatal? #f)
+     (command-entry (list "/etc/heks-vps/jobs/configure-host.scm")
+                    #:fatal? #f)
+     (command-entry (list "/etc/heks-vps/jobs/clone-applications.scm")
+                    #:fatal? #f)
+     (command-entry (list "/etc/heks-vps/jobs/secrets-apply.scm")
+                    #:fatal? #f)
+     (command-entry (list "/etc/heks-vps/jobs/activate-nginx-config.scm")
+                    #:fatal? #f)
+     (command-entry (list "/usr/sbin/nginx" "-t") #:fatal? #f)
+     (command-entry (list "/etc/heks-vps/jobs/restart-all.scm")
+                    #:fatal? #f))
+    (if (set:certbot-auto-initial?)
+        (list (command-entry (list "/etc/heks-vps/jobs/certbot-initial.scm")
+                             #:fatal? #f))
+        '()))))
 
 (define (install-plan)
   "Return the complete plan for the host."

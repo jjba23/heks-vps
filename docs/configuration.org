@@ -38,6 +38,9 @@ parameters.  It is loaded before every command, so `render`, `stage`, `apply`,
 | `storage-ssh-alias` | `wolkenschlosslagerung` | SSH config alias for the Storage Box. |
 | `storage-remote-root` | `heks-vps-backups` | Root directory on the Storage Box for backups. |
 | `ssh-port` | `2323` | SSH port in the drop-in and firewall rules. |
+| `certbot-certificate-directory` | `/etc/letsencrypt/live` | Directory with the `fullchain.pem` and `privkey.pem` files for each certificate. |
+| `certbot-staging?` | `#f` | Use the Let's Encrypt staging CA for initial requests. |
+| `certbot-auto-initial?` | `#t` | Request initial certificates automatically during `apply`. |
 | `minimal-nginx?` | `#f` | When true, render only the core site, radio and monitoring vhosts. |
 | `enable-monitoring?` | `#t` | Render the monitoring stack and its entries. |
 | `install-monitoring-tarballs?` | `#t` | Download and verify pinned monitoring release archives on apply. |
@@ -78,6 +81,9 @@ Usage: heks-vps COMMAND [ARGS]
   secrets bootstrap     generate the radio passwords in the secrets directory
   secrets-apply [ARGS]  derive auth.json files (see secrets-apply --help)
   apps clone            clone or update the application checkouts
+  certbot status        show configured certificates and their state
+  certbot request [OPTS] request certificates from Let's Encrypt (root)
+  certbot renew [OPTS]  renew certificates and reload nginx (root)
   iso render [DIR]      write the live ISO include tree for inspection
   iso build [OPTIONS]   build the unattended provisioning ISO (root)
   gfs [ARGS]            run GFS retention on the Storage Box (see gfs --help)
@@ -113,6 +119,41 @@ secrets-apply [--apply] [--dry-run] [--directory DIR] [--user NAME]...
   --directory, -d DIR  read secrets from DIR (default /etc/secrets)
   --user, -u NAME      account that gets a copy (repeatable; default joe, byggsteg-runner)
 #+end_example
+
+* Certificates and HTTPS
+
+`apply` writes both `/etc/heks-vps/nginx-full.conf` and the HTTP-only
+`/etc/heks-vps/nginx-bootstrap.conf`.  The activation job copies the full
+config to `/etc/nginx/nginx.conf` when every configured certificate exists;
+otherwise it copies the bootstrap config.  The bootstrap serves
+`/.well-known/acme-challenge/` and returns 503 for other requests, so the
+first certificate request can complete before TLS is ready.
+
+The first `apply` also requests the initial certificates unless
+`certbot-auto-initial?` is `#f`.  The request is non-fatal: if DNS is not
+ready, apply finishes with the bootstrap config and you can retry later.
+
+#+begin_example
+heks-vps certbot status
+heks-vps certbot request [--staging] [--dry-run] [--cert NAME]...
+heks-vps certbot renew [--dry-run]
+#+end_example
+
+`status` prints the certificate name, domains and one of `valid`,
+`expires soon`, `expired`, `missing` or `unknown`.  It exits 0 when every
+certificate is valid or expires soon, and 1 otherwise.  `request` and
+`renew` need root.  `--staging` uses the Let's Encrypt staging CA;
+`--dry-run` tests without keeping a certificate.  `--cert` limits a request
+to one configured certificate and can be repeated.  A partial request can
+leave the HTTP bootstrap active until every configured certificate exists;
+run a full request or request the remaining names.  Staging is refused when
+a production certificate already exists unless `--dry-run` is also set.
+
+Renewal runs twice a day from `/etc/cron.d/heks-vps-certbot`.  The directory
+deploy hook `/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm`
+activates the full config and reloads or starts nginx.  The initial request
+uses the same activation path, so a fresh host never needs a manual
+`sv restart nginx`.
 
 `gfs` plans retention for the backup projects.  Without `--apply` it prints
 the plan; `--apply` copies the selected generations to the Storage Box and

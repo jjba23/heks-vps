@@ -70,12 +70,25 @@ sudo ./bin/heks-vps apply
    with mode 0600 if missing, then applies the derived `auth.json` files to
    `joe` and `byggsteg-runner`.
 4. Preview with `stage`, then run `sudo ./bin/heks-vps apply`.
-5. Request the initial certificates and deploy them:
+5. The first `apply` installs an HTTP-only nginx bootstrap, starts nginx and
+   requests the initial certificates non-fatally (unless
+   `certbot-auto-initial?` is `#f`).  Check them:
 
    #+begin_src sh
-   sudo /etc/heks-vps/jobs/certbot-initial.scm
-   sudo sv restart nginx
+   sudo /usr/local/bin/heks-vps certbot status
    #+end_src
+
+   If DNS was not ready during `apply`, rerun the request.  Use `--staging`
+   while testing and `--dry-run` to test without keeping a certificate:
+
+   #+begin_src sh
+   sudo /usr/local/bin/heks-vps certbot request
+   sudo /usr/local/bin/heks-vps certbot request --staging --dry-run
+   #+end_src
+
+   When every certificate exists, the activation hook switches nginx from the
+   bootstrap config to the full TLS config and reloads it.  Renewal runs twice
+   a day from `/etc/cron.d/heks-vps-certbot`.
 
 6. Check the stack with `sv status /etc/sv/*`, open the monitoring endpoints
    (see [[file:docs/monitoring.org][monitoring]]) and run
@@ -119,8 +132,8 @@ CI: `void-mklive` needs root and a root-capable Void build host.
 
 | Area          | Delivered files and services |
 |---------------+------------------------------|
-| nginx         | `/etc/nginx/nginx.conf` with HTTP/2, HTTP/3/QUIC, TLS, gzip, security headers, rate/connection limits, all configured vhosts, radio proxy and monitoring upstreams.  Static roots are created. |
-| Certbot       | `/etc/cron.d/heks-vps-certbot`, renewal deploy hook, `/etc/heks-vps/jobs/certbot-initial.scm` and the initial certificate list derived from `nginx-sites`. |
+| nginx         | `/etc/nginx/nginx.conf` with HTTP/2, HTTP/3/QUIC, TLS, gzip, security headers, rate/connection limits, all configured vhosts, radio proxy and monitoring upstreams.  An HTTP-only bootstrap config serves ACME challenges until every certificate exists.  Static roots are created. |
+| Certbot       | Automatic initial request on apply, `heks-vps certbot status`, `request` and `renew`, staging and dry-run support, `/etc/cron.d/heks-vps-certbot`, a directory deploy hook that activates the full TLS config, and the initial certificate list derived from `nginx-sites`. |
 | Firewall      | `/etc/iptables/iptables.rules` and `ip6tables.rules`; open ports are SSH 2323, HTTP 80, HTTPS 443 tcp/udp, MPD 6600, Icecast 6690.  sysctl hardening in `/etc/sysctl.d/heks-vps.conf`. |
 | SSH           | `/etc/ssh/sshd_config.d/heks-vps.conf` on port 2323 with password login and X11 forwarding disabled; a helper adds the include line to `/etc/ssh/sshd_config`. |
 | Accounts      | `/etc/heks-vps/jobs/create-accounts.scm` creates `joe`, `byggsteg-runner`, `backer-upper`, the service accounts, groups and directory ownership. |
@@ -153,7 +166,7 @@ The implementation is split into small modules under `src/heks-vps/`:
 | `provision.scm` | Live ISO unattended disk install, bootstrap and bootloader setup. |
 | `iso.scm`      | ISO include-tree renderer and `void-mklive` build command. |
 | `nginx.scm`    | Complete nginx text renderer, static roots, upstreams and certificates. |
-| `certbot.scm`  | Initial certificate script, renewal hook and cron entry. |
+| `certbot.scm`  | Certificate list, initial request and activation jobs, renewal hook and cron entry. |
 | `firewall.scm` | iptables v4/v6 rules and sysctl hardening. |
 | `packages.scm` | Void package list and pinned monitoring binaries. |
 | `secrets.scm`  | Radio secret bootstrap, registry `auth.json` derivation and `secrets-apply`. |
@@ -184,7 +197,7 @@ The unit tests use Veritas.  With Guile and Veritas site files on the load
 path:
 
 #+begin_src sh
-for spec in cve-security-spec render-spec install-spec; do
+for spec in cve-security-spec render-spec install-spec root-paths-spec; do
   GUILE_AUTO_COMPILE=0 guile --no-auto-compile \
     -L src -L test -L /usr/share/guile/site/3.0 \
     -c "((@ (veritas unit $spec) spec))"
@@ -193,9 +206,11 @@ done
 
 The test suites cover the CVE parser/KEV matching and security textfile,
 rendered configuration fragments (nginx, firewall, radio, backups, secrets,
-GFS), and staging the complete install plan into a temporary root (including
+GFS), staging the complete install plan into a temporary root (including
 runit links, Guile script parsing, ISO include rendering, runtime helpers,
-absence of old names, secrets/monitoring wiring and the installed CLI wrapper).  See [[file:docs/testing.org][docs/testing.org]].
+absence of old names, secrets/monitoring wiring and the installed CLI wrapper),
+and the root-only ownership, auto-upgrade and ISO/provisioning paths through
+temporary trees and injected command runners.  See [[file:docs/testing.org][docs/testing.org]].
 
 * Documentation
 

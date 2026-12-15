@@ -1,0 +1,1317 @@
+;; heks-vps - tests for root-only ownership, upgrade and ISO paths
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+;;; Commentary:
+;;
+;; These paths normally need root, but the logic around them can be tested
+;; as a normal user: temporary trees exercise ownership walking and spec
+;; application, a local bare repository exercises clone ownership handoff,
+;; injected command runners exercise auto-upgrade and ISO build ordering,
+;; and temporary roots exercise initramfs kernel discovery and configured
+;; disk resolution.
+
+;;; Code:
+
+(define-module (veritas unit root-paths-spec)
+  #:use-module (veritas veritas)
+  #:use-module (veritas temp)
+  #:use-module (ice-9 format)
+  #:use-module (ice-9 optargs)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-11)
+  #:use-module (srfi srfi-13)
+  #:use-module ((heks-vps core) #:prefix core:)
+  #:use-module ((heks-vps runtime) #:prefix rt:)
+  #:use-module (heks-vps iso)
+  #:use-module (heks-vps provision)
+  #:export (spec))
+
+(define (contains? text needle)
+  (and (string-contains text needle) #t))
+
+(define (current-identity)
+  (let ((pw (getpwuid (getuid)))
+        (gr (getgrgid (getgid))))
+    (values (passwd:name pw) (group:name gr))))
+
+(define (find-spec specs op path)
+  (find (lambda (spec)
+          (and (eq? (car spec) op)
+               (string=? (cadr spec) path)))
+        specs))
+
+(define (sorted-specs specs)
+  (sort specs (lambda (a b) (string<? (cadr a) (cadr b)))))
+
+(define (error-mentions? args text)
+  (if (any (lambda (arg)
+             (cond
+              ((string? arg) (contains? arg text))
+              ((list? arg) (error-mentions? arg text))
+              ((vector? arg) (error-mentions? (vector->list arg) text))
+              (else #f)))
+           args)
+      #t #f))
+
+(define (iso-fake-runner record mklive-status)
+  (lambda (argv)
+    (record argv)
+    (cond
+     ((and (string=? (car argv) "git") (member "clone" argv))
+      (core:mkdir-p (last argv))
+      0)
+     ((string=? (car argv) "bash") mklive-status)
+     (else 0))))
+
+(define (write-cert-files! cert-dir cert-name)
+  (let ((directory (string-append cert-dir "/" cert-name)))
+    (core:mkdir-p directory)
+    (core:write-file-atomic (string-append directory "/fullchain.pem")
+                            "certificate\n")
+    (core:write-file-atomic (string-append directory "/privkey.pem")
+                            "private key\n")))
+
+(define (ownership-suite)
+  (suite "Root-only ownership"
+    #:concurrent? #f
+    (test "Ownership Traversal Skips Symbolic Links"
+      (let* ((directory (make-temporary-directory "heks-vps-ownership-walk"))
+             (tree (string-append directory "/tree"))
+             (nested (string-append tree "/nested"))
+             (nested-file (string-append nested "/value.txt"))
+             (outside-file (string-append directory "/outside.txt"))
+             (outside-dir (string-append directory "/outside-dir"))
+             (outside-child (string-append outside-dir "/child.txt"))
+             (file-link (string-append tree "/link-to-file"))
+             (dir-link (string-append tree "/link-to-dir")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p nested)
+            (core:mkdir-p outside-dir)
+            (core:write-file-atomic nested-file "ok\n")
+            (core:write-file-atomic outside-file "outside\n")
+            (core:write-file-atomic outside-child "child\n")
+            (symlink outside-file file-link)
+            (symlink outside-dir dir-link)
+            (let ((paths (core:ownership-paths tree)))
+              (assert-true (if (member tree paths) #t #f)
+                #:name "The root directory is included")
+              (assert-true (if (member nested paths) #t #f)
+                #:name "Nested directories are included")
+              (assert-true (if (member nested-file paths) #t #f)
+                #:name "Regular files are included")
+              (assert-equal #:expect #f
+                #:got (if (member file-link paths) #t #f)
+                #:name "A symlink to a file is skipped")
+              (assert-equal #:expect #f
+                #:got (if (member dir-link paths) #t #f)
+                #:name "A symlink to a directory is skipped")
+              (assert-equal #:expect #f
+                #:got (if (member outside-file paths) #t #f)
+                #:name "A symlink target outside the tree is not included")
+              (assert-equal #:expect #f
+                #:got (if (member outside-child paths) #t #f)
+                #:name "A symlinked directory's children are not included"))
+            (let-values (((user group) (current-identity)))
+              (core:chown-recursive tree user group)
+              (assert-true (eq? (stat:type (lstat file-link)) 'symlink)
+                #:name "chown-recursive leaves a file symlink in place")
+              (assert-true (eq? (stat:type (lstat dir-link)) 'symlink)
+                #:name "chown-recursive leaves a directory symlink in place")
+              (assert-equal #:expect (getuid)
+                #:got (stat:uid (stat outside-file))
+                #:name "chown-recursive does not change a file symlink target")
+              (assert-equal #:expect (getuid)
+                #:got (stat:uid (stat outside-child))
+                #:name "chown-recursive does not change a directory symlink target")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Account Ownership Plan Covers First Apply"
+      (let ((specs (rt:account-ownership-specs
+                    "backer-upper" "byggsteg-runner"
+                    "/srv/clone" "/srv/checkout" "/srv/gfs")))
+        (let ((etc (find-spec specs 'chown-dir "/etc/byggsteg"))
+              (clone (find-spec specs 'chown-dir "/srv/clone"))
+              (checkout (find-spec specs 'chown-tree "/srv/checkout"))
+              (gfs (find-spec specs 'chown-tree "/srv/gfs"))
+              (log-dir (find-spec specs 'chown-tree "/var/log/heks-vps"))
+              (ssh-backup (find-spec specs 'chown-tree "/home/backer-upper/.ssh"))
+              (ssh-runner (find-spec specs 'chown-tree "/home/byggsteg-runner/.ssh"))
+              (icecast (find-spec specs 'chown-tree "/var/lib/icecast"))
+              (mpd-conf (find-spec specs 'chown-file "/etc/mpd.conf"))
+              (backup-log (find-spec specs 'chown-file
+                                     "/var/log/heks-vps/backup-upload.log"))
+              (password-mode (find-spec specs 'chmod "/root/.backup-password")))
+          (assert-equal #:expect '("root" "users" #o2775)
+            #:got (and etc (cddr etc))
+            #:name "/etc/byggsteg belongs to root:users")
+          (assert-equal #:expect '("root" "users" #o2775)
+            #:got (and clone (cddr clone))
+            #:name "The clone root belongs to root:users")
+          (assert-equal #:expect '("root" "root" #f)
+            #:got (and checkout (cddr checkout))
+            #:name "The checkout stays owned by root")
+          (assert-equal #:expect '("backer-upper" "users" #o755)
+            #:got (and gfs (cddr gfs))
+            #:name "The GFS marker directory belongs to backer-upper:users")
+          (assert-equal #:expect '("root" "alloy" #o2755)
+            #:got (and log-dir (cddr log-dir))
+            #:name "The log directory is readable by Alloy")
+          (assert-equal #:expect '("backer-upper" "users" #o700)
+            #:got (and ssh-backup (cddr ssh-backup))
+            #:name "Backer-upper SSH directory ownership is planned")
+          (assert-equal #:expect '("byggsteg-runner" "users" #o700)
+            #:got (and ssh-runner (cddr ssh-runner))
+            #:name "Runner SSH directory ownership is planned")
+          (assert-equal #:expect '("icecast" "icecast" #f)
+            #:got (and icecast (cddr icecast))
+            #:name "The Icecast data directory is planned")
+          (assert-equal #:expect '("mpd" "mpd" #o640)
+            #:got (and mpd-conf (cddr mpd-conf))
+            #:name "MPD config ownership is planned")
+          (assert-equal #:expect '("backer-upper" "users" #o664)
+            #:got (and backup-log (cddr backup-log))
+            #:name "The backup upload log ownership is planned")
+          (assert-equal #:expect #o600
+            #:got (and password-mode (list-ref password-mode 4))
+            #:name "The backup password mode is planned")
+          (assert-equal #:expect
+            (sorted-specs
+             (list
+              (list 'chown-tree "/run/postgresql" "postgres" "postgres" #f)
+              (list 'chown-tree "/run/mpd" "mpd" "mpd" #f)
+              (list 'chown-tree "/var/lib/prometheus" "prometheus" "prometheus" #f)
+              (list 'chown-tree "/var/lib/loki" "loki" "loki" #f)
+              (list 'chown-tree "/var/lib/grafana" "grafana" "grafana" #f)
+              (list 'chown-tree "/var/log/grafana" "grafana" "grafana" #f)
+              (list 'chown-tree "/var/lib/alloy" "alloy" "alloy" #f)
+              (list 'chown-tree "/var/lib/tempo" "tempo" "tempo" #f)
+              (list 'chown-tree "/var/lib/postgresql" "postgres" "postgres" #f)
+              (list 'chown-tree "/var/lib/mpd" "mpd" "mpd" #f)
+              (list 'chown-tree "/var/lib/icecast" "icecast" "icecast" #f)
+              (list 'chown-tree "/var/log/icecast" "icecast" "icecast" #f)
+              (list 'chown-tree "/var/log/heks-vps" "root" "alloy" #o2755)
+              (list 'chown-dir "/etc/byggsteg" "root" "users" #o2775)
+              (list 'chown-dir "/srv/clone" "root" "users" #o2775)
+              (list 'chown-tree "/srv/checkout" "root" "root" #f)
+              (list 'chmod "/root/.backup-password" #f #f #o600)
+              (list 'chown-tree "/home/backer-upper/.ssh"
+                    "backer-upper" "users" #o700)
+              (list 'chown-tree "/home/byggsteg-runner/.ssh"
+                    "byggsteg-runner" "users" #o700)
+              (list 'chown-file "/etc/mpd.conf" "mpd" "mpd" #o640)
+              (list 'chown-file "/etc/icecast.xml" "icecast" "icecast" #o640)
+              (list 'chown-file "/etc/grafana/grafana.ini"
+                    "grafana" "grafana" #o640)
+              (list 'chown-file "/etc/postgresql/heks-vps.conf"
+                    "postgres" "postgres" #o640)
+              (list 'chown-file "/etc/postgresql/pg_hba.conf"
+                    "postgres" "postgres" #o640)
+              (list 'chown-file "/var/log/heks-vps/backup-upload.log"
+                    "backer-upper" "users" #o664)
+              (list 'chown-file "/var/log/heks-vps/gfs-backup.log"
+                    "backer-upper" "users" #o664)
+              (list 'chown-tree "/srv/gfs" "backer-upper" "users" #o755)))
+            #:got (sorted-specs specs)
+            #:name "The full ownership plan matches")))
+      (let ((without-checkout
+             (rt:account-ownership-specs
+              "backer-upper" "byggsteg-runner" "/srv/clone" #f "/srv/gfs")))
+        (assert-equal #:expect #f
+          #:got (find-spec without-checkout 'chown-tree "/srv/checkout")
+          #:name "No checkout ownership spec exists without a checkout")))
+    (test "Ownership Specs Apply Modes and Owners"
+      (let-values (((user group) (current-identity)))
+        (let* ((directory (make-temporary-directory "heks-vps-ownership-apply"))
+               (tree (string-append directory "/tree"))
+               (child (string-append tree "/child.txt"))
+               (single-dir (string-append directory "/single-dir"))
+               (single-file (string-append directory "/single-file.txt")))
+          (dynamic-wind
+            (lambda () #t)
+            (lambda ()
+              (core:mkdir-p tree)
+              (core:write-file-atomic child "tree\n")
+              (core:mkdir-p single-dir)
+              (core:write-file-atomic single-file "file\n")
+              (rt:apply-account-ownership-spec
+               (list 'chown-tree tree user group #o750))
+              (rt:apply-account-ownership-spec
+               (list 'chown-dir single-dir user group #o2755))
+              (rt:apply-account-ownership-spec
+               (list 'chown-file single-file user group #o640))
+              (rt:apply-account-ownership-spec
+               (list 'chmod single-file #f #f #o600))
+              (let ((tree-stat (stat tree))
+                    (child-stat (stat child))
+                    (dir-stat (stat single-dir))
+                    (file-stat (stat single-file)))
+                (assert-equal #:expect #o750
+                  #:got (logand (stat:mode tree-stat) #o7777)
+                  #:name "chown-tree applies its mode")
+                (assert-equal #:expect (getuid)
+                  #:got (stat:uid tree-stat)
+                  #:name "chown-tree applies the owner")
+                (assert-equal #:expect (getgid)
+                  #:got (stat:gid tree-stat)
+                  #:name "chown-tree applies the group")
+                (assert-equal #:expect (getuid)
+                  #:got (stat:uid child-stat)
+                  #:name "chown-tree walks child files")
+                (assert-equal #:expect #o2755
+                  #:got (logand (stat:mode dir-stat) #o7777)
+                  #:name "chown-dir applies its mode")
+                (assert-equal #:expect (getuid)
+                  #:got (stat:uid dir-stat)
+                  #:name "chown-dir applies the owner")
+                (assert-equal #:expect (getgid)
+                  #:got (stat:gid dir-stat)
+                  #:name "chown-dir applies the group")
+                (assert-equal #:expect #o600
+                  #:got (logand (stat:mode file-stat) #o7777)
+                  #:name "chmod applies the final file mode")
+                (assert-equal #:expect (getuid)
+                  #:got (stat:uid file-stat)
+                  #:name "chown-file applies the owner")
+                (assert-equal #:expect (getgid)
+                  #:got (stat:gid file-stat)
+                  #:name "chown-file applies the group")))
+            (lambda () (remove-directory-tree directory))))))
+    (test "Service Directories Are Created and Owned"
+      (let-values (((user group) (current-identity)))
+        (let* ((directory (make-temporary-directory "heks-vps-service-dirs"))
+               (first (string-append directory "/client_body"))
+               (second (string-append directory "/proxy")))
+          (dynamic-wind
+            (lambda () #t)
+            (lambda ()
+              (rt:prepare-owned-directories (list first second)
+                                            #:owner user #:group group)
+              (assert-true (core:directory? first)
+                #:name "The first service directory is created")
+              (assert-true (core:directory? second)
+                #:name "The second service directory is created")
+              (assert-equal #:expect (getuid)
+                #:got (stat:uid (stat first))
+                #:name "The service directory owner is applied")
+              (assert-equal #:expect (getgid)
+                #:got (stat:gid (stat second))
+                #:name "The service directory group is applied"))
+            (lambda () (remove-directory-tree directory))))))
+    (test "Clone Applications Clones and Hands Ownership"
+      (let* ((directory (make-temporary-directory "heks-vps-clone-spec"))
+             (remote (string-append directory "/remote.git"))
+             (remote2 (string-append directory "/remote2.git"))
+             (clone-root (string-append directory "/clone"))
+             (project-directory (string-append clone-root "/demo"))
+             (destination (string-append project-directory "/trunk"))
+             (calls '())
+             (record (lambda (path owner group)
+                       (set! calls (cons (list path owner group) calls)))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (assert-equal #:expect 0
+              #:got (rt:run-command (list "git" "init" "--bare" "--quiet"
+                                          remote))
+              #:name "The first local remote is created")
+            (assert-equal #:expect 0
+              #:got (rt:run-command (list "git" "init" "--bare" "--quiet"
+                                          remote2))
+              #:name "The second local remote is created")
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:clone-applications
+                       #:clone-root clone-root
+                       #:repositories (list (cons "demo" remote))
+                       #:owner "joe"
+                       #:owner-group "users"
+                       #:chown-project record
+                       #:log-file #f))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The repository clones")
+              (assert-true (core:directory? (string-append destination "/.git"))
+                #:name "The trunk checkout exists")
+              (assert-equal #:expect (list (list project-directory "joe" "users"))
+                #:got (reverse calls)
+                #:name "The owner handoff receives the project directory"))
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:clone-applications
+                       #:clone-root clone-root
+                       #:repositories (list (cons "demo" remote2))
+                       #:owner "joe"
+                       #:owner-group "users"
+                       #:chown-project record
+                       #:log-file #f))))
+              (assert-equal #:expect 0 #:got status
+                #:name "An existing checkout is refreshed")
+              (assert-equal #:expect
+                (list (list project-directory "joe" "users")
+                      (list project-directory "joe" "users"))
+                #:got (reverse calls)
+                #:name "The owner handoff runs again for an existing checkout")
+              (let-values (((code output)
+                            (rt:run-capture
+                             (list "git" "-C" destination "remote"
+                                   "get-url" "origin"))))
+                (assert-equal #:expect 0 #:got code
+                  #:name "The checkout remote URL can be read")
+                (assert-equal #:expect remote2
+                  #:got (string-trim-both output)
+                  #:name "The existing checkout points at the new remote"))))
+          (lambda () (remove-directory-tree directory)))))))
+
+(define (upgrade-suite)
+  (suite "Auto-upgrade"
+    #:concurrent? #f
+    (test "Auto-Upgrade Runs Commands in Order"
+      (let* ((directory (make-temporary-directory "heks-vps-upgrade-spec"))
+             (checkout (string-append directory "/checkout"))
+             (marker (string-append directory "/last-upgrade"))
+             (calls '())
+             (applied-root #f)
+             (old-root (getenv "HEKS_VPS_ROOT")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p checkout)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:auto-upgrade
+                       #:log-file #f
+                       #:checkout-directory checkout
+                       #:marker-file marker
+                       #:now 4242
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         (when (equal? argv
+                                       (list (string-append checkout "/bin/heks-vps")
+                                             "apply"))
+                           (set! applied-root (getenv "HEKS_VPS_ROOT")))
+                         0)))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The upgrade succeeds")
+              (assert-equal #:expect
+                (list (list "git" "-C" checkout "pull" "--ff-only")
+                      (list "xbps-install" "-Suy")
+                      (list (string-append checkout "/bin/heks-vps") "apply")
+                      (list "reboot"))
+                #:got (reverse calls)
+                #:name "Pull, package update, apply and reboot run in order")
+              (assert-equal #:expect checkout #:got applied-root
+                #:name "The apply step sees HEKS_VPS_ROOT")
+              (assert-equal #:expect "4242\n"
+                #:got (call-with-input-file marker get-string-all)
+                #:name "The marker records the passed time")
+              (assert-true (contains? (get-output-string out) "upgraded and wrote")
+                #:name "The job reports the completed upgrade")))
+          (lambda ()
+            (if old-root
+                (setenv "HEKS_VPS_ROOT" old-root)
+                (unsetenv "HEKS_VPS_ROOT"))
+            (remove-directory-tree directory)))))
+    (test "Auto-Upgrade Continues When Git Pull Fails"
+      (let* ((directory (make-temporary-directory "heks-vps-upgrade-pull"))
+             (checkout (string-append directory "/checkout"))
+             (marker (string-append directory "/last-upgrade"))
+             (calls '())
+             (old-root (getenv "HEKS_VPS_ROOT")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p checkout)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:auto-upgrade
+                       #:log-file #f
+                       #:checkout-directory checkout
+                       #:marker-file marker
+                       #:now 77
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         (if (string=? (car argv) "git") 7 0))))))
+              (assert-equal #:expect 0 #:got status
+                #:name "A failed pull does not abort the upgrade")
+              (assert-true (contains? (get-output-string err) "git pull failed")
+                #:name "The pull failure is logged")
+              (assert-true (file-exists? marker)
+                #:name "The upgrade marker is written")
+              (assert-true
+                (if (any (lambda (argv)
+                           (string=? (car argv) "reboot"))
+                         calls)
+                    #t #f)
+                #:name "The upgrade still reboots")))
+          (lambda ()
+            (if old-root
+                (setenv "HEKS_VPS_ROOT" old-root)
+                (unsetenv "HEKS_VPS_ROOT"))
+            (remove-directory-tree directory)))))
+    (test "Auto-Upgrade Stops When Package Update Fails"
+      (let* ((directory (make-temporary-directory "heks-vps-upgrade-xbps"))
+             (checkout (string-append directory "/checkout"))
+             (marker (string-append directory "/last-upgrade"))
+             (calls '())
+             (old-root (getenv "HEKS_VPS_ROOT")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p checkout)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:auto-upgrade
+                       #:log-file #f
+                       #:checkout-directory checkout
+                       #:marker-file marker
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         (if (string=? (car argv) "xbps-install") 1 0))))))
+              (assert-equal #:expect 1 #:got status
+                #:name "A failed package update returns failure")
+              (assert-true (contains? (get-output-string err)
+                                      "xbps-install -Suy failed")
+                #:name "The package failure is reported")
+              (assert-equal #:expect #f #:got (file-exists? marker)
+                #:name "No success marker is written")
+              (assert-equal #:expect
+                (list (list "git" "-C" checkout "pull" "--ff-only")
+                      (list "xbps-install" "-Suy"))
+                #:got (reverse calls)
+                #:name "Apply and reboot do not run after a package failure")))
+          (lambda ()
+            (if old-root
+                (setenv "HEKS_VPS_ROOT" old-root)
+                (unsetenv "HEKS_VPS_ROOT"))
+            (remove-directory-tree directory)))))
+    (test "Auto-Upgrade Stops When Apply Fails"
+      (let* ((directory (make-temporary-directory "heks-vps-upgrade-apply"))
+             (checkout (string-append directory "/checkout"))
+             (launcher (string-append checkout "/bin/heks-vps"))
+             (marker (string-append directory "/last-upgrade"))
+             (calls '())
+             (old-root (getenv "HEKS_VPS_ROOT")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p checkout)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:auto-upgrade
+                       #:log-file #f
+                       #:checkout-directory checkout
+                       #:marker-file marker
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         (if (string=? (car argv) launcher) 1 0))))))
+              (assert-equal #:expect 1 #:got status
+                #:name "A failed apply returns failure")
+              (assert-true (contains? (get-output-string err)
+                                      "heks-vps apply failed")
+                #:name "The apply failure is reported")
+              (assert-equal #:expect #f #:got (file-exists? marker)
+                #:name "No success marker is written")
+              (assert-equal #:expect #f
+                #:got (if (any (lambda (argv)
+                                 (string=? (car argv) "reboot"))
+                               calls)
+                          #t #f)
+                #:name "Reboot does not run after a failed apply")))
+          (lambda ()
+            (if old-root
+                (setenv "HEKS_VPS_ROOT" old-root)
+                (unsetenv "HEKS_VPS_ROOT"))
+            (remove-directory-tree directory)))))))
+
+(define (iso-suite)
+  (suite "ISO and provisioning paths"
+    #:concurrent? #f
+    (test "ISO Build Honors Work Dir Options and Keeps Failures"
+      (let* ((base (make-temporary-directory "heks-vps-iso-build"))
+             (output (string-append base "/out.iso"))
+             (out (open-output-string))
+             (err (open-output-string))
+             (calls '())
+             (old-cwd (getcwd))
+             (status #f))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (parameterize ((current-output-port out)
+                           (current-error-port err))
+              (set! status
+                (build-iso-command
+                 (list "--work-dir" "ignored-work"
+                       "--work-dir" "relative-work"
+                       "--output" output
+                       "--after" "poweroff"
+                       "--after" "reboot"
+                       "--repository" "https://repo.example/current")
+                 #:uid 0
+                 #:command-runner
+                 (iso-fake-runner
+                  (lambda (argv) (set! calls (cons argv calls)))
+                  1))))
+            (let* ((work (string-append base "/relative-work"))
+                   (mklive (string-append work "/mklive"))
+                   (build-call
+                    (find (lambda (argv) (string=? (car argv) "bash"))
+                          (reverse calls))))
+              (assert-equal #:expect 1 #:got status
+                #:name "A failed mklive returns its exit status")
+              (assert-equal #:expect #f
+                #:got (file-exists? (string-append base "/ignored-work"))
+                #:name "The last --work-dir option wins")
+              (assert-true
+                (file-exists?
+                 (string-append work "/include/etc/sv/heks-vps-provision/run"))
+                #:name "The relative work dir holds the ISO include tree")
+              (assert-true
+                (contains? (call-with-input-file
+                               (string-append work "/include/heks-vps/provision.conf")
+                               get-string-all)
+                           "after_action=reboot")
+                #:name "The last --after option wins")
+              (assert-true
+                (contains? (get-output-string out)
+                           (string-append "kept work directory " work))
+                #:name "The failed work directory is kept")
+              (assert-true
+                (contains? (get-output-string err) "void-mklive failed (exit 1)")
+                #:name "The mklive failure is reported")
+              (assert-equal #:expect
+                (list "bash" (string-append mklive "/mklive.sh")
+                      "-a" "x86_64" "-o" output
+                      "-I" (string-append work "/include")
+                      "-c" (string-append work "/cache")
+                      "-H" (string-append work "/host-cache")
+                      "-p" "guile" "-S" "dhcpcd" "-C" "heks.auto=1"
+                      "-T" "heks-vps provision"
+                      "-r" "https://repo.example/current")
+                #:got build-call
+                #:name "void-mklive receives the resolved paths and options")
+              (assert-equal #:expect base #:got (getcwd)
+                #:name "The working directory is restored after the build")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "ISO Build Removes the Default Work Directory on Success"
+      (let* ((base (make-temporary-directory "heks-vps-iso-success"))
+             (output (string-append base "/out.iso"))
+             (work (string-append base "/default-work"))
+             (out (open-output-string))
+             (err (open-output-string))
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let ((status
+                   (parameterize ((current-output-port out)
+                                  (current-error-port err))
+                     (build-iso-command
+                      (list "--output" output "--after" "poweroff")
+                      #:uid 0
+                      #:default-work-dir work
+                      #:command-runner
+                      (iso-fake-runner
+                       (lambda (argv) (set! calls (cons argv calls)))
+                       0)))))
+              (assert-equal #:expect 0 #:got status
+                #:name "A successful mklive returns success")
+              (assert-equal #:expect #f #:got (file-exists? work)
+                #:name "The default work directory is removed on success")
+              (assert-true
+                (contains? (get-output-string out)
+                           (string-append "wrote " output))
+                #:name "The output ISO path is reported")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "ISO Build Keeps the Default Work Directory on Failure"
+      (let* ((base (make-temporary-directory "heks-vps-iso-failure"))
+             (output (string-append base "/out.iso"))
+             (work (string-append base "/default-work"))
+             (out (open-output-string))
+             (err (open-output-string))
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let ((status
+                   (parameterize ((current-output-port out)
+                                  (current-error-port err))
+                     (build-iso-command
+                      (list "--output" output "--after" "poweroff")
+                      #:uid 0
+                      #:default-work-dir work
+                      #:command-runner
+                      (iso-fake-runner
+                       (lambda (argv) (set! calls (cons argv calls)))
+                       1)))))
+              (assert-equal #:expect 1 #:got status
+                #:name "A failed mklive returns failure")
+              (assert-true (file-exists? work)
+                #:name "The default work directory is kept on failure")
+              (assert-true
+                (contains? (get-output-string out)
+                           (string-append "kept work directory " work))
+                #:name "The kept directory is reported")
+              (assert-true
+                (contains? (get-output-string err) "void-mklive failed (exit 1)")
+                #:name "The failure is reported")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "ISO Build Requires Root"
+      (let ((out (open-output-string))
+            (err (open-output-string)))
+        (parameterize ((current-output-port out)
+                       (current-error-port err))
+          (assert-equal #:expect 1
+            #:got (build-iso-command (list "--after" "poweroff") #:uid 1000)
+            #:name "A non-root uid is refused")
+          (assert-true (contains? (get-output-string err) "run as root")
+            #:name "The root requirement is explained"))))
+    (test "ISO Build Fails When Mklive Clone Fails"
+      (let* ((base (make-temporary-directory "heks-vps-iso-clone-fail"))
+             (work (string-append base "/work"))
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (caught
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (catch #t
+                        (lambda ()
+                          (build-iso-command
+                           (list "--output" (string-append base "/out.iso")
+                                 "--after" "poweroff")
+                           #:uid 0
+                           #:default-work-dir work
+                           #:command-runner
+                           (lambda (argv)
+                             (set! calls (cons argv calls))
+                             1))
+                          #f)
+                        (lambda args args)))))
+              (assert-true
+                (if (and caught
+                         (error-mentions? caught "cannot clone void-mklive"))
+                    #t #f)
+                #:name "A failed clone is reported")
+              (assert-equal #:expect 1 #:got (length calls)
+                #:name "No fetch or build runs after a failed clone")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "ISO Build Falls Back When Shallow Fetch Fails"
+      (let* ((base (make-temporary-directory "heks-vps-iso-fetch"))
+             (work (string-append base "/default-work"))
+             (mklive (string-append work "/mklive"))
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (build-iso-command
+                       (list "--output" (string-append base "/out.iso")
+                             "--after" "poweroff")
+                       #:uid 0
+                       #:default-work-dir work
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         (cond
+                          ((and (string=? (car argv) "git")
+                                (member "clone" argv))
+                           (core:mkdir-p (last argv))
+                           0)
+                          ((and (member "fetch" argv) (member "--depth" argv))
+                           1)
+                          ((string=? (car argv) "bash") 0)
+                          (else 0))))))
+                   (chronological (reverse calls))
+                   (fetches (filter (lambda (argv)
+                                      (if (member "fetch" argv) #t #f))
+                                    chronological)))
+              (assert-equal #:expect 0 #:got status
+                #:name "The fallback fetch lets the build succeed")
+              (assert-equal #:expect 5 #:got (length chronological)
+                #:name "Clone, two fetches, checkout and build run")
+              (assert-equal #:expect 2 #:got (length fetches)
+                #:name "Both fetch attempts are recorded")
+              (assert-true
+                (if (and (pair? fetches) (member "--depth" (car fetches)))
+                    #t #f)
+                #:name "The shallow fetch runs first")
+              (assert-equal
+                #:expect (list "git" "-C" mklive "fetch" "origin")
+                #:got (and (pair? (cdr fetches)) (cadr fetches))
+                #:name "The full fetch runs as the fallback")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "ISO Build Fails When Checkout Fails"
+      (let* ((base (make-temporary-directory "heks-vps-iso-checkout"))
+             (work (string-append base "/default-work"))
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (caught
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (catch #t
+                        (lambda ()
+                          (build-iso-command
+                           (list "--output" (string-append base "/out.iso")
+                                 "--after" "poweroff")
+                           #:uid 0
+                           #:default-work-dir work
+                           #:command-runner
+                           (lambda (argv)
+                             (set! calls (cons argv calls))
+                             (cond
+                              ((and (string=? (car argv) "git")
+                                    (member "clone" argv))
+                               (core:mkdir-p (last argv))
+                               0)
+                              ((and (string=? (car argv) "git")
+                                    (member "checkout" argv))
+                               1)
+                              (else 0))))
+                          #f)
+                        (lambda args args)))))
+              (assert-true
+                (if (and caught
+                         (error-mentions?
+                          caught "cannot check out pinned void-mklive"))
+                    #t #f)
+                #:name "A failed checkout is reported")
+              (assert-equal #:expect #f
+                #:got (if (any (lambda (argv)
+                                 (string=? (car argv) "bash"))
+                               calls)
+                          #t #f)
+                #:name "No build runs after a failed checkout")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "ISO Build Rejects a Missing SSH Key File"
+      (let* ((base (make-temporary-directory "heks-vps-iso-key"))
+             (key (string-append base "/missing.key"))
+             (work (string-append base "/default-work"))
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (caught
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (catch #t
+                        (lambda ()
+                          (build-iso-command
+                           (list "--ssh-key" key "--after" "poweroff")
+                           #:uid 0
+                           #:default-work-dir work
+                           #:command-runner (lambda (argv) 0))
+                          #f)
+                        (lambda args args)))))
+              (assert-true
+                (if (and caught
+                         (error-mentions? caught
+                                          "SSH key file does not exist"))
+                    #t #f)
+                #:name "A missing SSH key file is reported")
+              (assert-equal #:expect #f #:got (file-exists? work)
+                #:name "No work directory is created for a missing key")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "Configured Target Disk Is Canonicalized"
+      (let ((directory (make-temporary-directory "heks-vps-provision-disk")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let* ((real (string-append directory "/disk.img"))
+                   (link (string-append directory "/disk-link"))
+                   (messages '()))
+              (core:write-file-atomic real "disk\n")
+              (symlink real link)
+              (assert-equal #:expect (canonicalize-path real)
+                #:got (select-target-disk
+                       link
+                       #:log-procedure
+                       (lambda (template . args)
+                         (set! messages
+                               (cons (apply format #f template args)
+                                     messages))))
+                #:name "A configured symlink resolves to its target")
+              (assert-true
+                (if (any (lambda (message)
+                           (contains? message
+                                      "using configured target disk"))
+                         messages)
+                    #t #f)
+                #:name "The resolved target disk is logged")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Initramfs Generation Uses Kernel Modules and Fatal Dracut"
+      (let ((directory (make-temporary-directory "heks-vps-initramfs-spec")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((empty (string-append directory "/empty"))
+                  (root (string-append directory "/root"))
+                  (calls '()))
+              (core:mkdir-p empty)
+              (assert-true
+               (catch #t
+                 (lambda ()
+                   (generate-initramfs!
+                    empty
+                    #:runner (lambda* (target argv #:key (fatal? #f)) 0))
+                   #f)
+                 (lambda args #t))
+               #:name "No kernel modules fails before dracut runs")
+              (core:mkdir-p (string-append root "/lib/modules/6.6.1"))
+              (core:mkdir-p (string-append root "/usr/lib/modules/6.6.1"))
+              (core:mkdir-p (string-append root "/lib/modules/6.6.2"))
+              (generate-initramfs!
+               root
+               #:runner
+               (lambda* (target argv #:key (fatal? #f) (extra-env '()))
+                 (set! calls (cons (list target argv fatal?) calls))))
+              (assert-equal #:expect 2 #:got (length calls)
+                #:name "Duplicate kernel versions are collapsed")
+              (assert-true
+               (if (member (list root
+                                 (list "dracut" "--force" "--no-hostonly"
+                                       "--kver" "6.6.1")
+                                 #t)
+                           calls)
+                   #t #f)
+               #:name "The first kernel gets a fatal dracut run")
+              (assert-true
+               (if (member (list root
+                                 (list "dracut" "--force" "--no-hostonly"
+                                       "--kver" "6.6.2")
+                                 #t)
+                           calls)
+                   #t #f)
+               #:name "The second kernel gets a fatal dracut run")))
+          (lambda () (remove-directory-tree directory)))))))
+
+(define (certbot-suite)
+  (suite "Certbot and HTTPS"
+    #:concurrent? #f
+    (test "Certificate Readiness and State"
+      (let ((directory (make-temporary-directory "heks-vps-cert-state")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((cert-dir (string-append directory "/live")))
+              (core:mkdir-p cert-dir)
+              (assert-equal #:expect #f
+                #:got (rt:certificates-ready? '("example.org")
+                                              #:cert-dir cert-dir)
+                #:name "A missing certificate is not ready")
+              (core:mkdir-p (string-append cert-dir "/example.org"))
+              (core:write-file-atomic
+               (string-append cert-dir "/example.org/fullchain.pem")
+               "certificate\n")
+              (assert-equal #:expect #f
+                #:got (rt:certificate-ready? "example.org" #:cert-dir cert-dir)
+                #:name "A chain without a private key is not ready")
+              (core:write-file-atomic
+               (string-append cert-dir "/example.org/privkey.pem")
+               "private key\n")
+              (assert-equal #:expect #t
+                #:got (rt:certificate-ready? "example.org" #:cert-dir cert-dir)
+                #:name "A chain and key are ready")
+              (assert-equal #:expect #t
+                #:got (rt:certificates-ready? '("example.org")
+                                              #:cert-dir cert-dir)
+                #:name "The configured certificate is ready")
+              (let ((calls '()))
+                (assert-equal #:expect 'valid
+                  #:got (rt:certificate-state
+                         "example.org" #:cert-dir cert-dir
+                         #:runner (lambda (argv)
+                                    (set! calls (cons argv calls))
+                                    0))
+                  #:name "A certificate outside the renewal window is valid")
+                (assert-equal #:expect 2 #:got (length calls)
+                  #:name "Both expiry checks run"))
+              (assert-equal #:expect 'expiring
+                #:got (rt:certificate-state
+                       "example.org" #:cert-dir cert-dir
+                       #:runner (lambda (argv)
+                                  (if (member "2592000" argv) 1 0)))
+                #:name "A certificate inside the window expires soon")
+              (assert-equal #:expect 'expired
+                #:got (rt:certificate-state
+                       "example.org" #:cert-dir cert-dir
+                       #:runner (lambda (argv) 1))
+                #:name "An expired certificate is reported")
+              (assert-equal #:expect 'missing
+                #:got (rt:certificate-state
+                       "missing.org" #:cert-dir cert-dir
+                       #:runner (lambda (argv) 0))
+                #:name "A missing certificate is reported")
+              (assert-equal #:expect 'unknown
+                #:got (rt:certificate-state
+                       "example.org" #:cert-dir cert-dir
+                       #:runner (lambda (argv) 127))
+                #:name "A missing openssl is reported as unknown")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Nginx Activation Chooses Bootstrap and Full Configs"
+      (let* ((directory (make-temporary-directory "heks-vps-nginx-activate"))
+             (cert-dir (string-append directory "/live"))
+             (full (string-append directory "/nginx-full.conf"))
+             (bootstrap (string-append directory "/nginx-bootstrap.conf"))
+             (target (string-append directory "/nginx.conf"))
+             (pid (string-append directory "/nginx.pid"))
+             (calls '()))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p cert-dir)
+            (core:write-file-atomic full "full config\n")
+            (core:write-file-atomic bootstrap "bootstrap config\n")
+            (let ((runner (lambda (argv)
+                            (set! calls (cons argv calls))
+                            0)))
+              (assert-equal #:expect 0
+                #:got (rt:activate-nginx-config
+                       #:certs '("example.org")
+                       #:full-config full
+                       #:bootstrap-config bootstrap
+                       #:target-config target
+                       #:cert-dir cert-dir
+                       #:runner runner
+                       #:reload? #f
+                       #:pid-file pid)
+                #:name "Activation succeeds without certificates")
+              (assert-equal #:expect "bootstrap config\n"
+                #:got (call-with-input-file target get-string-all)
+                #:name "The bootstrap config is active while certificates are missing")
+              (assert-true
+                (if (member (list "nginx" "-t" "-c" bootstrap) calls) #t #f)
+                #:name "The bootstrap config is validated")
+              (write-cert-files! cert-dir "example.org")
+              (set! calls '())
+              (assert-equal #:expect 0
+                #:got (rt:activate-nginx-config
+                       #:certs '("example.org")
+                       #:full-config full
+                       #:bootstrap-config bootstrap
+                       #:target-config target
+                       #:cert-dir cert-dir
+                       #:runner runner
+                       #:reload? #t
+                       #:pid-file pid)
+                #:name "Activation succeeds with certificates")
+              (assert-equal #:expect "full config\n"
+                #:got (call-with-input-file target get-string-all)
+                #:name "The full config is active when certificates are ready")
+              (assert-true
+                (if (member (list "nginx" "-t" "-c" full) calls) #t #f)
+                #:name "The full config is validated")
+              (assert-true
+                (if (member (list "sv" "start" "nginx") calls) #t #f)
+                #:name "Nginx is started when it is not running")
+              (let ((stale (string-append directory "/stale.pid"))
+                    (reload-calls '()))
+                (core:write-file-atomic stale "2147483647\n")
+                (parameterize ((current-error-port (open-output-string)))
+                  (assert-equal #:expect 0
+                    #:got (rt:reload-nginx
+                           #:pid-file stale
+                           #:start? #t
+                           #:runner (lambda (argv)
+                                      (set! reload-calls
+                                            (cons argv reload-calls))
+                                      0))
+                    #:name "A stale pid falls back to starting nginx"))
+                (assert-true
+                 (if (member (list "sv" "start" "nginx") reload-calls)
+                     #t #f)
+                 #:name "The start fallback runs after a stale pid"))
+              (core:write-file-atomic target "old config\n")
+              (assert-equal #:expect 1
+                #:got (rt:activate-nginx-config
+                       #:certs '()
+                       #:full-config full
+                       #:bootstrap-config bootstrap
+                       #:target-config target
+                       #:runner (lambda (argv) 1)
+                       #:reload? #f)
+                #:name "A failed validation returns failure")
+              (assert-equal #:expect "old config\n"
+                #:got (call-with-input-file target get-string-all)
+                #:name "A failed validation leaves the active config unchanged")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Certbot Initial Requests and Activates"
+      (let* ((directory (make-temporary-directory "heks-vps-certbot-initial"))
+             (cert-dir (string-append directory "/live"))
+             (full (string-append directory "/nginx-full.conf"))
+             (bootstrap (string-append directory "/nginx-bootstrap.conf"))
+             (target (string-append directory "/nginx.conf"))
+             (pid (string-append directory "/nginx.pid"))
+             (calls '()))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p cert-dir)
+            (core:write-file-atomic full "full config\n")
+            (core:write-file-atomic bootstrap "bootstrap config\n")
+            (let* ((runner (lambda (argv)
+                             (set! calls (cons argv calls))
+                             0))
+                   (status (rt:certbot-initial
+                            #:log-file #f
+                            #:web-root "/srv/http"
+                            #:email "admin@example.org"
+                            #:certs '(("example.org"
+                                       "example.org" "www.example.org"))
+                            #:runner runner
+                            #:cert-dir cert-dir
+                            #:full-config full
+                            #:bootstrap-config bootstrap
+                            #:target-config target
+                            #:pid-file pid)))
+              (assert-equal #:expect 0 #:got status
+                #:name "The initial request succeeds")
+              (let ((certonly (find (lambda (argv)
+                                      (and (member "certonly" argv) #t))
+                                    calls)))
+                (assert-true (if certonly #t #f)
+                  #:name "Certbot certonly is called")
+                (assert-true
+                  (contains? (string-join certonly " ")
+                             "--webroot -w /srv/http")
+                  #:name "The webroot is passed")
+                (assert-true
+                  (contains? (string-join certonly " ")
+                             "--cert-name example.org")
+                  #:name "The certificate name is passed")
+                (assert-true
+                  (contains? (string-join certonly " ")
+                             "-d example.org -d www.example.org")
+                  #:name "Every domain is passed")
+                (assert-equal #:expect #f
+                  #:got (if (member "--deploy-hook" certonly) #t #f)
+                  #:name "The directory hook is not duplicated")
+                (assert-equal #:expect #f
+                  #:got (if (member "--test-cert" certonly) #t #f)
+                  #:name "Production is the default CA"))
+              (assert-equal #:expect "bootstrap config\n"
+                #:got (call-with-input-file target get-string-all)
+                #:name "Missing certificates keep the bootstrap config active")
+              (assert-true
+                (if (member (list "sv" "start" "nginx") calls) #t #f)
+                #:name "Nginx is started for the ACME challenge")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Certbot Initial Supports Staging and Dry Run"
+      (let* ((directory (make-temporary-directory "heks-vps-certbot-flags"))
+             (calls '()))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((status (rt:certbot-initial
+                           #:log-file #f
+                           #:web-root "/srv/http"
+                           #:email "admin@example.org"
+                           #:certs '(("example.org" "example.org"))
+                           #:staging? #t
+                           #:dry-run? #t
+                           #:activate? #f
+                           #:runner (lambda (argv)
+                                      (set! calls (cons argv calls))
+                                      0))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The dry run succeeds")
+              (let ((certonly (find (lambda (argv)
+                                      (and (member "certonly" argv) #t))
+                                    calls)))
+                (assert-true (if (member "--test-cert" certonly) #t #f)
+                  #:name "Staging is passed")
+                (assert-true (if (member "--dry-run" certonly) #t #f)
+                  #:name "Dry run is passed"))))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Staging Refuses Existing Production Certificates"
+      (let* ((directory (make-temporary-directory "heks-vps-certbot-staging"))
+             (cert-dir (string-append directory "/live"))
+             (err (open-output-string))
+             (calls '()))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p cert-dir)
+            (write-cert-files! cert-dir "example.org")
+            (let ((status
+                   (parameterize ((current-error-port err))
+                     (rt:certbot-initial
+                      #:log-file #f
+                      #:web-root "/srv/http"
+                      #:email "admin@example.org"
+                      #:certs '(("example.org" "example.org"))
+                      #:staging? #t
+                      #:activate? #f
+                      #:cert-dir cert-dir
+                      #:runner (lambda (argv)
+                                 (set! calls (cons argv calls))
+                                 0)))))
+              (assert-equal #:expect 1 #:got status
+                #:name "A staging request with an existing certificate fails")
+              (assert-true (contains? (get-output-string err)
+                                      "refusing staging request")
+                #:name "The staging refusal is explained")
+              (assert-equal #:expect #f
+                #:got (if (any (lambda (argv)
+                                 (member "certonly" argv))
+                               calls)
+                          #t #f)
+                #:name "No certificate is requested after the refusal"))
+            (set! calls '())
+            (let ((status
+                   (rt:certbot-initial
+                    #:log-file #f
+                    #:web-root "/srv/http"
+                    #:email "admin@example.org"
+                    #:certs '(("example.org" "example.org"))
+                    #:staging? #t
+                    #:dry-run? #t
+                    #:activate? #f
+                    #:cert-dir cert-dir
+                    #:runner (lambda (argv)
+                               (set! calls (cons argv calls))
+                               0))))
+              (assert-equal #:expect 0 #:got status
+                #:name "A staging dry run is allowed with existing certificates")
+              (assert-true
+               (if (find (lambda (argv) (member "certonly" argv)) calls)
+                   #t #f)
+               #:name "The dry run still requests a test certificate")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Certbot Initial Reports Failed Requests"
+      (let* ((directory (make-temporary-directory "heks-vps-certbot-fail"))
+             (err (open-output-string))
+             (calls '()))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((status
+                   (parameterize ((current-error-port err))
+                     (rt:certbot-initial
+                      #:log-file #f
+                      #:web-root "/srv/http"
+                      #:email "admin@example.org"
+                      #:certs '(("example.org" "example.org")
+                                ("other.org" "other.org"))
+                      #:activate? #f
+                      #:runner
+                      (lambda (argv)
+                        (set! calls (cons argv calls))
+                        (if (and (member "certonly" argv)
+                                 (member "example.org" argv))
+                            1
+                            0))))))
+              (assert-equal #:expect 1 #:got status
+                #:name "A failed request returns failure")
+              (assert-true (contains? (get-output-string err)
+                                      "request failed for example.org")
+                #:name "The failed certificate is reported")
+              (assert-equal #:expect 2
+                #:got (length (filter (lambda (argv)
+                                        (and (member "certonly" argv) #t))
+                                      calls))
+                #:name "The remaining certificates are still requested")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Certbot Renew Uses the Directory Hook"
+      (let ((calls '()))
+        (assert-equal #:expect 0
+          #:got (rt:certbot-renew
+                 #:log-file #f
+                 #:web-root "/srv/http"
+                 #:runner (lambda (argv)
+                            (set! calls (cons argv calls))
+                            0))
+          #:name "Renewal succeeds")
+        (assert-equal #:expect
+          (list "certbot" "renew" "--quiet" "--non-interactive"
+                "--webroot" "-w" "/srv/http")
+          #:got (car calls)
+          #:name "Renewal uses the configured webroot")
+        (assert-equal #:expect #f
+          #:got (if (member "--deploy-hook" (car calls)) #t #f)
+          #:name "Renewal relies on the directory deploy hook")
+        (set! calls '())
+        (assert-equal #:expect 0
+          #:got (rt:certbot-renew
+                 #:log-file #f
+                 #:web-root "/srv/http"
+                 #:dry-run? #t
+                 #:runner (lambda (argv)
+                            (set! calls (cons argv calls))
+                            0))
+          #:name "A renewal dry run succeeds")
+        (assert-true (if (member "--dry-run" (car calls)) #t #f)
+          #:name "Dry run is passed to renewal")))))
+
+(define (spec)
+  (veritas-run #:concurrent? #f #:shuffle? #f
+    (ownership-suite)
+    (upgrade-suite)
+    (iso-suite)
+    (certbot-suite)))
+
+;;; root-paths-spec.scm ends here

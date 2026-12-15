@@ -62,6 +62,7 @@
             run-node-exporter-service
             run-app-daemon
             run-supervised-service
+            prepare-owned-directories
             run-grafana-service
             run-podman-api-service
             make-logs-readable!
@@ -73,11 +74,18 @@
             restart-services
             restart-app-daemons
             auto-upgrade
+            certbot-request-argv
             certbot-initial
             certbot-renew
+            certificate-ready?
+            certificates-ready?
+            certificate-state
+            activate-nginx-config
             install-maak
             install-monitoring-binaries
             create-accounts
+            account-ownership-specs
+            apply-account-ownership-spec
             enable-sshd-include
             radio-health
             radio-scan))
@@ -277,9 +285,11 @@ the file changed."
                              (clone-root "/etc/byggsteg/job-clone")
                              (repositories '())
                              (owner #f)
+                             (owner-group "users")
+                             (chown-project chown-recursive)
                              (log-file #f))
   "Clone each (NAME . URL) into CLONE-ROOT/NAME/trunk when missing.
-When OWNER is set, give each project directory to OWNER:users."
+When OWNER is set, give each project directory to OWNER:OWNER-GROUP."
   (run-job
    log-file
    (lambda ()
@@ -288,7 +298,7 @@ When OWNER is set, give each project directory to OWNER:users."
      (let ((give-project
             (lambda (project-directory)
               (when (and owner (directory? project-directory))
-                (chown-recursive project-directory owner "users")))))
+                (chown-project project-directory owner owner-group)))))
        (let loop ((rest repositories) (failures 0))
          (if (null? rest)
              (begin
@@ -376,20 +386,28 @@ chpst.  This is the shared tail of every runit run script."
              argv
              #:nice nice))
 
-(define* (run-nginx-service #:key (log-file "/var/log/heks-vps/nginx.log"))
-  (mkdir-p "/run/nginx")
+(define* (prepare-owned-directories directories #:key (owner #f) (group #f))
+  "Create DIRECTORIES and give them OWNER:GROUP recursively when set."
   (for-each (lambda (directory)
               (mkdir-p directory)
-              (chown-recursive directory "nginx" "nginx"))
-            '("/var/lib/nginx/client_body" "/var/lib/nginx/proxy"
-              "/var/lib/nginx/fastcgi" "/var/lib/nginx/uwsgi"
-              "/var/lib/nginx/scgi"))
+              (when (and owner group)
+                (chown-recursive directory owner group)))
+            directories)
+  (values))
+
+(define* (run-nginx-service #:key (log-file "/var/log/heks-vps/nginx.log"))
+  (mkdir-p "/run/nginx")
+  (prepare-owned-directories
+   '("/var/lib/nginx/client_body" "/var/lib/nginx/proxy"
+     "/var/lib/nginx/fastcgi" "/var/lib/nginx/uwsgi"
+     "/var/lib/nginx/scgi")
+   #:owner "nginx" #:group "nginx")
   (redirect-to-log! log-file)
   (drop-exec #f (list "/usr/bin/nginx" "-g" "daemon off;")))
 
 (define* (run-icecast-service #:key (log-file "/var/log/heks-vps/icecast.log"))
-  (mkdir-p "/run/icecast")
-  (chown-recursive "/run/icecast" "icecast" "icecast")
+  (prepare-owned-directories '("/run/icecast")
+                             #:owner "icecast" #:group "icecast")
   (redirect-to-log! log-file)
   (drop-exec "icecast:icecast"
              (list "/usr/bin/icecast" "-c" "/etc/icecast.xml")))
@@ -592,18 +610,33 @@ mount, loginctl and cgroup.procs is done here in Scheme."
      #:argv (list podman "system" "service" "--time=0"
                   (string-append "unix://" socket)))))
 
-(define* (reload-nginx #:key (pid-file "/run/nginx/nginx.pid"))
-  "Send SIGHUP to the PID in PID-FILE when nginx is running."
-  (let ((line (read-first-line pid-file)))
-    (when line
-      (let ((pid (string->number (trim line))))
-        (when (and pid (> pid 0))
-          (catch #t
-            (lambda () (kill pid SIGHUP))
-            (lambda (key . args)
-              (format (current-error-port)
-                      "nginx-reload: cannot signal pid ~a: ~a~%" pid key)))))))
-  (values))
+(define* (reload-nginx #:key
+                       (pid-file "/run/nginx/nginx.pid")
+                       (start? #f)
+                       (runner run-command))
+  "Send SIGHUP to nginx when it is running.  When START? is true and
+nginx is not running, start its runit service.  Return an exit status."
+  (let* ((line (read-first-line pid-file))
+         (pid (and line (string->number (trim line)))))
+    (cond
+     ((and pid (> pid 0))
+      (catch #t
+        (lambda ()
+          (kill pid SIGHUP)
+          0)
+        (lambda (key . args)
+          (format (current-error-port)
+                  "nginx-reload: cannot signal pid ~a: ~a~%" pid key)
+          (if start?
+              (catch #t
+                (lambda () (runner (list "sv" "start" "nginx")))
+                (lambda args 127))
+              1))))
+     (start?
+      (catch #t
+        (lambda () (runner (list "sv" "start" "nginx")))
+        (lambda args 127)))
+     (else 0))))
 
 ;;; ====== Backups, pruning and upload ======
 
@@ -899,88 +932,245 @@ wikimusic-backup-123.tar.gz)."
 (define* (auto-upgrade #:key
                        (log-file "/var/log/heks-vps/auto-upgrade.log")
                        checkout-directory
-                       (marker-file "/var/lib/heks-vps/last-upgrade"))
+                       (marker-file "/var/lib/heks-vps/last-upgrade")
+                       (command-runner run-command)
+                       (now (current-epoch)))
   (run-job
    log-file
    (lambda ()
      (unless (directory? checkout-directory)
        (error "auto-upgrade: checkout directory does not exist" checkout-directory))
-     (let ((status (run-command
+     (let ((status (command-runner
                     (list "git" "-C" checkout-directory "pull" "--ff-only"))))
        (unless (zero? status)
          (format (current-error-port)
                  "auto-upgrade: git pull failed, continuing with the installed tree~%")))
-     (let ((status (run-command (list "xbps-install" "-Suy"))))
+     (let ((status (command-runner (list "xbps-install" "-Suy"))))
        (unless (zero? status)
          (error "auto-upgrade: xbps-install -Suy failed" status)))
      (let ((launcher (string-append (string-trim-right checkout-directory #\/)
                                     "/bin/heks-vps")))
        (setenv "HEKS_VPS_ROOT" checkout-directory)
-       (let ((status (run-command (list launcher "apply"))))
+       (let ((status (command-runner (list launcher "apply"))))
          (unless (zero? status)
            (error "auto-upgrade: heks-vps apply failed" status))))
      (write-file-atomic marker-file
-                        (format #f "~a\n" (current-epoch))
+                        (format #f "~a\n" now)
                         #:mode #o644)
      (format #t "auto-upgrade: upgraded and wrote ~a; rebooting~%" marker-file)
-     (run-command (list "reboot"))
+     (command-runner (list "reboot"))
      0)))
 
-;;; ====== Certbot ======
+;;; ====== Certbot and HTTPS ======
+
+(define* (certificate-ready? cert-name #:key
+                             (cert-dir "/etc/letsencrypt/live"))
+  "Return #t when CERT-NAME has a certificate chain and private key."
+  (let ((directory (string-append (string-trim-right cert-dir #\/) "/"
+                                  cert-name)))
+    (and (file-exists? (string-append directory "/fullchain.pem"))
+         (file-exists? (string-append directory "/privkey.pem")))))
+
+(define* (certificates-ready? cert-names #:key
+                              (cert-dir "/etc/letsencrypt/live"))
+  "Return #t when every name in CERT-NAMES has certificate files."
+  (every (lambda (cert-name)
+           (certificate-ready? cert-name #:cert-dir cert-dir))
+         cert-names))
+
+(define* (certificate-state cert-name #:key
+                            (cert-dir "/etc/letsencrypt/live")
+                            (runner run-command)
+                            (renew-within-days 30))
+  "Return valid, expiring, expired, missing or unknown for CERT-NAME."
+  (if (not (certificate-ready? cert-name #:cert-dir cert-dir))
+      'missing
+      (let ((fullchain
+             (string-append (string-trim-right cert-dir #\/) "/" cert-name
+                            "/fullchain.pem")))
+        (let ((not-expired
+               (catch #t
+                 (lambda ()
+                   (runner (list "openssl" "x509" "-checkend" "0"
+                                 "-noout" "-in" fullchain)))
+                 (lambda args 127))))
+          (cond
+           ((= not-expired 127) 'unknown)
+           ((not (zero? not-expired)) 'expired)
+           (else
+            (let ((outside-window
+                   (catch #t
+                     (lambda ()
+                       (runner (list "openssl" "x509" "-checkend"
+                                     (number->string
+                                      (* renew-within-days 86400))
+                                     "-noout" "-in" fullchain)))
+                     (lambda args 127))))
+              (cond
+               ((= outside-window 127) 'unknown)
+               ((zero? outside-window) 'valid)
+               (else 'expiring)))))))))
+
+(define* (activate-nginx-config #:key
+                                (certs '())
+                                (full-config "/etc/heks-vps/nginx-full.conf")
+                                (bootstrap-config "/etc/heks-vps/nginx-bootstrap.conf")
+                                (target-config "/etc/nginx/nginx.conf")
+                                (cert-dir "/etc/letsencrypt/live")
+                                (runner run-command)
+                                (reload? #t)
+                                (pid-file "/run/nginx/nginx.pid"))
+  "Select the full or bootstrap nginx config, validate it and install it.
+Return an exit status.  When RELOAD? is true, reload or start nginx."
+  (let* ((ready? (certificates-ready? certs #:cert-dir cert-dir))
+         (source (if ready? full-config bootstrap-config))
+         (label (if ready? "full" "bootstrap")))
+    (if (not (file-exists? source))
+        (begin
+          (format (current-error-port)
+                  "nginx-config: missing ~a config ~a~%" label source)
+          1)
+        (let ((test-status
+               (catch #t
+                 (lambda () (runner (list "nginx" "-t" "-c" source)))
+                 (lambda args 127))))
+          (if (not (zero? test-status))
+              (begin
+                (format (current-error-port)
+                        "nginx-config: ~a config failed validation (exit ~a): ~a~%"
+                        label test-status source)
+                1)
+              (let ((content (read-file-safe source)))
+                (if (not content)
+                    (begin
+                      (format (current-error-port)
+                              "nginx-config: cannot read ~a~%" source)
+                      1)
+                    (begin
+                      (unless (equal? (read-file-safe target-config) content)
+                        (write-file-atomic target-config content #:mode #o644))
+                      (format #t
+                              "nginx-config: ~a config active in ~a (certs ~a)~%"
+                              label target-config
+                              (if ready? "ready" "pending"))
+                      (if reload?
+                          (reload-nginx #:pid-file pid-file
+                                        #:start? #t
+                                        #:runner runner)
+                          0)))))))))
+
+(define* (certbot-request-argv cert-name domains #:key
+                               web-root
+                               email
+                               (staging? #f)
+                               (dry-run? #f))
+  "Return the certbot argv that requests one certificate."
+  (append
+   (list "certbot" "certonly" "--webroot"
+         "-w" web-root
+         "--cert-name" cert-name
+         "--non-interactive" "--agree-tos"
+         "--no-eff-email"
+         "--keep-until-expiring"
+         "--expand"
+         "--email" email)
+   (if staging? (list "--test-cert") '())
+   (if dry-run? (list "--dry-run") '())
+   (append-map (lambda (domain) (list "-d" domain)) domains)))
 
 (define* (certbot-initial #:key
                           (log-file #f)
                           web-root
                           email
                           certs
-                          (hook "/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm")
-                          (reload-script "/etc/heks-vps/nginx-reload.scm"))
+                          (staging? #f)
+                          (dry-run? #f)
+                          (runner run-command)
+                          (cert-dir "/etc/letsencrypt/live")
+                          (full-config "/etc/heks-vps/nginx-full.conf")
+                          (bootstrap-config "/etc/heks-vps/nginx-bootstrap.conf")
+                          (target-config "/etc/nginx/nginx.conf")
+                          (activate? #t)
+                          (pid-file "/run/nginx/nginx.pid"))
   (run-job
    log-file
    (lambda ()
-     (mkdir-p "/etc/letsencrypt/renewal-hooks/deploy")
-     (when (file-exists? reload-script)
-       (copy-file-mode reload-script hook #o755))
-     (let ((version-status (run-command (list "certbot" "--version"))))
+     (define (activate)
+       (activate-nginx-config
+        #:certs (map car certs)
+        #:full-config full-config
+        #:bootstrap-config bootstrap-config
+        #:target-config target-config
+        #:cert-dir cert-dir
+        #:runner runner
+        #:reload? #t
+        #:pid-file pid-file))
+     (let ((version-status
+            (catch #t
+              (lambda () (runner (list "certbot" "--version")))
+              (lambda args 127))))
        (if (not (zero? version-status))
            (begin
              (format (current-error-port) "certbot is not installed~%")
              1)
-           (let loop ((remaining certs) (status 0))
-             (if (null? remaining)
-                 status
-                 (let* ((cert (car remaining))
-                        (cert-name (car cert))
-                        (domains (cdr cert))
-                        (argv (append
-                               (list "certbot" "certonly" "--webroot"
-                                     "-w" web-root
-                                     "--cert-name" cert-name
-                                     "--non-interactive" "--agree-tos"
-                                     "--keep-until-expiring"
-                                     "--email" email)
-                               (append-map (lambda (domain)
-                                             (list "-d" domain))
-                                           domains)
-                               (list "--deploy-hook" hook))))
-                   (format #t "certbot: requesting ~a~%" cert-name)
-                   (let ((run-status (run-command argv)))
-                     (if (zero? run-status)
-                         (loop (cdr remaining) status)
-                         (begin
-                           (format (current-error-port)
-                                   "certbot: request failed for ~a (exit ~a)~%"
-                                   cert-name run-status)
-                           (loop (cdr remaining) 1))))))))))))
+           (let ((existing
+                  (filter (lambda (cert)
+                            (certificate-ready? (car cert)
+                                                #:cert-dir cert-dir))
+                          certs)))
+             (if (and staging? (not dry-run?) (pair? existing))
+                 (begin
+                   (format (current-error-port)
+                           "certbot: refusing staging request for existing certificate(s): ~a; use --dry-run or remove them~%"
+                           (string-join (map car existing) ", "))
+                   1)
+                 (let ((ready-status (if activate? (activate) 0)))
+                   (if (not (zero? ready-status))
+                       (begin
+                         (format (current-error-port)
+                                 "certbot: nginx is not ready for ACME challenges (exit ~a)~%"
+                                 ready-status)
+                         1)
+                       (let loop ((remaining certs) (status 0))
+                         (if (null? remaining)
+                             (if activate?
+                                 (let ((config-status (activate)))
+                                   (if (zero? status) config-status 1))
+                                 status)
+                             (let* ((cert (car remaining))
+                                    (cert-name (car cert))
+                                    (domains (cdr cert))
+                                    (argv (certbot-request-argv
+                                           cert-name domains
+                                           #:web-root web-root
+                                           #:email email
+                                           #:staging? staging?
+                                           #:dry-run? dry-run?)))
+                               (format #t "certbot: requesting ~a~%" cert-name)
+                               (let ((run-status
+                                      (catch #t
+                                        (lambda () (runner argv))
+                                        (lambda args 127))))
+                                 (if (zero? run-status)
+                                     (loop (cdr remaining) status)
+                                     (begin
+                                       (format (current-error-port)
+                                               "certbot: request failed for ~a (exit ~a)~%"
+                                               cert-name run-status)
+                                       (loop (cdr remaining) 1))))))))))))))))
 
 (define* (certbot-renew #:key
                         (log-file "/var/log/heks-vps/certbot.log")
                         web-root
-                        (hook "/etc/heks-vps/nginx-reload.scm"))
-  (run-command-logged
+                        (dry-run? #f)
+                        (runner run-command))
+  (run-job
    log-file
-   (list "certbot" "renew" "--quiet" "--webroot" "-w" web-root
-         "--deploy-hook" hook)))
+   (lambda ()
+     (runner
+      (append (list "certbot" "renew" "--quiet" "--non-interactive"
+                    "--webroot" "-w" web-root)
+              (if dry-run? (list "--dry-run") '()))))))
 
 ;;; ====== Installers and account setup ======
 
@@ -1157,6 +1347,89 @@ with a checksum is a (name . alist) pair in a list."
     (chown-recursive home name (if users-group "users" "root"))
     (catch #t (lambda () (chown home (passwd:uid pw) gid)) (lambda args #f))))
 
+(define (ownership-id-pair owner group)
+  (let ((pw (catch #t (lambda () (getpwnam owner)) (lambda args #f)))
+        (gr (catch #t (lambda () (getgrnam group)) (lambda args #f))))
+    (and pw gr (cons (passwd:uid pw) (group:gid gr)))))
+
+(define (account-ownership-specs backup-user runner-user
+                                 clone-root checkout-directory
+                                 gfs-marker-directory)
+  "Return the ownership specs applied by create-accounts.
+Each spec is (OP PATH OWNER GROUP MODE); OP is chown-tree, chown-dir,
+chown-file or chmod."
+  (append
+   (map (lambda (entry)
+          (list 'chown-tree (car entry) (cadr entry) (caddr entry) #f))
+        '(("/run/postgresql" "postgres" "postgres")
+          ("/run/mpd" "mpd" "mpd")
+          ("/var/lib/prometheus" "prometheus" "prometheus")
+          ("/var/lib/loki" "loki" "loki")
+          ("/var/lib/grafana" "grafana" "grafana")
+          ("/var/log/grafana" "grafana" "grafana")
+          ("/var/lib/alloy" "alloy" "alloy")
+          ("/var/lib/tempo" "tempo" "tempo")
+          ("/var/lib/postgresql" "postgres" "postgres")
+          ("/var/lib/mpd" "mpd" "mpd")
+          ("/var/lib/icecast" "icecast" "icecast")
+          ("/var/log/icecast" "icecast" "icecast")))
+   (list (list 'chown-tree "/var/log/heks-vps" "root" "alloy" #o2755)
+         (list 'chown-dir "/etc/byggsteg" "root" "users" #o2775)
+         (list 'chown-dir clone-root "root" "users" #o2775))
+   (if checkout-directory
+       (list (list 'chown-tree checkout-directory "root" "root" #f))
+       '())
+   (list (list 'chmod "/root/.backup-password" #f #f #o600))
+   (map (lambda (name)
+          (list 'chown-tree (string-append "/home/" name "/.ssh")
+                name "users" #o700))
+        (list backup-user runner-user))
+   (map (lambda (config)
+          (list 'chown-file (car config) (cadr config) (caddr config)
+                (cadddr config)))
+        '(("/etc/mpd.conf" "mpd" "mpd" #o640)
+          ("/etc/icecast.xml" "icecast" "icecast" #o640)
+          ("/etc/grafana/grafana.ini" "grafana" "grafana" #o640)
+          ("/etc/postgresql/heks-vps.conf" "postgres" "postgres" #o640)
+          ("/etc/postgresql/pg_hba.conf" "postgres" "postgres" #o640)))
+   (list (list 'chown-file "/var/log/heks-vps/backup-upload.log"
+               backup-user "users" #o664)
+         (list 'chown-file "/var/log/heks-vps/gfs-backup.log"
+               backup-user "users" #o664)
+         (list 'chown-tree gfs-marker-directory backup-user "users" #o755))))
+
+(define (apply-account-ownership-spec spec)
+  "Apply one ownership spec to the host, ignoring missing paths and errors."
+  (let ((op (car spec))
+        (path (cadr spec))
+        (owner (caddr spec))
+        (group (cadddr spec))
+        (mode (list-ref spec 4)))
+    (catch #t
+      (lambda ()
+        (case op
+          ((chown-tree)
+           (when (directory? path)
+             (chown-recursive path owner group)
+             (when mode (chmod path mode))))
+          ((chown-dir)
+           (when (directory? path)
+             (let ((ids (ownership-id-pair owner group)))
+               (when ids
+                 (chown path (car ids) (cdr ids))
+                 (when mode (chmod path mode))))))
+          ((chown-file)
+           (when (file-exists? path)
+             (let ((ids (ownership-id-pair owner group)))
+               (when ids
+                 (chown path (car ids) (cdr ids))
+                 (when mode (chmod path mode))))))
+          ((chmod)
+           (when (file-exists? path)
+             (chmod path mode)))
+          (else #f)))
+      (lambda args #f))))
+
 (define* (create-accounts #:key
                           (log-file #f)
                           admin-user
@@ -1195,86 +1468,13 @@ ownership for a fresh Void host."
                (list admin-user runner-user))
      (for-each (lambda (directory) (mkdir-p directory))
                '("/run/postgresql" "/run/mpd" "/run/nginx"))
-     (chown-recursive "/run/postgresql" "postgres" "postgres")
-     (chown-recursive "/run/mpd" "mpd" "mpd")
-     (chown-recursive "/var/lib/prometheus" "prometheus" "prometheus")
-     (chown-recursive "/var/lib/loki" "loki" "loki")
-     (chown-recursive "/var/lib/grafana" "grafana" "grafana")
-     (chown-recursive "/var/log/grafana" "grafana" "grafana")
-     (chown-recursive "/var/lib/alloy" "alloy" "alloy")
-     (chown-recursive "/var/lib/tempo" "tempo" "tempo")
-     (chown-recursive "/var/lib/postgresql" "postgres" "postgres")
-     (chown-recursive "/var/lib/mpd" "mpd" "mpd")
-     (chown-recursive "/var/lib/icecast" "icecast" "icecast")
-     (chown-recursive "/var/log/icecast" "icecast" "icecast")
-     (chown-recursive "/var/log/heks-vps" "root" "alloy")
-     (when (directory? "/var/log/heks-vps")
-       (catch #t (lambda () (chmod "/var/log/heks-vps" #o2755)) (lambda args #f)))
-     (let ((users-entry (getgrnam "users")))
-       (when users-entry
-         (for-each
-          (lambda (directory)
-            (when (directory? directory)
-              (catch #t
-                (lambda ()
-                  (chown directory 0 (group:gid users-entry))
-                  (chmod directory #o2775))
-                (lambda args #f))))
-          (list "/etc/byggsteg" clone-root))))
-     (when (and checkout-directory (directory? checkout-directory))
-       (catch #t
-         (lambda ()
-           (chown-recursive checkout-directory "root" "root"))
-         (lambda args #f)))
-     (when (file-exists? "/root/.backup-password")
-       (catch #t (lambda () (chmod "/root/.backup-password" #o600)) (lambda args #f)))
-     (for-each
-      (lambda (name)
-        (let ((ssh-dir (string-append "/home/" name "/.ssh")))
-          (mkdir-p ssh-dir #o700)
-          (chown-recursive ssh-dir name "users")
-          (catch #t (lambda () (chmod ssh-dir #o700)) (lambda args #f))))
-      (list backup-user runner-user))
-     (for-each
-      (lambda (config)
-        (let ((path (car config))
-              (user (cadr config))
-              (group (caddr config))
-              (mode (cadddr config)))
-          (when (file-exists? path)
-            (catch #t
-              (lambda ()
-                (let ((account (getpwnam user))
-                      (group-entry (getgrnam group)))
-                  (when (and account group-entry)
-                    (chown path (passwd:uid account) (group:gid group-entry))
-                    (chmod path mode))))
-              (lambda args #f)))))
-      '(("/etc/mpd.conf" "mpd" "mpd" #o640)
-        ("/etc/icecast.xml" "icecast" "icecast" #o640)
-        ("/etc/grafana/grafana.ini" "grafana" "grafana" #o640)
-        ("/etc/postgresql/heks-vps.conf" "postgres" "postgres" #o640)
-        ("/etc/postgresql/pg_hba.conf" "postgres" "postgres" #o640)))
-     (let ((backup-account (getpwnam backup-user))
-           (users-entry (getgrnam "users")))
-       (for-each
-        (lambda (name)
-          (let ((path (string-append "/var/log/heks-vps/" name)))
-            (when (file-exists? path)
-              (catch #t
-                (lambda ()
-                  (chown path (passwd:uid backup-account)
-                         (if users-entry (group:gid users-entry)
-                             (passwd:gid backup-account)))
-                  (chmod path #o664))
-                (lambda args #f)))))
-        '("backup-upload.log" "gfs-backup.log"))
-       (when (and users-entry (directory? gfs-marker-directory))
-         (catch #t
-           (lambda ()
-             (chown-recursive gfs-marker-directory backup-user "users")
-             (chmod gfs-marker-directory #o755))
-           (lambda args #f))))
+     (for-each (lambda (name)
+                 (mkdir-p (string-append "/home/" name "/.ssh") #o700))
+               (list backup-user runner-user))
+     (for-each apply-account-ownership-spec
+               (account-ownership-specs backup-user runner-user
+                                        clone-root checkout-directory
+                                        gfs-marker-directory))
      (format #t "create-accounts: accounts and directory ownership are in place~%")
      0)))
 

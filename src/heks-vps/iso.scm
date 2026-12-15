@@ -208,7 +208,12 @@
       (error "iso build: SSH key file does not exist" path)
       (rt:read-lines-safe path)))
 
-(define* (build-iso-command arguments #:key (port (current-output-port)))
+(define* (build-iso-command arguments #:key
+                            (port (current-output-port))
+                            (uid (getuid))
+                            (command-runner rt:run-command)
+                            (default-work-dir
+                             (format #f "/tmp/heks-vps-iso-~a" (getpid))))
   "Run the ISO build command and return its exit status."
   (let ((parsed (parse-iso-build-options arguments)))
     (cond
@@ -220,7 +225,7 @@
       (format (current-error-port) "heks-vps iso build: ~a~%" parsed)
       2)
      (else
-      (if (not (zero? (getuid)))
+      (if (not (zero? uid))
           (begin
             (format (current-error-port)
                     "heks-vps iso build: run as root (mklive mounts and chroots)~%")
@@ -236,8 +241,7 @@
                                (and (eq? (car entry) 'ssh-key) (cdr entry)))
                              parsed))
                  (keys (append-map read-key-file key-files))
-                 (work-option (option-ref parsed 'work-dir
-                                          (format #f "/tmp/heks-vps-iso-~a" (getpid))))
+                 (work-option (option-ref parsed 'work-dir default-work-dir))
                  (work (if (string-prefix? "/" work-option)
                            work-option
                            (join-path (getcwd) work-option)))
@@ -265,16 +269,16 @@
                     (format port "heks-vps: rendered ~a ISO include entries under ~a~%"
                             count include))
                   (if (or (file-exists? mklive-dir)
-                          (zero? (rt:run-command
+                          (zero? (command-runner
                                   (list "git" "clone" "--depth" "1" mklive-url
                                         mklive-dir))))
                       #t
                       (error "heks-vps iso build: cannot clone void-mklive"))
-                  (unless (zero? (rt:run-command
+                  (unless (zero? (command-runner
                                   (list "git" "-C" mklive-dir "fetch" "--depth" "1"
                                         "origin" mklive-commit)))
-                    (rt:run-command (list "git" "-C" mklive-dir "fetch" "origin")))
-                  (let ((status (rt:run-command
+                    (command-runner (list "git" "-C" mklive-dir "fetch" "origin")))
+                  (let ((status (command-runner
                                  (list "git" "-C" mklive-dir "checkout" mklive-commit))))
                     (unless (zero? status)
                       (error "heks-vps iso build: cannot check out pinned void-mklive")))
@@ -284,7 +288,7 @@
                           (dynamic-wind
                             (lambda () (chdir mklive-dir))
                             (lambda ()
-                              (rt:run-command
+                              (command-runner
                                (list "bash" (join-path mklive-dir "mklive.sh")
                                      "-a" "x86_64"
                                      "-o" output-path

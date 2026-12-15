@@ -18,7 +18,7 @@ or in `$VERITAS_SOURCE`, and runs each spec in its own Guile process.  To run
 a suite by hand:
 
 #+begin_src sh
-for spec in cve-security-spec render-spec install-spec; do
+for spec in cve-security-spec render-spec install-spec root-paths-spec; do
   GUILE_AUTO_COMPILE=0 guile --no-auto-compile \
     -L src -L test -L /usr/share/guile/site/3.0 \
     -c "((@ (veritas unit $spec) spec))"
@@ -36,7 +36,7 @@ On CI Veritas is checked out at the pinned commit in
 requests and by hand.  It installs Guile, `guile-json` and `guile-fibers`
 (needed by Veritas) and Python YAML, checks out the pinned Veritas commit,
 loads every module,
-parses `config.scm`, `maak.scm` and `bin/heks-vps`, runs the three Veritas
+parses `config.scm`, `maak.scm` and `bin/heks-vps`, runs the four Veritas
 specs, validates the monitoring JSON/YAML assets, stages with fixture
 secrets, renders the ISO include tree, checks for `.sh` files and shell
 shebangs, rejects `minecraft`/`25565` in the staged tree, parses every
@@ -59,8 +59,9 @@ root-capable Void build host; build it with `sudo maak iso-build`.
 | Spec | Coverage |
 |------+----------|
 | `test/veritas/unit/cve-security-spec.scm` | Minimal RFC 8259 JSON reader (objects, arrays, numbers, booleans, null, string escapes, strict rejection of trailing data, invalid numbers and control characters), XBPS package-name parsing, KEV matching by package word and date window, and the `heks_vps_*` security textfile contract, including empty-password SSH settings. |
-| `test/veritas/unit/render-spec.scm` | nginx vhosts, security headers, radio proxy, TLS/HTTP2/HTTP3, minimal mode, `:www` aliases and redirects and configured web-root; firewall v4/v6 ports and sysctl hardening; radio config, escaped MPD passwords and Guile runtime jobs; config-driven backup and prune jobs with strict project names, PostgreSQL dump job, root-owned auto-upgrade script, cron files, maintenance jobs, GFS marker writing; base64, `auth.json`, GFS retention planning, SSH drop-in; host identity, application checkouts with owner, ISO include tree, provision helpers, runtime helpers, shared core helpers, verification of a valid encrypted backup archive, and loading the rendered ISO runtime library without the checkout. |
-| `test/veritas/unit/install-spec.scm` | Full install plan stages into a temporary root (no host writes), every expected service has a `run` script and enable symlink, package services are enabled, every generated Guile script parses, no `.sh` file is staged, staged files contain no forbidden old names or ports, secrets/monitoring wiring is present, account and clone ownership arguments are passed, and the installed CLI wrapper points at the checkout. |
+| `test/veritas/unit/render-spec.scm` | nginx vhosts, security headers, radio proxy, TLS/HTTP2/HTTP3, minimal mode, `:www` aliases and redirects and configured web-root; the HTTP-only ACME bootstrap config, full/bootstrap plan entries, certbot request flags, staging/dry-run, activation hook and generated certificate jobs; certbot CLI root checks, `--cert` selection, unknown certificate names, status output and renewal flags; firewall v4/v6 ports and sysctl hardening; radio config, escaped MPD passwords and Guile runtime jobs; config-driven backup and prune jobs with strict project names, PostgreSQL dump job, root-owned auto-upgrade script, cron files, maintenance jobs, GFS marker writing; base64, `auth.json`, GFS retention planning, SSH drop-in; host identity, application checkouts with owner, ISO include tree, provision helpers, runtime helpers, shared core helpers, verification of a valid encrypted backup archive, and loading the rendered ISO runtime library without the checkout. |
+| `test/veritas/unit/install-spec.scm` | Full install plan stages into a temporary root (no host writes), every expected service has a `run` script and enable symlink, package services are enabled, every generated Guile script parses, no `.sh` file is staged, staged files contain no forbidden old names or ports, secrets/monitoring wiring is present, account and clone ownership arguments are passed, nginx activation and certificate jobs run in order, automatic initial certificates can be disabled, and the installed CLI wrapper points at the checkout. |
+| `test/veritas/unit/root-paths-spec.scm` | Root-only paths without root: ownership walking skips symlinks, account ownership specs and their application cover the first-apply directories and modes, service directories are created and owned, clone ownership is handed off on clone and refresh with a local bare repository, auto-upgrade command order and failure stops are checked with a fake runner, ISO work-dir/option/root/failure-retention behavior uses a fake runner, target disk canonicalization and initramfs kernel discovery/dracut arguments use temporary roots, and certificate readiness/state, bootstrap/full nginx activation, initial certbot requests and renewal use temporary certificate trees and fake runners. |
 
 All suites run with `#:concurrent? #f` and `#:shuffle? #f` where state or
 ordering matters (the install spec stages once and then inspects the tree).

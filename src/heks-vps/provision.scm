@@ -24,6 +24,7 @@
 
 (define-module (heks-vps provision)
   #:use-module (ice-9 format)
+  #:use-module (ice-9 ftw)
   #:use-module (ice-9 optargs)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
@@ -36,6 +37,9 @@
             fstab-text
             grub-install-argv
             authorized-keys-text
+            select-target-disk
+            kernel-versions
+            generate-initramfs!
             provision-service-main))
 
 (define (log-line template . args)
@@ -210,14 +214,14 @@
                   (file-trim (string-append "/sys/block/" name "/size")))))
     (if sectors (* sectors 512) 0)))
 
-(define (select-target-disk configured)
+(define* (select-target-disk configured #:key (log-procedure log-line))
   (if (and configured
            (not (string=? configured "auto"))
            (> (string-length configured) 0))
       (let ((resolved (catch #t
                         (lambda () (canonicalize-path configured))
                         (lambda args configured))))
-        (log-line "provision: using configured target disk ~a" resolved)
+        (log-procedure "provision: using configured target disk ~a" resolved)
         resolved)
       (let ((candidates
              (filter (lambda (name)
@@ -230,11 +234,11 @@
               (if (null? all)
                   (error "provision: no target disk found")
                   (let ((picked (car all)))
-                    (log-line "provision: using disk ~a" picked)
+                    (log-procedure "provision: using disk ~a" picked)
                     (string-append "/dev/" picked))))
             (let ((picked (car candidates)))
-              (log-line "provision: auto-selected target disk ~a (~a bytes)"
-                        picked (block-size-bytes picked))
+              (log-procedure "provision: auto-selected target disk ~a (~a bytes)"
+                            picked (block-size-bytes picked))
               (string-append "/dev/" picked))))))
 
 (define (partition-type part)
@@ -362,7 +366,7 @@
        (if (file-exists? path)
            (filter (lambda (name)
                      (and (not (member name '("." "..")))
-                          (rt:directory? (string-append path "/" name))))
+                          (core:directory? (string-append path "/" name))))
                    (catch #t (lambda () (scandir path)) (lambda args '())))
            '())))
    '("/usr/lib/modules" "/lib/modules")))
@@ -419,16 +423,18 @@
                        "apps" "clone")
                  #:extra-env env)))
 
-(define (generate-initramfs! root)
-  (let ((versions (delete-duplicates (kernel-versions root))))
+(define* (generate-initramfs! root #:key
+                              (kernel-finder kernel-versions)
+                              (runner chroot-run!))
+  (let ((versions (delete-duplicates (kernel-finder root))))
     (when (null? versions)
       (error "provision: no kernel modules found for dracut"))
     (for-each
      (lambda (version)
-       (chroot-run! root
-                    (list "dracut" "--force" "--no-hostonly"
-                          "--kver" version)
-                    #:fatal? #t))
+       (runner root
+               (list "dracut" "--force" "--no-hostonly"
+                     "--kver" version)
+               #:fatal? #t))
      versions)))
 
 (define (install-bootloader! root uefi? disk)

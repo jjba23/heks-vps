@@ -27,8 +27,11 @@
   #:use-module ((heks-vps apps) #:prefix apps:)
   #:use-module ((heks-vps runtime) #:prefix runtime:)
   #:use-module ((heks-vps iso) #:prefix iso:)
+  #:use-module ((heks-vps certbot) #:prefix certbot:)
   #:export (usage
-            main))
+            main
+            certbot-request-command
+            certbot-renew-command))
 
 (define usage
   "Usage: heks-vps COMMAND [ARGS]
@@ -41,6 +44,9 @@ Render and install the Void Linux web-server configuration.
   secrets bootstrap     generate the radio passwords in the secrets directory
   secrets-apply [ARGS]  derive auth.json files (see secrets-apply --help)
   apps clone            clone or update the application checkouts
+  certbot status        show configured certificates and their state
+  certbot request [OPTS] request certificates from Let's Encrypt (root)
+  certbot renew [OPTS]  renew certificates and reload nginx (root)
   iso render [DIR]      write the live ISO include tree for inspection
   iso build [OPTIONS]   build the unattended provisioning ISO (root)
   gfs [ARGS]            run GFS retention on the Storage Box (see gfs --help)
@@ -177,6 +183,194 @@ Environment:
     (format (current-error-port) "heks-vps: unknown apps subcommand~%")
     2)))
 
+(define certbot-usage
+  "Usage: heks-vps certbot COMMAND [ARGS]
+
+Manage Let's Encrypt certificates for the domains in `nginx-sites`.
+
+  status                show each configured certificate and its state
+  request [OPTIONS]     request all configured certificates (root)
+  renew [OPTIONS]       renew certificates due soon (root)
+
+Request options:
+  --dry-run             test without keeping a certificate
+  --staging             use the Let's Encrypt staging CA (--test-cert)
+  --cert NAME           request only this configured certificate (repeatable)
+
+Renew options:
+  --dry-run             test renewal without changing certificates
+
+Environment:
+  HEKS_VPS_ROOT         checkout root used to find config.scm
+")
+
+(define (certbot-state-label state)
+  (case state
+    ((valid) "valid")
+    ((expiring) "expires soon")
+    ((expired) "expired")
+    ((missing) "missing")
+    (else "unknown")))
+
+(define (certbot-status-command arguments port)
+  (cond
+   ((and (pair? arguments)
+         (member (car arguments) '("--help" "-h")))
+    (display certbot-usage port)
+    0)
+   ((pair? arguments)
+    (format (current-error-port)
+            "heks-vps certbot status: unknown option: ~a~%" (car arguments))
+    2)
+   (else
+    (let* ((cert-dir (set:certbot-certificate-directory))
+           (results
+            (map (lambda (cert)
+                   (cons cert
+                         (runtime:certificate-state
+                          (car cert) #:cert-dir cert-dir)))
+                 (certbot:certbot-certificates))))
+      (for-each
+       (lambda (result)
+         (let ((cert (car result))
+               (state (cdr result)))
+           (format port "~a\t~a\t~a~%"
+                   (car cert)
+                   (string-join (cdr cert) ",")
+                   (certbot-state-label state))))
+       results)
+      (if (every (lambda (result)
+                   (memq (cdr result) '(valid expiring)))
+                 results)
+          0
+          1)))))
+
+(define (certbot-request-options arguments)
+  (let loop ((rest arguments) (selected '()) (staging? #f) (dry-run? #f)
+             (help? #f))
+    (cond
+     ((null? rest) (list 'ok (reverse selected) staging? dry-run? help?))
+     ((member (car rest) '("--help" "-h"))
+      (loop (cdr rest) selected staging? dry-run? #t))
+     ((string=? (car rest) "--staging")
+      (loop (cdr rest) selected #t dry-run? help?))
+     ((string=? (car rest) "--dry-run")
+      (loop (cdr rest) selected staging? #t help?))
+     ((string=? (car rest) "--cert")
+      (if (pair? (cdr rest))
+          (loop (cddr rest) (cons (cadr rest) selected)
+                staging? dry-run? help?)
+          (list 'error "missing value for --cert")))
+     ((string-prefix? "--cert=" (car rest))
+      (let ((name (string-drop (car rest) 7)))
+        (if (string-null? name)
+            (list 'error "missing value for --cert")
+            (loop (cdr rest) (cons name selected)
+                  staging? dry-run? help?))))
+     (else (list 'error (format #f "unknown option: ~a" (car rest)))))))
+
+(define* (certbot-request-command arguments port #:key
+                                   (root? (zero? (getuid)))
+                                   (request runtime:certbot-initial))
+  (let ((options (certbot-request-options arguments)))
+    (if (eq? (car options) 'error)
+        (begin
+          (format (current-error-port)
+                  "heks-vps certbot request: ~a~%" (cadr options))
+          (display certbot-usage (current-error-port))
+          2)
+        (let ((selected (cadr options))
+              (staging? (caddr options))
+              (dry-run? (cadddr options))
+              (help? (car (cddddr options))))
+          (cond
+           (help?
+            (display certbot-usage port)
+            0)
+           ((not root?)
+            (format (current-error-port)
+                    "heks-vps certbot request: run as root~%")
+            1)
+           (else
+            (let* ((certs (certbot:certbot-certificates))
+                   (names (map car certs))
+                   (unknown (filter (lambda (name)
+                                      (not (member name names)))
+                                    selected)))
+              (if (pair? unknown)
+                  (begin
+                    (format (current-error-port)
+                            "heks-vps certbot request: unknown certificate(s): ~a~%"
+                            (string-join unknown ", "))
+                    2)
+                  (let ((chosen (if (null? selected)
+                                    certs
+                                    (filter (lambda (cert)
+                                              (member (car cert) selected))
+                                            certs))))
+                    (request
+                     #:log-file #f
+                     #:web-root (set:web-root)
+                     #:email (set:admin-email)
+                     #:certs chosen
+                     #:staging? (or staging? (set:certbot-staging?))
+                     #:dry-run? dry-run?
+                     #:cert-dir (set:certbot-certificate-directory)))))))))))
+
+(define (certbot-renew-options arguments)
+  (let loop ((rest arguments) (dry-run? #f) (help? #f))
+    (cond
+     ((null? rest) (list 'ok dry-run? help?))
+     ((member (car rest) '("--help" "-h"))
+      (loop (cdr rest) dry-run? #t))
+     ((string=? (car rest) "--dry-run")
+      (loop (cdr rest) #t help?))
+     (else (list 'error (format #f "unknown option: ~a" (car rest)))))))
+
+(define* (certbot-renew-command arguments port #:key
+                                 (root? (zero? (getuid)))
+                                 (renew runtime:certbot-renew))
+  (let ((options (certbot-renew-options arguments)))
+    (if (eq? (car options) 'error)
+        (begin
+          (format (current-error-port)
+                  "heks-vps certbot renew: ~a~%" (cadr options))
+          (display certbot-usage (current-error-port))
+          2)
+        (let ((dry-run? (cadr options))
+              (help? (caddr options)))
+          (cond
+           (help?
+            (display certbot-usage port)
+            0)
+           ((not root?)
+            (format (current-error-port)
+                    "heks-vps certbot renew: run as root~%")
+            1)
+           (else
+            (renew
+             #:log-file #f
+             #:web-root (set:web-root)
+             #:dry-run? dry-run?)))))))
+
+(define (certbot-command arguments port)
+  (cond
+   ((or (null? arguments)
+        (member (car arguments) '("--help" "-h")))
+    (display certbot-usage port)
+    0)
+   ((string=? (car arguments) "status")
+    (certbot-status-command (cdr arguments) port))
+   ((string=? (car arguments) "request")
+    (certbot-request-command (cdr arguments) port))
+   ((string=? (car arguments) "renew")
+    (certbot-renew-command (cdr arguments) port))
+   (else
+    (format (current-error-port)
+            "heks-vps certbot: unknown command: ~a~%" (car arguments))
+    (display certbot-usage (current-error-port))
+    2)))
+
 (define (iso-command arguments port)
   (cond
    ((and (pair? arguments) (string=? (car arguments) "render"))
@@ -219,6 +413,8 @@ Environment:
       (apps-command (cdr arguments) port))
      ((string=? (car arguments) "iso")
       (iso-command (cdr arguments) port))
+     ((string=? (car arguments) "certbot")
+      (certbot-command (cdr arguments) port))
      ((string=? (car arguments) "gfs")
       (gfs:main #:argv (cons "gfs" (cdr arguments)) #:port port))
      ((string=? (car arguments) "audit")

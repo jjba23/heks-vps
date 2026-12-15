@@ -81,7 +81,11 @@
            (equal? start "#!")))))
 
 (define (staged-plan-ok? root)
-  (and (file-exists? (string-append root "/etc/nginx/nginx.conf"))
+  (and        (file-exists? (string-append root "/etc/nginx/nginx.conf"))
+       (file-exists? (string-append root "/etc/heks-vps/nginx-full.conf"))
+       (file-exists? (string-append root "/etc/heks-vps/nginx-bootstrap.conf"))
+       (file-exists? (string-append root "/etc/heks-vps/jobs/activate-nginx-config.scm"))
+       (file-exists? (string-append root "/etc/heks-vps/jobs/certbot-initial.scm"))
        (file-exists? (string-append root "/etc/mpd.conf"))
        (file-exists? (string-append root "/etc/icecast.xml"))
        (file-exists? (string-append root "/etc/grafana/grafana.ini"))
@@ -213,6 +217,32 @@
                     #:name "create-accounts receives the GFS marker directory")
                   (assert-true (contains? clone "#:owner")
                     #:name "clone-applications receives the admin owner")))
+              (test "Nginx Activation and Certificate Jobs Run in Order"
+                (parameterize ((set:secrets-directory secrets))
+                  (let* ((commands (map entry-argv (plan-commands (install-plan))))
+                         (index (lambda (path)
+                                  (list-index (lambda (argv)
+                                                (string=? (car argv) path))
+                                              commands)))
+                         (activate (index "/etc/heks-vps/jobs/activate-nginx-config.scm"))
+                         (nginx-test (index "/usr/sbin/nginx"))
+                         (restart (index "/etc/heks-vps/jobs/restart-all.scm"))
+                         (certbot (index "/etc/heks-vps/jobs/certbot-initial.scm")))
+                    (assert-true
+                     (and activate nginx-test restart certbot
+                          (< activate nginx-test restart certbot))
+                     #:name "Activation, nginx test, restart and initial certificates run in order"))))
+              (test "Automatic Initial Certificates Can Be Disabled"
+                (parameterize ((set:secrets-directory secrets)
+                               (set:certbot-auto-initial? #f))
+                  (let ((commands
+                         (map (lambda (entry) (car (entry-argv entry)))
+                              (plan-commands (install-plan)))))
+                    (assert-equal #:expect #f
+                      #:got (if (member "/etc/heks-vps/jobs/certbot-initial.scm"
+                                        commands)
+                                #t #f)
+                      #:name "No initial certificate command is queued"))))
               (test "The CLI Wrapper Points at the Checkout"
                 (assert-true
                  (contains? (read-all (format #f "~a/usr/local/bin/heks-vps" root))

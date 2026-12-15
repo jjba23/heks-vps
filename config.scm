@@ -60,6 +60,13 @@
 ;; 6600 (MPD) and 6690 (Icecast).
 (ssh-port 2323)
 
+;; Let's Encrypt certificates.  Set certbot-staging? to #t to use the
+;; staging CA while testing.  Set certbot-auto-initial? to #f to skip the
+;; automatic initial request during apply and run `heks-vps certbot request`.
+(certbot-certificate-directory "/etc/letsencrypt/live")
+(certbot-staging? #f)
+(certbot-auto-initial? #t)
+
 ;; Set to #t to render a minimal nginx configuration (only the core site,
 ;; radio and monitoring endpoints), or #f for the full set of application vhosts.
 (minimal-nginx? #f)

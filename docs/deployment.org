@@ -91,9 +91,15 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
      the admin account's `users` group, and points existing checkouts at
      their configured remote (non-fatal).
    - `secrets-apply.scm` writes the container login files (non-fatal).
-   - `nginx -t` validates the rendered configuration (non-fatal).
+   - `activate-nginx-config.scm` selects the full TLS config when every
+     certificate exists, or the HTTP-only bootstrap config while certificates
+     are pending, and validates it (non-fatal).
+   - `nginx -t` validates the active configuration (non-fatal).
    - `restart-all.scm` restarts every custom runit service and the package
      services (non-fatal).
+   - `certbot-initial.scm` starts or reloads nginx, requests the configured
+     certificates and activates the full TLS config when they are ready
+     (non-fatal; controlled by `certbot-auto-initial?`).
 
    The jobs, runit run scripts and helpers are Guile Scheme programs that call
    the runtime library installed at `/etc/heks-vps/lib/heks-vps/`.
@@ -102,17 +108,62 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
    not be ready on the very first boot, and the operator can rerun
    `heks-vps apply` once prerequisites exist.
 
-4. Request the initial certificates:
+4. Check and request certificates:
+
+   The first `apply` already requests the initial certificates unless
+   `certbot-auto-initial?` is `#f`.  The certificate list is derived from
+   `nginx-sites` (including `www.` aliases where `:www` is configured).
+   Check the result:
 
    #+begin_src sh
-   sudo /etc/heks-vps/jobs/certbot-initial.scm
-   sudo sv restart nginx
+   sudo /usr/local/bin/heks-vps certbot status
    #+end_src
 
-   The certificate list is derived from `nginx-sites` (including `www.`
-   aliases where `:www` is configured).  Renewal is handled by
+   If DNS was not ready during `apply`, request the certificates again.  Use
+   `--staging` while testing and `--dry-run` to test without keeping a
+   certificate:
+
+   #+begin_src sh
+   sudo /usr/local/bin/heks-vps certbot request
+   sudo /usr/local/bin/heks-vps certbot request --staging --dry-run
+   sudo /usr/local/bin/heks-vps certbot request --cert jointhefreeworld.org
+   #+end_src
+
+   A request limited with `--cert` can leave the bootstrap active until every
+   configured certificate exists.  Run a full request or request the
+   remaining names.  Staging is refused when a production certificate already
+   exists unless `--dry-run` is also set.
+
+   Until every certificate exists, nginx serves the HTTP-only bootstrap
+   config from `/etc/heks-vps/nginx-bootstrap.conf`.  It answers ACME
+   challenges and returns a clear 503 for other requests.  The activation
+   hook switches to `/etc/heks-vps/nginx-full.conf` and reloads nginx when
+   the certificates are ready.  Renewal is handled by
    `/etc/cron.d/heks-vps-certbot` and the deploy hook
-   `/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm`.
+   `/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm`.  Test renewal
+   without changing certificates with:
+
+   #+begin_src sh
+   sudo /usr/local/bin/heks-vps certbot renew --dry-run
+   #+end_src
+
+   Certificate and activation logs are in
+   `/var/log/heks-vps/certbot.log` and
+   `/var/log/heks-vps/activate-nginx-config.log`.
+
+* HTTPS troubleshooting
+
+If HTTPS does not come up after `apply`:
+
+1. Run `sudo /usr/local/bin/heks-vps certbot status`.  `missing` means the
+   certificate was not issued yet; `expired` means renewal did not run.
+2. Check that every name in `nginx-sites` resolves to this host and that
+   port 80 is reachable from the internet.
+3. Read `/var/log/heks-vps/certbot.log` and
+   `/var/log/heks-vps/activate-nginx-config.log`.
+4. Run `sudo /usr/local/bin/heks-vps certbot request` again after DNS is
+   ready.  A staging test (`--staging`) avoids production rate limits.
+5. Confirm the active config with `nginx -t` and `sudo sv status nginx`.
 
 * Runit and logs
 

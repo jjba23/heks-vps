@@ -35,6 +35,7 @@
             rm-rf
             copy-file-mode
             copy-tree-recursive
+            ownership-paths
             chown-recursive
             file-executable?
             find-in-path
@@ -225,22 +226,32 @@
        (let ((gr (catch #t (lambda () (getgrnam group)) (lambda args #f))))
          (if gr (group:gid gr) 0)))))
 
+(define (ownership-paths path)
+  "Return PATH and its descendants, leaving out symbolic links."
+  (let loop ((current path))
+    (let ((st (catch #t (lambda () (lstat current)) (lambda args #f))))
+      (cond
+       ((not st) '())
+       ((eq? (stat:type st) 'symlink) '())
+       ((eq? (stat:type st) 'directory)
+        (cons current
+              (append-map
+               (lambda (name)
+                 (if (member name '("." ".."))
+                     '()
+                     (loop (string-append current "/" name))))
+               (catch #t (lambda () (scandir current)) (lambda args '())))))
+       (else (list current))))))
+
 (define (chown-recursive path owner group)
   "chown PATH and everything below it to OWNER:GROUP, ignoring errors.
 Symbolic links are not followed and keep their ownership."
   (let ((ids (safe-owner-ids owner group)))
-    (let loop ((current path))
-      (catch #t
-        (lambda ()
-          (let ((st (lstat current)))
-            (unless (eq? (stat:type st) 'symlink)
-              (chown current (car ids) (cadr ids))
-              (when (eq? (stat:type st) 'directory)
-                (for-each (lambda (name)
-                            (unless (member name '("." ".."))
-                              (loop (string-append current "/" name))))
-                          (scandir current))))))
-        (lambda args #f))))
+    (for-each (lambda (current)
+                (catch #t
+                  (lambda () (chown current (car ids) (cadr ids)))
+                  (lambda args #f)))
+              (ownership-paths path)))
   (values))
 
 (define (file-executable? path)

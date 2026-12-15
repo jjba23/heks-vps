@@ -67,7 +67,7 @@ jobs:
 
       - name: Run Veritas unit specs
         run: |
-          for spec in cve-security-spec render-spec install-spec; do
+          for spec in cve-security-spec render-spec install-spec root-paths-spec; do
             echo "Running $spec"
             guile --no-auto-compile -L src -L test -L /tmp/veritas/src \
               -L /usr/share/guile/site/3.0 \

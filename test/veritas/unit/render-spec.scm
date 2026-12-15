@@ -16,6 +16,7 @@
 (define-module (veritas unit render-spec)
   #:use-module (veritas veritas)
   #:use-module (ice-9 format)
+  #:use-module (ice-9 optargs)
   #:use-module (ice-9 ftw)
   #:use-module (ice-9 popen)
   #:use-module (ice-9 textual-ports)
@@ -25,6 +26,7 @@
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps nginx)
+  #:use-module (heks-vps certbot)
   #:use-module (heks-vps firewall)
   #:use-module (heks-vps radio)
   #:use-module (heks-vps jobs)
@@ -39,6 +41,7 @@
   #:use-module (heks-vps provision)
   #:use-module (heks-vps iso)
   #:use-module ((heks-vps runtime) #:prefix rt:)
+  #:use-module ((heks-vps cli) #:prefix cli:)
   #:use-module (veritas temp)
   #:export (spec))
 
@@ -684,9 +687,220 @@
                 #:name "GFS run-output reports success")))
           (lambda () (remove-directory-tree directory)))))))
 
+(define (certbot-suite)
+  (suite "Certbot and HTTPS"
+    #:concurrent? #f
+    (test "The Bootstrap Config Serves ACME Without TLS"
+      (parameterize ((set:web-root "/srv/custom-http"))
+        (let ((conf (nginx-bootstrap-conf-text)))
+          (assert-true (contains? conf "listen 80 default_server;")
+            #:name "The bootstrap listens on HTTP")
+          (assert-true (contains? conf "/.well-known/acme-challenge/")
+            #:name "The ACME challenge path is served")
+          (assert-true (contains? conf "location ^~ /.well-known/acme-challenge/")
+            #:name "The ACME location keeps its nginx modifier")
+          (assert-true (contains? conf "root /srv/custom-http;")
+            #:name "The challenge root follows web-root")
+          (assert-equal #:expect #f #:got (contains? conf "ssl_certificate")
+            #:name "The bootstrap has no certificate directives")
+          (assert-true (contains? conf "return 503")
+            #:name "Other requests get a clear pending response"))))
+    (test "Nginx Entries Include Bootstrap and Full Configs"
+      (let* ((entries (nginx-entries))
+             (paths (map entry-path
+                         (filter (lambda (entry)
+                                   (eq? (entry-kind entry) 'file))
+                                 entries))))
+        (assert-true (if (member "/etc/nginx/nginx.conf" paths) #t #f)
+          #:name "The active nginx config is staged")
+        (assert-true (if (member "/etc/heks-vps/nginx-full.conf" paths) #t #f)
+          #:name "The full TLS config is staged")
+        (assert-true (if (member "/etc/heks-vps/nginx-bootstrap.conf" paths) #t #f)
+          #:name "The bootstrap config is staged")))
+    (test "Certbot Request Command Has Safe Defaults"
+      (let* ((argv (rt:certbot-request-argv
+                    "example.org" '("example.org" "www.example.org")
+                    #:web-root "/srv/http"
+                    #:email "admin@example.org"))
+             (text (string-join argv " ")))
+        (assert-true (contains? text "certonly --webroot")
+          #:name "The webroot plugin is used")
+        (assert-true (if (member "--expand" argv) #t #f)
+          #:name "A changed domain list can expand the certificate")
+        (assert-true (if (member "--no-eff-email" argv) #t #f)
+          #:name "The EFF mailing list is not requested")
+        (assert-equal #:expect #f
+          #:got (if (member "--deploy-hook" argv) #t #f)
+          #:name "The directory deploy hook is not duplicated")
+        (assert-equal #:expect #f
+          #:got (if (member "--test-cert" argv) #t #f)
+          #:name "Production is the default CA")
+        (assert-true (contains? text "-d example.org -d www.example.org")
+          #:name "Every configured domain is requested")))
+    (test "Certbot Staging and Dry Run Are Explicit"
+      (let ((argv (rt:certbot-request-argv
+                   "example.org" '("example.org")
+                   #:web-root "/srv/http"
+                   #:email "admin@example.org"
+                   #:staging? #t #:dry-run? #t)))
+        (assert-true (if (member "--test-cert" argv) #t #f)
+          #:name "Staging uses the test certificate authority")
+        (assert-true (if (member "--dry-run" argv) #t #f)
+          #:name "Dry run is passed to certbot")))
+    (test "Certbot Main Routes Root Checks"
+      (if (zero? (getuid))
+          (assert-true #t #:name "Root routing check skipped for root")
+          (let ((err (open-output-string)))
+            (parameterize ((current-error-port err))
+              (assert-equal #:expect 1
+                #:got (cli:main #:argv '("heks-vps" "certbot" "request")
+                                #:port (open-output-string))
+                #:name "The main command routes request")
+              (assert-equal #:expect 1
+                #:got (cli:main #:argv '("heks-vps" "certbot" "renew")
+                                #:port (open-output-string))
+                #:name "The main command routes renew"))
+            (assert-true (contains? (get-output-string err) "run as root")
+              #:name "The main command reports the root requirement"))))
+    (test "Certbot Request Refuses Non-Root"
+      (let ((err (open-output-string)))
+        (parameterize ((current-error-port err))
+          (assert-equal #:expect 1
+            #:got (cli:certbot-request-command '() (open-output-string)
+                                               #:root? #f)
+            #:name "A non-root request fails"))
+        (assert-true (contains? (get-output-string err) "run as root")
+          #:name "The root requirement is explained")))
+    (test "Certbot Request Rejects Unknown Certificates"
+      (let ((err (open-output-string))
+            (calls '()))
+        (parameterize ((current-error-port err)
+                       (set:nginx-sites '("example.org")))
+          (assert-equal #:expect 2
+            #:got (cli:certbot-request-command
+                   '("--cert" "missing.org") (open-output-string)
+                   #:root? #t
+                   #:request (lambda args
+                              (set! calls (cons args calls))
+                              0))
+            #:name "An unknown certificate is rejected"))
+        (assert-true (contains? (get-output-string err)
+                                "unknown certificate(s): missing.org")
+          #:name "The unknown certificate is named")
+        (assert-equal #:expect 0 #:got (length calls)
+          #:name "No request runs for an unknown certificate")))
+    (test "Certbot Request Selects One Certificate"
+      (let ((calls '()))
+        (parameterize ((set:nginx-sites '("example.org" "other.org")))
+          (assert-equal #:expect 0
+            #:got (cli:certbot-request-command
+                   '("--cert" "other.org") (open-output-string)
+                   #:root? #t
+                   #:request
+                   (lambda* (#:key log-file web-root email certs staging?
+                                   dry-run? cert-dir)
+                     (set! calls certs)
+                     0))
+            #:name "A selected certificate request succeeds"))
+        (assert-equal #:expect '("other.org") #:got (map car calls)
+          #:name "Only the selected certificate is requested")))
+    (test "Certbot Renew Refuses Non-Root"
+      (let ((err (open-output-string)))
+        (parameterize ((current-error-port err))
+          (assert-equal #:expect 1
+            #:got (cli:certbot-renew-command '() (open-output-string)
+                                             #:root? #f)
+            #:name "A non-root renewal fails"))
+        (assert-true (contains? (get-output-string err) "run as root")
+          #:name "The renewal root requirement is explained")))
+    (test "Certbot Renew Passes Dry Run"
+      (let ((seen #f))
+        (parameterize ((set:web-root "/srv/test"))
+          (assert-equal #:expect 0
+            #:got (cli:certbot-renew-command
+                   '("--dry-run") (open-output-string)
+                   #:root? #t
+                   #:renew
+                   (lambda* (#:key log-file web-root dry-run?)
+                     (set! seen (list log-file web-root dry-run?))
+                     0))
+            #:name "A root renewal succeeds"))
+        (assert-equal #:expect '(#f "/srv/test" #t) #:got seen
+          #:name "The renewal dry run and web root are passed")))
+    (test "The Renewal Hook Activates the Full Config"
+      (let ((script (nginx-reload-script)))
+        (assert-true (contains? script "activate-nginx-config")
+          #:name "The hook selects the active nginx config")
+        (assert-true (contains? script "/etc/heks-vps/nginx-full.conf")
+          #:name "The hook knows the full config")
+        (assert-true (contains? script "/etc/heks-vps/nginx-bootstrap.conf")
+          #:name "The hook knows the bootstrap config")
+        (assert-equal #:expect #f #:got (contains? script "#!/bin/sh")
+          #:name "The hook is not a shell script")))
+    (test "The Initial Job Passes Certificate Settings"
+      (parameterize ((set:certbot-staging? #t)
+                     (set:certbot-certificate-directory "/srv/certs"))
+        (let ((script (certbot-initial-script)))
+          (assert-true (contains? script "certbot-initial")
+            #:name "The initial job calls the runtime")
+          (assert-true (contains? script "#:staging? #t")
+            #:name "The staging setting is passed")
+          (assert-true (contains? script "/srv/certs")
+            #:name "The certificate directory is passed")
+          (assert-true (contains? script "nginx-bootstrap.conf")
+            #:name "The bootstrap config path is passed"))))
+    (test "The Certbot CLI Help Lists Commands"
+      (let ((out (open-output-string)))
+        (assert-equal #:expect 0
+          #:got (cli:main #:argv '("heks-vps" "certbot" "--help")
+                          #:port out)
+          #:name "Certbot help succeeds")
+        (assert-true (contains? (get-output-string out) "request [OPTIONS]")
+          #:name "The help lists certificate requests")
+        (assert-true (contains? (get-output-string out) "status")
+          #:name "The help lists certificate status")))
+    (test "Certbot Status Reports Missing Certificates"
+      (let ((directory (make-temporary-directory "heks-vps-certbot-status")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (parameterize ((set:nginx-sites '("example.org"))
+                           (set:certbot-certificate-directory directory))
+              (let ((out (open-output-string)))
+                (assert-equal #:expect 1
+                  #:got (cli:main #:argv '("heks-vps" "certbot" "status")
+                                  #:port out)
+                  #:name "Missing certificates make status fail")
+                (assert-true (contains? (get-output-string out) "example.org")
+                  #:name "The configured certificate is listed")
+                (assert-true (contains? (get-output-string out) "missing")
+                  #:name "The missing state is shown"))))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Certbot Entries Include Activation and Renewal"
+      (let* ((entries (certbot-entries))
+             (paths (map entry-path
+                         (filter (lambda (entry)
+                                   (eq? (entry-kind entry) 'file))
+                                 entries)))
+             (cron (read-entry "/etc/cron.d/heks-vps-certbot" entries)))
+        (assert-true
+         (if (member "/etc/heks-vps/jobs/activate-nginx-config.scm" paths)
+             #t #f)
+         #:name "The activation job is installed")
+        (assert-true
+         (if (member "/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm"
+                     paths)
+             #t #f)
+         #:name "The directory deploy hook is installed")
+        (assert-true (contains? cron "certbot-renew.scm")
+          #:name "Renewal is scheduled")
+        (assert-equal #:expect #f #:got (contains? cron ">>")
+          #:name "Cron does not use shell redirection")))))
+
 (define (spec)
   (veritas-run #:concurrent? #f #:shuffle? #f
     (nginx-suite)
+    (certbot-suite)
     (firewall-suite)
     (radio-suite)
     (jobs-suite)

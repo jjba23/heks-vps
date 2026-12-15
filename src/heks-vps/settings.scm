@@ -50,6 +50,9 @@
             nginx-sites
             backup-projects
             ssh-port
+            certbot-certificate-directory
+            certbot-staging?
+            certbot-auto-initial?
             minimal-nginx?
             enable-monitoring?
             install-monitoring-tarballs?
@@ -129,6 +132,10 @@
 (define web-root (make-parameter "/srv/http"))
 (define clone-root (make-parameter "/etc/byggsteg/job-clone"))
 (define ssh-port (make-parameter 2323))
+(define certbot-certificate-directory
+  (make-parameter "/etc/letsencrypt/live"))
+(define certbot-staging? (make-parameter #f))
+(define certbot-auto-initial? (make-parameter #t))
 (define minimal-nginx? (make-parameter #f))
 (define enable-monitoring? (make-parameter #t))
 (define install-monitoring-tarballs? (make-parameter #t))
