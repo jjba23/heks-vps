@@ -288,10 +288,15 @@
                                    guix-root))
                     #:name "The guix-daemon service is enabled")
                   (assert-true
-                   (contains? (read-all
-                               (format #f "~a/etc/profile.d/heks-vps-guix.sh" guix-root))
-                              "GUIX_LOCPATH")
-                   #:name "The login shell gets the store's locales")
+                   (contains?
+                    (read-all
+                     (format #f "~a/etc/heks-vps/jobs/install-guix.scm" guix-root))
+                    "GUIX_LOCPATH")
+                   #:name "The installer job carries the login shell's locales")
+                  (assert-equal #:expect '()
+                    #:got (filter (lambda (path) (string-suffix? ".sh" path))
+                                  (staged-files guix-root))
+                    #:name "No shell file is staged, even with Guix enabled")
                   (assert-true
                    (guile-syntax-ok?
                     (format #f "~a/etc/sv/guix-daemon/run" guix-root))

@@ -1318,7 +1318,9 @@ its own, so a failure names the tool it was working on."
                        (version "1.5.0")
                        (checksum "aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817")
                        (url #f)
-                       (archive #f))
+                       (archive #f)
+                       (profile-file #f)
+                       (profile-text #f))
   "Install Guix's binary installation into /gnu and /var/guix.
 
 Void's repository carries no guix, so this is the installation Guix publishes
@@ -1337,10 +1339,20 @@ What the archive does not do is the half a distribution's init would: the
 build accounts, the authorised substitute keys and the two symlinks in
 /usr/local/bin.  Those are here, and the runit service that starts the daemon
 is rendered by `(heks-vps stores)'.  The installer skips a host that already
-has /var/guix/db/db.sqlite: a store is not something to unpack twice."
+has /var/guix/db/db.sqlite: a store is not something to unpack twice.
+
+PROFILE-FILE is the /etc/profile.d snippet that gives a login shell the
+store's locales, and PROFILE-TEXT is what goes in it.  It is written here
+rather than staged by the plan because profile.d is shell - the one shell file
+this tree writes, and only because Void's /etc/profile sources
+`/etc/profile.d/*.sh' and nothing else.  It is written whether or not there is
+a store to unpack: a host that already has Guix still needs the snippet
+re-applied when its settings change."
   (run-job
    log-file
    (lambda ()
+     (when (and profile-file profile-text)
+       (write-file-atomic profile-file profile-text #:mode #o644))
      (if (file-exists? "/var/guix/db/db.sqlite")
          (begin
            (format #t "guix is already installed~%")
