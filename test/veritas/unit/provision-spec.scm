@@ -193,6 +193,30 @@ BODY is extra shell text run after the argv is recorded."
           #:got ((@@ (heks-vps provision) existing-install)
                  "/dev/heks-vps-no-such-disk")
           #:name "A disk with no partitions has no existing install")))
+    (test "Partition Listing Returns Only Partition Devices"
+      (let ((base (make-temporary-directory "heks-vps-partitions")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((sysdir (string-append base "/sda")))
+              (core:mkdir-p (string-append sysdir "/sda1"))
+              (core:mkdir-p (string-append sysdir "/sda2"))
+              (core:mkdir-p (string-append sysdir "/queue"))
+              (core:write-file-atomic (string-append sysdir "/sda1/partition")
+                                      "1\n")
+              (core:write-file-atomic (string-append sysdir "/sda2/partition")
+                                      "2\n")
+              (core:write-file-atomic (string-append sysdir "/dev") "8:0\n")
+              ;; scandir hands back "." and ".."; the partition list must
+              ;; not carry them as #<unspecified> into blkid's argv.
+              (let ((partitions ((@@ (heks-vps provision) partitions-of)
+                                 "/dev/sda" #:sys-block base)))
+                (assert-equal #:expect '("/dev/sda1" "/dev/sda2")
+                  #:got partitions
+                  #:name "A directory listing yields only partition paths")
+                (assert-true (every string? partitions)
+                  #:name "Every partition entry is a string"))))
+          (lambda () (remove-directory-tree base)))))
     (test "A UEFI Install Runs to Completion with Stub Commands"
       (let ((base (make-temporary-directory "heks-vps-provision-uefi")))
         (dynamic-wind

@@ -59,6 +59,13 @@
 
 (define trim core:trim)
 
+(define* (iso-version-label #:key (file "/heks-vps/iso-version"))
+  "Return the tree the booted ISO was built from, or \"unknown\".
+`iso render' writes the version `git describe --tags --dirty' answered
+with there, so the live log names the build a person booted."
+  (let ((text (trim (rt:read-file-safe file))))
+    (if (string-null? text) "unknown" text)))
+
 (define (parse-provision-conf path)
   "Parse KEY=VALUE lines from PATH into an alist of strings.
 Blank lines and `#' or `;' comments are dropped, never returned as
@@ -134,16 +141,20 @@ unspecified values, so CONFIG-REF can walk the result safely."
 
 ;;; ====== Running commands ======
 
-(define* (run-status argv #:key input)
+(define* (run-status argv #:key input script)
   (log-line "provision: running ~a~a"
             (string-join argv " ")
-            (if input (format #f " < ~a" input) ""))
-  (if input
-      (rt:run-with-stdin-file input argv)
-      (rt:run-command argv)))
+            (cond
+             (script " < script")
+             (input (format #f " < ~a" input))
+             (else "")))
+  (cond
+   (script (rt:run-with-input-text script argv))
+   (input (rt:run-with-stdin-file input argv))
+   (else (rt:run-command argv))))
 
-(define* (run! argv #:key input)
-  (let ((status (run-status argv #:input input)))
+(define* (run! argv #:key input script)
+  (let ((status (run-status argv #:input input #:script script)))
     (unless (zero? status)
       (error (format #f "provision: command failed (exit ~a): ~a"
                      status (string-join argv " "))))))
@@ -161,13 +172,15 @@ unspecified values, so CONFIG-REF can walk the result safely."
           ""))))
 
 (define (run-with-script argv script)
-  (let ((path (format #f "/tmp/heks-vps-script-~a" (getpid))))
-    (call-with-output-file path (lambda (port) (display script port)))
-    (dynamic-wind
-      (lambda () #t)
-      (lambda () (run! argv #:input path))
-      (lambda ()
-        (catch #t (lambda () (delete-file path)) (lambda args #f))))))
+  "Run ARGV with SCRIPT text on its standard input.
+
+The script goes through a pipe and never becomes a file: on the live ISO
+the provision service runs while the boot is still settling, and there
+`sfdisk' read the script file it had just been handed as empty - it
+printed `>>> Done.' with a new situation holding no partitions and
+exited 1, so the disk was never partitioned.  With the script on a pipe
+there is no file in /tmp to be missing when the child reads it."
+  (run! argv #:script script))
 
 (define (file-trim path)
   (trim (or (rt:read-first-line path) "")))
@@ -251,16 +264,21 @@ unspecified values, so CONFIG-REF can walk the result safely."
 (define (partition-uuid part)
   (capture (list "blkid" "-o" "value" "-s" "UUID" part)))
 
-(define (partitions-of disk)
+(define* (partitions-of disk #:key (sys-block "/sys/block"))
+  "Return the partition device paths of DISK, as found under SYS-BLOCK.
+`.' and `..' are dropped with an explicit #f: `unless' returns
+#<unspecified> for them, which filter-map keeps and the caller would
+then hand to `blkid' and `string-join'."
   (let* ((name (basename disk))
-         (sysdir (string-append "/sys/block/" name)))
+         (sysdir (string-append sys-block "/" name)))
     (if (file-exists? sysdir)
         (filter-map
          (lambda (entry)
-           (unless (member entry '("." ".."))
-             (and (file-exists?
-                   (string-append sysdir "/" entry "/partition"))
-                  (string-append "/dev/" entry))))
+           (if (member entry '("." ".."))
+               #f
+               (and (file-exists?
+                     (string-append sysdir "/" entry "/partition"))
+                    (string-append "/dev/" entry))))
          (sort (catch #t (lambda () (scandir sysdir)) (lambda args '()))
                string<?))
         '())))
@@ -531,7 +549,8 @@ unspecified values, so CONFIG-REF can walk the result safely."
              (failed? #f))
         (catch #t
           (lambda ()
-            (log-line "provision: starting unattended install (uefi=~a)" uefi?)
+            (log-line "provision: starting unattended install (uefi=~a, iso=~a)"
+                      uefi? (iso-version-label))
             (unless (wait-for "network" 120
                               (lambda ()
                                 (string-contains (capture (list "ip" "route"))

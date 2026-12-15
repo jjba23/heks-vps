@@ -383,8 +383,11 @@
                    '())
                (append-map
                 (lambda (name)
-                  (unless (member name '("." ".."))
-                    (loop (string-append path "/" name) (+ level 1))))
+                  ;; `unless' would hand append-map #<unspecified> for
+                  ;; "." and "..", which append cannot walk.
+                  (if (member name '("." ".."))
+                      '()
+                      (loop (string-append path "/" name) (+ level 1))))
                 (scandir path))))))))
 
 (define* (build-clone-prune #:key

@@ -46,6 +46,7 @@
             run-capture
             capture-lines
             run-with-stdin-file
+            run-with-input-text
             run-command
             run-command-logged
             run-job
@@ -146,6 +147,28 @@ small integer."
       (lambda ()
         (dup2 saved 0)
         (close-fdes saved)))))
+
+(define (run-with-input-text text argv)
+  "Run ARGV with TEXT on its standard input.  Return the exit code.
+
+The text travels through a pipe and never touches a file, so nothing
+about the filesystem - a /tmp that is not yet mounted, mounted over, or
+full - can leave the child reading an empty script.  A program that
+reads its script from stdin and exits early closes the pipe first; that
+EPIPE is not an error to report, the exit status is the answer."
+  (let ((port (catch #t
+                (lambda () (apply open-pipe* OPEN_WRITE argv))
+                (lambda args #f))))
+    (if (not port)
+        127
+        (begin
+          (catch #t
+            (lambda ()
+              (display text port)
+              (force-output port))
+            (lambda args #f))
+          (wait->exit (catch #t (lambda () (close-pipe port))
+                        (lambda args 1)))))))
 
 (define (run-command argv)
   "Run ARGV without a shell and return its exit code."
