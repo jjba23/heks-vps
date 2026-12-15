@@ -60,17 +60,20 @@
 (define trim core:trim)
 
 (define (parse-provision-conf path)
-  "Parse KEY=VALUE lines from PATH into an alist of strings."
+  "Parse KEY=VALUE lines from PATH into an alist of strings.
+Blank lines and `#' or `;' comments are dropped, never returned as
+unspecified values, so CONFIG-REF can walk the result safely."
   (filter-map
    (lambda (line)
      (let ((clean (trim line)))
-       (unless (or (string-null? clean)
-                   (string-prefix? "#" clean)
-                   (string-prefix? ";" clean))
-         (let ((eq (string-index clean #\=)))
-           (and eq
-                (cons (trim (substring clean 0 eq))
-                      (trim (substring clean (+ eq 1)))))))))
+       (if (or (string-null? clean)
+               (string-prefix? "#" clean)
+               (string-prefix? ";" clean))
+           #f
+           (let ((eq (string-index clean #\=)))
+             (and eq
+                  (cons (trim (substring clean 0 eq))
+                        (trim (substring clean (+ eq 1)))))))))
    (rt:read-lines-safe path)))
 
 (define (config-ref config key default)
@@ -178,7 +181,7 @@
       #f)
      (else
       (sleep 2)
-      (loop (- remaining 2) predicate)))))
+      (loop (- remaining 2))))))
 
 ;;; ====== Disk selection and detection ======
 
@@ -281,11 +284,11 @@
                     (loop (cdr parts))))
               (loop (cdr parts)))))))
 
-(define (wait-for-partitions disk count)
+(define* (wait-for-partitions disk count #:key (partitions partitions-of))
   (wait-for "partitions"
             20
             (lambda ()
-              (and (>= (length (partitions-of disk)) count)
+              (and (>= (length (partitions disk)) count)
                    (file-exists? (partition-path disk count))))))
 
 ;;; ====== Running inside the new root ======
@@ -321,9 +324,8 @@
         (run! full)
         (run-soft full))))
 
-(define (copy-checkout! target)
-  (let ((source "/usr/local/share/heks-vps")
-        (destination
+(define* (copy-checkout! target #:key (source "/usr/local/share/heks-vps"))
+  (let ((destination
          (string-append target "/etc/byggsteg/job-clone/heks-vps/trunk")))
     (if (not (file-exists? source))
         (error "provision: checkout source is missing on the live image")
@@ -334,9 +336,9 @@
           (chmod (string-append destination "/bin/heks-vps") #o755)
           (log-line "provision: copied heks-vps checkout to ~a" destination)))))
 
-(define (write-target-keys! target config)
-  (let* ((keys-file "/heks-vps/authorized_keys")
-         (keys (if (file-exists? keys-file)
+(define* (write-target-keys! target config
+                             #:key (keys-file "/heks-vps/authorized_keys"))
+  (let* ((keys (if (file-exists? keys-file)
                    (rt:read-lines-safe keys-file)
                    '()))
          (admin (or (config-ref config "admin_user" "joe") "joe"))
@@ -374,7 +376,8 @@
 
 ;;; ====== Installing the target system ======
 
-(define (install-target-system! target config uefi? disk)
+(define* (install-target-system! target config uefi? disk #:key
+                                 (xbps-install "/usr/bin/xbps-install"))
   (let ((repository (config-ref config "repository"
                                 "https://repo-default.voidlinux.org/current"))
         (keys-source "/var/db/xbps/keys")
@@ -393,7 +396,7 @@
             (append (list "base-system" "linux" "dracut" "grub" "guile")
                     (if uefi? (list "grub-x86_64-efi") '())))
            (argv (append
-                  (list "/usr/bin/xbps-install" "-S" "-y"
+                  (list xbps-install "-S" "-y"
                         "-r" target "-R" repository)
                   packages)))
       (log-line "provision: installing target packages: ~a"
@@ -456,12 +459,16 @@
                  (list "grub-mkconfig" "-o" "/boot/grub/grub.cfg")
                  #:fatal? #t)))
 
-(define (provision-disk! disk config uefi? root)
+(define* (provision-disk! disk config uefi? root #:key
+                          (partitions partitions-of)
+                          (checkout-source "/usr/local/share/heks-vps")
+                          (keys-file "/heks-vps/authorized_keys")
+                          (xbps-install "/usr/bin/xbps-install"))
   (rt:mkdir-p root #o755)
   (run-with-script
    (list "sfdisk" "--wipe" "always" "--wipe-partitions" "always" disk)
    (sfdisk-script uefi?))
-  (unless (wait-for-partitions disk (if uefi? 2 1))
+  (unless (wait-for-partitions disk (if uefi? 2 1) #:partitions partitions)
     (error "provision: target partitions did not appear"))
   (let* ((efi-part (and uefi? (partition-path disk 1)))
          (root-part (partition-path disk (if uefi? 2 1))))
@@ -482,10 +489,11 @@
            ("/proc" . "/proc")
            ("/sys" . "/sys")
            ("/run" . "/run")))
-        (install-target-system! root config uefi? disk)
-        (copy-checkout! root)
+        (install-target-system! root config uefi? disk
+                                #:xbps-install xbps-install)
+        (copy-checkout! root #:source checkout-source)
         (configure-checkout! root config)
-        (write-target-keys! root config)
+        (write-target-keys! root config #:keys-file keys-file)
         (let ((root-uuid (partition-uuid root-part))
               (efi-uuid (and efi-part (partition-uuid efi-part))))
           (unless (> (string-length root-uuid) 0)
