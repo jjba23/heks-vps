@@ -115,6 +115,9 @@
       (symlink-entry "/etc/runit/runsvdir/default/heks-vps-provision"
                      "/etc/sv/heks-vps-provision")
       (directory-entry "/usr/local/lib/heks-vps" #:mode #o755)
+      (file-entry "/usr/local/lib/heks-vps/core.scm"
+                  (read-file (join-path source "core.scm"))
+                  #:mode #o644)
       (file-entry "/usr/local/lib/heks-vps/runtime.scm"
                   (read-file (join-path source "runtime.scm"))
                   #:mode #o644)

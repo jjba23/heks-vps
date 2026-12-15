@@ -15,9 +15,10 @@
 ;; and then reboots or powers off.
 ;;
 ;; Every external command is an argv list; no shell is used.  The module
-;; depends only on Guile's standard library and `(heks-vps runtime)'
-;; (plus `(heks-vps cve)' through the runtime), so it works from
-;; /usr/local/lib on the live image as well as from a target chroot.
+;; depends only on Guile's standard library, `(heks-vps core)',
+;; `(heks-vps runtime)' and `(heks-vps cve)' through the runtime, so it
+;; works from /usr/local/lib on the live image as well as from a target
+;; chroot.
 
 ;;; Code:
 
@@ -27,6 +28,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps runtime) #:prefix rt:)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:export (parse-provision-conf
             provision-config-text
             partition-path
@@ -50,7 +52,7 @@
          (lambda args #f)))
      '("/var/log/heks-vps-provision.log" "/dev/console"))))
 
-(define (trim text) (string-trim-both (or text "")))
+(define trim core:trim)
 
 (define (parse-provision-conf path)
   "Parse KEY=VALUE lines from PATH into an alist of strings."

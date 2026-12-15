@@ -49,7 +49,7 @@ jobs:
 
       - name: Load every module
         run: |
-          for module in settings prelude plan nginx certbot firewall packages \
+          for module in settings core prelude plan nginx certbot firewall packages \
                         secrets gfs radio jobs maintenance containers cve \
                         security monitoring services install host apps runtime \
                         maintenance-runtime provision iso cli; do

@@ -20,6 +20,7 @@
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps plan)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:export (normalize-locale
             hostname-text
             localtime-target
@@ -28,56 +29,37 @@
             configure-host-script
             host-entries))
 
-(define (normalize-locale name)
-  "Return NAME with the codeset written the way glibc-locales expects.
-en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
-  (let* ((clean (trim (or name "en_US.UTF-8")))
-         (dot (string-index clean #\.))
-         (language (if dot (substring clean 0 dot) clean))
-         (codeset (if dot (substring clean (+ dot 1)) "UTF-8")))
-    (format #f "~a.~a"
-            language
-            (string-upcase
-             (cond ((string=? (string-downcase codeset) "utf8") "UTF-8")
-                   ((string=? (string-downcase codeset) "utf-8") "UTF-8")
-                   (else codeset))))))
+(define normalize-locale core:normalize-locale-name)
 
 (define (hostname-text)
-  (format #f "~a~%" (set:hostname)))
+  (core:hostname-file-text (set:hostname)))
 
 (define (localtime-target)
-  (format #f "/usr/share/zoneinfo/~a" (set:timezone)))
+  (core:localtime-target-path (set:timezone)))
 
 (define (locale-conf-text)
-  (format #f "LANG=~a~%" (normalize-locale (set:locale))))
+  (core:locale-file-text (set:locale)))
 
 (define (hosts-text)
-  (format #f "127.0.0.1\tlocalhost\n::1\tlocalhost\n127.0.1.1\t~a\n"
-          (set:hostname)))
+  (core:hosts-file-text (set:hostname)))
 
 (define (configure-host-script)
   "Return the Scheme job that writes the host identity and enables locales."
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (configure-host
-       #:hostname ~s
-       #:timezone ~s
-       #:locale ~s
-       #:locales '~s
-       #:log-file \"/var/log/heks-vps/configure-host.log\"))
-"
-           (set:hostname)
-           (set:timezone)
-           (set:locale)
-           (set:locales))))
+  (call-script 'runtime "configure-host"
+               (format #f "#:hostname ~s~%       #:timezone ~s~%       #:locale ~s~%       #:locales '~s~%       #:log-file ~s"
+                       (set:hostname)
+                       (set:timezone)
+                       (set:locale)
+                       (set:locales)
+                       (service-log-file 'configure-host))))
 
 (define (host-entries)
   (list
-   (file-entry "/etc/hostname" (hostname-text) #:mode #o644)
-   (file-entry "/etc/hosts" (hosts-text) #:mode #o644)
-   (symlink-entry "/etc/localtime" (localtime-target))
-   (file-entry "/etc/locale.conf" (locale-conf-text) #:mode #o644)
-   (file-entry "/etc/heks-vps/jobs/configure-host.scm"
+   (file-entry core:hostname-path (hostname-text) #:mode #o644)
+   (file-entry core:hosts-path (hosts-text) #:mode #o644)
+   (symlink-entry core:localtime-path (localtime-target))
+   (file-entry core:locale-conf-path (locale-conf-text) #:mode #o644)
+   (file-entry (job-script-path 'configure-host)
                (configure-host-script)
                #:mode #o755)))
 

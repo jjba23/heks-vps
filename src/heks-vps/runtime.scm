@@ -12,9 +12,10 @@
 ;; or executed through an interpreter.  File descriptors are redirected
 ;; with dup2 to give jobs and services their log files.
 ;;
-;; This module depends only on Guile's standard library and
-;; `(heks-vps cve)' (for its small JSON reader used by the radio health
-;; check), so installing those two files is enough for the runtime.
+;; This module depends only on Guile's standard library, `(heks-vps core)'
+;; (shared file, host and service helpers) and `(heks-vps cve)' (for its
+;; small JSON reader used by the radio health check), so installing those
+;; three files is enough for the runtime.
 
 ;;; Code:
 
@@ -30,6 +31,17 @@
   #:use-module (srfi srfi-13)
   #:use-module (ice-9 ftw)
   #:use-module (heks-vps cve)
+  #:use-module (heks-vps core)
+  #:re-export (read-first-line
+               read-lines-safe
+               read-file-safe
+               write-file-atomic
+               mkdir-p
+               rm-rf
+               copy-file-mode
+               chown-recursive
+               file-executable?
+               find-in-path)
   #:export (wait->exit
             run-capture
             capture-lines
@@ -38,17 +50,7 @@
             run-command-logged
             run-job
             redirect-to-log!
-            read-first-line
-            read-lines-safe
-            read-file-safe
-            write-file-atomic
-            mkdir-p
-            rm-rf
             copy-tree
-            copy-file-mode
-            chown-recursive
-            file-executable?
-            find-in-path
             sha256-of-file
             configure-host
             clone-applications
@@ -80,11 +82,7 @@
             radio-health
             radio-scan))
 
-(define (trim text)
-  (string-trim-both (or text "")))
-
-(define (current-epoch)
-  (car (gettimeofday)))
+(define copy-tree copy-tree-recursive)
 
 (define (wait->exit status)
   "Return an exit code from Guile's encoded wait STATUS.
@@ -100,163 +98,6 @@ small integer."
               ((and (integer? code) (> code 0) (<= code 255)) code)
               ((zero? status) 0)
               (else 1)))))
-
-(define (read-file-safe path)
-  "Return PATH's contents, or the empty string when it cannot be read."
-  (catch #t
-    (lambda ()
-      (if (file-exists? path)
-          (call-with-input-file path get-string-all)
-          ""))
-    (lambda args "")))
-
-(define (read-lines-safe path)
-  "Return PATH's lines, or the empty list when it cannot be read."
-  (catch #t
-    (lambda ()
-      (if (file-exists? path)
-          (call-with-input-file path
-            (lambda (port)
-              (let loop ((lines '()))
-                (let ((line (read-line port)))
-                  (if (eof-object? line)
-                      (reverse lines)
-                      (loop (cons line lines)))))))
-          '()))
-    (lambda args '())))
-
-(define (read-first-line path)
-  "Return the first line of PATH without CR or trailing newline, or #f."
-  (let ((lines (read-lines-safe path)))
-    (and (pair? lines)
-         (string-join (string-split (car lines) #\return) ""))))
-
-(define* (write-file-atomic path content #:key (mode #o644))
-  "Write CONTENT to PATH through a temporary file in the same directory."
-  (mkdir-p (dirname path))
-  (let ((temporary (format #f "~a.tmp.~a" path (getpid))))
-    (call-with-output-file temporary
-      (lambda (port) (display content port)))
-    (chmod temporary mode)
-    (rename-file temporary path)))
-
-(define (directory? path)
-  (catch #t
-    (lambda ()
-      (and (file-exists? path)
-           (eq? (stat:type (stat path)) 'directory)))
-    (lambda args #f)))
-
-(define* (mkdir-p path #:optional (mode #o755))
-  "Create PATH and its parents with MODE."
-  (when (or (string-null? path) (string=? path "/"))
-    (values))
-  (unless (or (string-null? path) (string=? path "/"))
-    (catch #t
-      (lambda ()
-        (if (directory? path)
-            #t
-            (begin
-              (mkdir-p (dirname path) mode)
-              (catch #t
-                (lambda () (mkdir path mode))
-                (lambda args
-                  (unless (directory? path)
-                    (error "cannot create directory" path)))))))
-      (lambda args
-        (unless (directory? path)
-          (error "cannot create directory" path)))))
-  path)
-
-(define (rm-rf path)
-  "Remove PATH recursively.  Missing paths are ignored."
-  (let ((st (catch #t (lambda () (lstat path)) (lambda args #f))))
-    (when st
-      (if (eq? (stat:type st) 'directory)
-          (begin
-            (for-each (lambda (name)
-                        (unless (member name '("." ".."))
-                          (rm-rf (string-append path "/" name))))
-                      (scandir path))
-            (catch #t (lambda () (rmdir path)) (lambda args #f)))
-          (catch #t (lambda () (delete-file path)) (lambda args #f)))))
-  (values))
-
-(define (copy-file-mode source destination mode)
-  (mkdir-p (dirname destination))
-  (when (and (file-exists? destination)
-             (eq? (stat:type (lstat destination)) 'directory))
-    (rm-rf destination))
-  (copy-file source destination)
-  (chmod destination mode))
-
-(define (copy-tree source destination)
-  "Copy SOURCE to DESTINATION recursively, preserving regular modes and links."
-  (let ((st (lstat source)))
-    (case (stat:type st)
-      ((directory)
-       (mkdir-p destination (logand #o7777 (stat:mode st)))
-       (for-each (lambda (name)
-                   (unless (member name '("." ".."))
-                     (copy-tree (string-append source "/" name)
-                                (string-append destination "/" name))))
-                 (scandir source)))
-      ((symlink)
-       (let ((target (readlink source)))
-         (when (catch #t (lambda () (lstat destination) #t) (lambda args #f))
-           (catch #t (lambda () (delete-file destination)) (lambda args #f)))
-         (mkdir-p (dirname destination))
-         (symlink target destination)))
-      (else
-       (copy-file-mode source destination (logand #o7777 (stat:mode st)))))
-    destination))
-
-(define (safe-owner-ids owner group)
-  (list
-   (if (or (not owner) (string=? owner "root"))
-       0
-       (let ((pw (catch #t (lambda () (getpwnam owner)) (lambda args #f))))
-         (if pw (passwd:uid pw) 0)))
-   (if (or (not group) (string=? group "root"))
-       0
-       (let ((gr (catch #t (lambda () (getgrnam group)) (lambda args #f))))
-         (if gr (group:gid gr) 0)))))
-
-(define (chown-recursive path owner group)
-  "chown PATH and everything below it to OWNER:GROUP, ignoring errors."
-  (let ((ids (safe-owner-ids owner group)))
-    (let loop ((current path))
-      (catch #t
-        (lambda ()
-          (chown current (car ids) (cadr ids))
-          (let ((st (lstat current)))
-            (when (eq? (stat:type st) 'directory)
-              (for-each (lambda (name)
-                          (unless (member name '("." ".."))
-                            (loop (string-append current "/" name))))
-                        (scandir current)))))
-        (lambda args #f))))
-  (values))
-
-(define (file-executable? path)
-  (catch #t
-    (lambda ()
-      (let ((st (stat path)))
-        (and (eq? (stat:type st) 'regular)
-             (not (zero? (logand (stat:mode st) #o111))))))
-    (lambda args #f)))
-
-(define (find-in-path program)
-  "Return PROGRAM's first executable in PATH, or #f."
-  (let ((path (string-split (or (getenv "PATH") "") #\:)))
-    (let loop ((dirs path))
-      (if (null? dirs)
-          #f
-          (let ((candidate (string-append (if (string-null? (car dirs)) "." (car dirs))
-                                          "/" program)))
-            (if (file-executable? candidate)
-                candidate
-                (loop (cdr dirs))))))))
 
 (define (sha256-of-file path)
   "Return the lower-case SHA-256 of PATH using sha256sum, or #f."
@@ -365,18 +206,6 @@ stderr there.  Return a normalized exit code; exceptions become 1."
 
 ;;; ====== Host identity and application checkouts ======
 
-(define (normalize-locale-name name)
-  (let* ((clean (trim (or name "en_US.UTF-8")))
-         (dot (string-index clean #\.))
-         (language (if dot (substring clean 0 dot) clean))
-         (codeset (if dot (substring clean (+ dot 1)) "UTF-8")))
-    (format #f "~a.~a"
-            language
-            (string-upcase
-             (if (member (string-downcase codeset) '("utf8" "utf-8"))
-                 "UTF-8"
-                 codeset)))))
-
 (define (uncomment-locales-file path locales)
   "Uncomment the libc-locales lines for LOCALES in PATH.  Return #t when
 the file changed."
@@ -414,30 +243,25 @@ the file changed."
                          locale
                          (locales '("en_US.UTF-8"))
                          (log-file #f)
-                         (hostname-file "/etc/hostname")
-                         (hosts-file "/etc/hosts")
-                         (localtime-file "/etc/localtime")
-                         (locale-conf-file "/etc/locale.conf")
-                         (libc-locales-file "/etc/default/libc-locales"))
+                         (hostname-file hostname-path)
+                         (hosts-file hosts-path)
+                         (localtime-file localtime-path)
+                         (locale-conf-file locale-conf-path)
+                         (libc-locales-file libc-locales-path))
   "Apply hostname, timezone, locale and hosts entries on the running host."
   (run-job
    log-file
    (lambda ()
-     (write-file-atomic hostname-file (format #f "~a~%" hostname) #:mode #o644)
-     (write-file-atomic
-      hosts-file
-      (format #f "127.0.0.1\tlocalhost\n::1\tlocalhost\n127.0.1.1\t~a\n" hostname)
-      #:mode #o644)
-     (let ((target (format #f "/usr/share/zoneinfo/~a" timezone)))
+     (write-file-atomic hostname-file (hostname-file-text hostname) #:mode #o644)
+     (write-file-atomic hosts-file (hosts-file-text hostname) #:mode #o644)
+     (let ((target (localtime-target-path timezone)))
        (unless (file-exists? target)
          (error "unknown timezone" timezone))
        (let ((st (catch #t (lambda () (lstat localtime-file)) (lambda args #f))))
          (when st
            (catch #t (lambda () (delete-file localtime-file)) (lambda args #f))))
        (symlink target localtime-file))
-     (write-file-atomic locale-conf-file
-                        (format #f "LANG=~a\n" (normalize-locale-name locale))
-                        #:mode #o644)
+     (write-file-atomic locale-conf-file (locale-file-text locale) #:mode #o644)
      (let ((changed (uncomment-locales-file libc-locales-file locales)))
        (if (and changed (file-executable? (or (find-in-path "xbps-reconfigure") "")))
            (let ((status (run-command (list "xbps-reconfigure" "-f" "glibc-locales"))))
@@ -568,8 +392,8 @@ chpst.  This is the shared tail of every runit run script."
 
 (define* (run-postgresql-service #:key
                                  (log-file "/var/log/heks-vps/postgresql.log")
-                                 (data-directory "/var/lib/postgresql/heks-vps")
-                                 (conf-file "/etc/postgresql/heks-vps.conf"))
+                                 (data-directory postgresql-data-directory)
+                                 (conf-file postgresql-conf-file))
   (mkdir-p "/run/postgresql")
   (mkdir-p data-directory)
   (chown-recursive "/run/postgresql" "postgres" "postgres")
@@ -593,9 +417,9 @@ chpst.  This is the shared tail of every runit run script."
 
 (define* (run-network-service #:key
                               (log-file "/var/log/heks-vps/network.log")
-                              (sysctl-conf "/etc/sysctl.d/99-heks-vps.conf")
-                              (ipv4-rules "/etc/iptables/iptables.rules")
-                              (ipv6-rules "/etc/iptables/ip6tables.rules"))
+                              (sysctl-conf network-sysctl-conf)
+                              (ipv4-rules network-ipv4-rules)
+                              (ipv6-rules network-ipv6-rules))
   (redirect-to-log! log-file)
   (let ((st (run-command (list "sysctl" "-p" sysctl-conf))))
     (unless (zero? st)
@@ -612,7 +436,7 @@ chpst.  This is the shared tail of every runit run script."
 
 (define* (run-node-exporter-service #:key
                                     (log-file "/var/log/heks-vps/node-exporter.log")
-                                    (textfile-dir "/var/lib/prometheus/node-exporter"))
+                                    (textfile-dir default-metrics-directory))
   (redirect-to-log! log-file)
   (drop-exec "_node_exporter:_node_exporter"
              (list "/usr/bin/node_exporter"
@@ -963,17 +787,6 @@ wikimusic-backup-123.tar.gz)."
         (when (file-exists? sidecar) (delete-file sidecar)))
       (lambda args #f))))
 
-(define (regular-file-entries directory)
-  "Return (STAT . NAME) pairs for the regular files directly in DIRECTORY."
-  (filter-map
-   (lambda (name)
-     (and (not (member name '("." "..")))
-          (let ((st (catch #t
-                      (lambda () (lstat (string-append directory "/" name)))
-                      (lambda args #f))))
-            (and st (eq? (stat:type st) 'regular) (cons st name)))))
-   (scandir directory)))
-
 (define* (prune-backups #:key
                         (log-file #f)
                         pwd
@@ -1067,10 +880,7 @@ wikimusic-backup-123.tar.gz)."
 
 (define* (restart-app-daemons #:key
                               (log-file "/var/log/heks-vps/restart-app-daemons.log")
-                              (daemons '("byggsteg-daemon" "lucidplan-daemon"
-                                         "ggg-daemon" "wikimusic-daemon"
-                                         "pingwing-daemon" "torikomi-daemon"
-                                         "symbanta-api-daemon")))
+                              (daemons (app-daemon-names)))
   (restart-services #:log-file log-file #:services daemons))
 
 (define* (auto-upgrade #:key
@@ -1435,8 +1245,8 @@ ownership for a fresh Void host."
 
 (define* (enable-sshd-include #:key
                               (log-file #f)
-                              (config "/etc/ssh/sshd_config")
-                              (dropin-dir "/etc/ssh/sshd_config.d"))
+                              (config sshd-config-path)
+                              (dropin-dir sshd-dropin-dir))
   (run-job
    log-file
    (lambda ()
@@ -1556,10 +1366,6 @@ an object's first element is a pair whose car is a string."
                                  sources listeners)
                          #:mode #o644))
     (lambda args #f)))
-
-(define (parse-int-file path default)
-  (let ((line (read-first-line path)))
-    (or (and line (string->number (trim line))) default)))
 
 (define* (radio-health #:key
                        (log-file "/var/log/heks-vps/radio-health.log")
@@ -1695,7 +1501,7 @@ empty queue and restart Icecast/MPD after consecutive failures."
                                  (mpc-command mpd-password mpd-host mpd-port
                                               "status" "%state%")))
                      (if (zero? code) (first-output-line output) ""))))
-           (let* ((failures (parse-int-file state-failures 0))
+           (let* ((failures (first-token-number state-failures 0))
                   (expected-total (length expected))
                   (broken? (or
                             (= icecast-up 0)

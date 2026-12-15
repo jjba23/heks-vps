@@ -145,9 +145,10 @@ The implementation is split into small modules under `src/heks-vps/`:
 | `settings.scm` | SRFI-39 parameters for host, paths, domains, users and feature switches. |
 | `plan.scm`     | Plan entry types, staging under a root, applying and running commands. |
 | `prelude.scm`  | Shared text, path, Guile-script and atomic-write helpers. |
-| `runtime.scm`  | Installed runtime for runit scripts, jobs, services and host actions. |
-| `maintenance-runtime.scm` | Installed runtime for disk reports and maintenance jobs. |
-| `host.scm`     | Host name, timezone, locale, hosts file and locale activation job. |
+| `core.scm`     | Installed shared helpers: file operations, host file text and paths, application daemon data, service paths and maintenance defaults. |
+| `runtime.scm`  | Installed runtime for runit scripts, jobs, services and host actions; re-exports the shared file helpers. |
+| `maintenance-runtime.scm` | Installed runtime for disk reports and maintenance jobs, built on `core.scm` and `runtime.scm`. |
+| `host.scm`     | Host plan entries and configure-host job; text and paths come from `core.scm`. |
 | `apps.scm`     | Wolk application repository list and checkout clone job. |
 | `provision.scm` | Live ISO unattended disk install, bootstrap and bootloader setup. |
 | `iso.scm`      | ISO include-tree renderer and `void-mklive` build command. |

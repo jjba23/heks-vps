@@ -93,6 +93,7 @@
        (file-exists? (string-append root "/etc/cron.d/heks-vps-maintenance"))
        (file-exists? (string-append root "/etc/cron.d/heks-vps-security"))
        (file-exists? (string-append root "/etc/heks-vps/monitoring/prometheus.yml"))
+       (file-exists? (string-append root "/etc/heks-vps/lib/heks-vps/core.scm"))
        (file-exists? (string-append root "/usr/local/bin/heks-vps"))))
 
 (define (spec)

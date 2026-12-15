@@ -56,26 +56,17 @@
                               "/src/heks-vps/install.scm"))))
 
 (define (accounts-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (create-accounts #:log-file ~s
-                       #:admin-user ~s
-                       #:runner-user ~s
-                       #:backup-user ~s))
-"
-           (service-log-file 'create-accounts)
-           (set:admin-user)
-           (set:runner-user)
-           (set:backup-user))))
+  (call-script 'runtime "create-accounts"
+               (format #f "#:log-file ~s~%  #:admin-user ~s~%  #:runner-user ~s~%  #:backup-user ~s"
+                       (service-log-file 'create-accounts)
+                       (set:admin-user)
+                       (set:runner-user)
+                       (set:backup-user))))
 
 (define (install-maak-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (install-maak #:log-file ~s
-                    #:version \"1.6.11\"
-                    #:checksum \"df4480b36b12ee2819c062b22e71832c2d2915b18e57e6f80a0397b9629fb9f8\"))
-"
-           (service-log-file 'install-maak))))
+  (call-script 'runtime "install-maak"
+               (format #f "#:log-file ~s~%  #:version \"1.6.11\"~%  #:checksum \"df4480b36b12ee2819c062b22e71832c2d2915b18e57e6f80a0397b9629fb9f8\""
+                       (service-log-file 'install-maak))))
 
 (define (cli-wrapper-text)
   (scheme-script
@@ -86,24 +77,21 @@
 
 (define (restart-all-script)
   (let* ((services
-          (append
-           (map car (service-run-scripts))
-           package-services
-           (list "sshd" "crond" "socklog-unix" "nanoklogd"
-                 "openntpd" "dbus" "elogind"))))
-    (scheme-script
-     (format #f "(use-modules (heks-vps runtime))
-(exit (restart-services #:log-file ~s
-                        #:services '~s))
-"
-             (service-log-file 'restart-all)
-             (delete-duplicates services)))))
+          (append (map car (service-run-scripts))
+                  package-services)))
+    (call-script 'runtime "restart-services"
+                 (format #f "#:log-file ~s~%  #:services '~s"
+                         (service-log-file 'restart-all)
+                         (delete-duplicates services)))))
 
 (define (runtime-lib-entries)
   (let ((source (source-directory)))
     (list
      (directory-entry "/etc/heks-vps/lib" #:mode #o755)
      (directory-entry "/etc/heks-vps/lib/heks-vps" #:mode #o755)
+     (file-entry "/etc/heks-vps/lib/heks-vps/core.scm"
+                 (read-file (join-path source "core.scm"))
+                 #:mode #o644)
      (file-entry "/etc/heks-vps/lib/heks-vps/runtime.scm"
                  (read-file (join-path source "runtime.scm"))
                  #:mode #o644)

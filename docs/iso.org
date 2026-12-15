@@ -18,8 +18,8 @@ The tree contains:
 
 - `/etc/sv/heks-vps-provision/run`, a Guile Scheme runit service, and its
   enable link under `/etc/runit/runsvdir/default/`.
-- `/usr/local/lib/heks-vps/`, the live copy of `provision`, `runtime` and
-  `cve`.
+- `/usr/local/lib/heks-vps/`, the live copy of `provision`, `runtime`,
+  `core` and `cve`.
 - `/usr/local/share/heks-vps/`, the checkout copied into the new system.
 - `/heks-vps/provision.conf`, with the target disk, after action, admin user
   and repository.

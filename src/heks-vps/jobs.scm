@@ -45,17 +45,10 @@
                               (includes '())
                               (sqlite-dbs '()))
   "Return a Guile Scheme script that archives, encrypts and stores a backup."
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (backup-project #:log-file ~s
-                      #:pwd ~s
-                      #:dest-dir ~s
-                      #:name ~s
-                      #:includes '~s
-                      #:sqlite-dbs '~s))
-"
-           (or log-file "/var/log/heks-vps/backup.log")
-           pwd dest-dir name includes sqlite-dbs)))
+  (call-script 'runtime "backup-project"
+               (format #f "#:log-file ~s~%  #:pwd ~s~%  #:dest-dir ~s~%  #:name ~s~%  #:includes '~s~%  #:sqlite-dbs '~s"
+                       (or log-file "/var/log/heks-vps/backup.log")
+                       pwd dest-dir name includes sqlite-dbs)))
 
 (define* (make-dump-backups-script #:key
                                    (log-file #f)
@@ -64,16 +57,10 @@
                                    command-argv
                                    suffix)
   "Return a Guile Scheme script that stores a database dump as a backup."
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (dump-backup #:log-file ~s
-                   #:dest-dir ~s
-                   #:name ~s
-                   #:command-argv '~s
-                   #:suffix ~s))
-"
-           (or log-file "/var/log/heks-vps/backup.log")
-           dest-dir name command-argv suffix)))
+  (call-script 'runtime "dump-backup"
+               (format #f "#:log-file ~s~%  #:dest-dir ~s~%  #:name ~s~%  #:command-argv '~s~%  #:suffix ~s"
+                       (or log-file "/var/log/heks-vps/backup.log")
+                       dest-dir name command-argv suffix)))
 
 (define* (clean-backups-script #:key
                                (log-file #f)
@@ -82,16 +69,10 @@
                                (keep-days #f)
                                (pattern "*.enc"))
   "Return a Guile Scheme script that prunes the archives in PWD."
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (prune-backups #:log-file ~s
-                     #:pwd ~s
-                     #:keep-amount ~a
-                     #:keep-days ~s
-                     #:pattern ~s))
-"
-           (or log-file "/var/log/heks-vps/prune.log")
-           pwd keep-amount keep-days pattern)))
+  (call-script 'runtime "prune-backups"
+               (format #f "#:log-file ~s~%  #:pwd ~s~%  #:keep-amount ~a~%  #:keep-days ~s~%  #:pattern ~s"
+                       (or log-file "/var/log/heks-vps/prune.log")
+                       pwd keep-amount keep-days pattern)))
 
 (define (project-backup job-name project archive-name checkout includes sqlite-dbs)
   (list job-name project archive-name checkout includes sqlite-dbs))
@@ -164,44 +145,24 @@
           (format #f "~a/postgres" root) 6 45)))))
 
 (define (backup-upload-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (backup-upload #:log-file ~s
-                     #:backup-root ~s
-                     #:storage-ssh-alias ~s
-                     #:storage-remote-root ~s
-                     #:marker-directory ~s))
-"
-           (service-log-file 'backup-upload)
-           (backup-root)
-           (set:storage-ssh-alias)
-           (set:storage-remote-root)
-           (set:gfs-marker-directory))))
+  (call-script 'runtime "backup-upload"
+               (format #f "#:log-file ~s~%  #:backup-root ~s~%  #:storage-ssh-alias ~s~%  #:storage-remote-root ~s~%  #:marker-directory ~s"
+                       (service-log-file 'backup-upload)
+                       (backup-root)
+                       (set:storage-ssh-alias)
+                       (set:storage-remote-root)
+                       (set:gfs-marker-directory))))
 
 (define (restart-apps-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (restart-app-daemons #:log-file ~s))
-"
-           (service-log-file 'restart-app-daemons))))
+  (call-script 'runtime "restart-app-daemons"
+               (format #f "#:log-file ~s"
+                       (service-log-file 'restart-app-daemons))))
 
 (define (auto-upgrade-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (auto-upgrade #:log-file ~s
-                    #:checkout-directory ~s))
-"
-           (service-log-file 'auto-upgrade)
-           (set:checkout-directory))))
-
-(define (cron-header)
-  (string-append
-   "SHELL=/bin/sh\n"
-   "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
-   "MAILTO=\"\"\n"))
-
-(define (cron-line schedule user command)
-  (format #f "~a ~a ~a\n" schedule user command))
+  (call-script 'runtime "auto-upgrade"
+               (format #f "#:log-file ~s~%  #:checkout-directory ~s"
+                       (service-log-file 'auto-upgrade)
+                       (set:checkout-directory))))
 
 (define* (jobs-entries)
   "Return the job script files and the heks-vps cron.d file."
@@ -211,18 +172,18 @@
            (map (lambda (entry)
                   (let ((name (car entry))
                         (script (caddr entry)))
-                    (file-entry (format #f "/etc/heks-vps/jobs/~a.scm" name)
+                    (file-entry (job-script-path name)
                                 script
                                 #:mode #o755)))
                 jobs)
            (list
-            (file-entry "/etc/heks-vps/jobs/backup-upload.scm"
+            (file-entry (job-script-path 'backup-upload)
                         (backup-upload-script)
                         #:mode #o755)
-            (file-entry "/etc/heks-vps/jobs/restart-app-daemons.scm"
+            (file-entry (job-script-path 'restart-app-daemons)
                         (restart-apps-script)
                         #:mode #o755)
-            (file-entry "/etc/heks-vps/jobs/auto-upgrade.scm"
+            (file-entry (job-script-path 'auto-upgrade)
                         (auto-upgrade-script)
                         #:mode #o755))))
          (cron-lines
@@ -230,20 +191,19 @@
            (list (cron-header))
            (map (lambda (entry)
                   (cron-line (cadr entry) "root"
-                             (format #f "/etc/heks-vps/jobs/~a.scm"
-                                     (car entry))))
+                             (job-script-path (car entry))))
                 jobs)
            (list
             (cron-line "58 * * * *" (set:backup-user)
-                       "/etc/heks-vps/jobs/backup-upload.scm")
+                       (job-script-path 'backup-upload))
             (cron-line "0 * * * *" "root"
-                       "/etc/heks-vps/jobs/restart-app-daemons.scm")
+                       (job-script-path 'restart-app-daemons))
             (cron-line "*/5 * * * *" "root"
-                       "/etc/heks-vps/jobs/radio-health.scm")
+                       (job-script-path 'radio-health))
             (cron-line "20 4 * * *" "root"
-                       "/etc/heks-vps/jobs/radio-scan.scm")
+                       (job-script-path 'radio-scan))
             (cron-line "0 0 * * 1" "root"
-                       "/etc/heks-vps/jobs/auto-upgrade.scm")))))
+                       (job-script-path 'auto-upgrade))))))
     (append
      job-scripts
      (list (directory-entry (backup-root) #:mode #o755)

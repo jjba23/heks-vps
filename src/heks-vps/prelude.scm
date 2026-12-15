@@ -20,6 +20,7 @@
   #:use-module (srfi srfi-13)
   #:use-module (srfi srfi-19)
   #:use-module ((heks-vps settings) #:prefix settings:)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:export (heks-vps-version
             join-path
             log-path
@@ -34,13 +35,18 @@
             now-seconds
             format-cron
             service-log-file
+            job-script-path
             project-checkout
             xml-escape
             string-replace-all
             ensure-string
             assert-name
             scheme-shebang
-            scheme-script))
+            scheme-script
+            module-script
+            call-script
+            cron-header
+            cron-line))
 
 (define heks-vps-version "3.0.0")
 
@@ -76,19 +82,14 @@
   (apply join-path "/var/lib/heks-vps" parts))
 
 (define (trim text)
-  (string-trim-both (or text "")))
+  (core:trim text))
 
 (define (read-file path)
   (call-with-input-file path get-string-all))
 
 (define* (write-file-atomic path content #:key (mode #o644))
   "Write CONTENT to PATH through a temporary file in the same directory."
-  (let* ((temp (format #f "~a.tmp.~a" path (getpid))))
-    (call-with-output-file temp
-      (lambda (port)
-        (display content port)))
-    (chmod temp mode)
-    (rename-file temp path)))
+  (core:write-file-atomic path content #:mode mode))
 
 (define (file-lines path)
   (call-with-input-file path
@@ -118,17 +119,49 @@ line opens; without it Guile reports an unterminated comment."
                      body
                      (string-append body "\n"))))
 
+(define* (module-script module body #:key (lib "/etc/heks-vps/lib"))
+  "Return BODY as a Guile script that imports `(heks-vps MODULE)'."
+  (scheme-script (format #f "(use-modules (heks-vps ~a))~%~a" module body)
+                 #:lib lib))
+
+(define* (call-script module procedure arguments
+                      #:key (lib "/etc/heks-vps/lib"))
+  "Return a script that exits with PROCEDURE called with ARGUMENTS text.
+ARGUMENTS is already formatted Scheme keyword arguments, for example
+\"#:log-file \"/var/log/job.log\"\""
+  (module-script module
+                 (format #f "(exit (~a~a~a))"
+                         procedure
+                         (if (and (string? arguments)
+                                  (> (string-length arguments) 0))
+                             " "
+                             "")
+                         (or arguments ""))
+                 #:lib lib))
+
+(define (cron-header)
+  (string-append
+   "SHELL=/bin/sh\n"
+   "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+   "MAILTO=\"\"\n"))
+
+(define (cron-line schedule user command)
+  (format #f "~a ~a ~a\n" schedule user command))
+
 (define (bool->yes-no value)
   (if value "yes" "no"))
 
 (define (now-seconds)
-  (car (gettimeofday)))
+  (core:current-epoch))
 
 (define (format-cron minute hour day month weekday)
   (format #f "~a ~a ~a ~a ~a" minute hour day month weekday))
 
 (define (service-log-file service)
   (log-path (format #f "~a.log" service)))
+
+(define (job-script-path job)
+  (join-path (config-path "jobs") (format #f "~a.scm" job)))
 
 (define (project-checkout project)
   (join-path "/etc/byggsteg/job-clone" project "trunk"))

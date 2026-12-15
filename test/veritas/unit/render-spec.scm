@@ -29,10 +29,12 @@
   #:use-module (heks-vps radio)
   #:use-module (heks-vps jobs)
   #:use-module (heks-vps maintenance)
+  #:use-module ((heks-vps maintenance-runtime) #:prefix mr:)
   #:use-module (heks-vps secrets)
   #:use-module (heks-vps gfs)
   #:use-module (heks-vps services)
   #:use-module (heks-vps host)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:use-module (heks-vps apps)
   #:use-module (heks-vps provision)
   #:use-module (heks-vps iso)
@@ -255,7 +257,59 @@
         (assert-true (contains? job "(heks-vps runtime)")
           #:name "The GFS job is a Scheme runtime script")
         (assert-true (contains? job "gfs")
-          #:name "It runs the gfs --apply command")))))
+          #:name "It runs the gfs --apply command")))
+    (test "Maintenance Runtime Verifies a Valid Encrypted Archive"
+      (let* ((directory (make-temporary-directory "heks-vps-verify-spec"))
+             (source (string-append directory "/source"))
+             (backup-root (string-append directory "/backups"))
+             (project (string-append backup-root "/demo"))
+             (metrics-directory (string-append directory "/metrics"))
+             (archive-tar (string-append directory "/demo.tar.gz"))
+             (archive (string-append project "/demo.tar.gz.enc"))
+             (password-file (string-append directory "/password")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p source)
+            (core:mkdir-p project)
+            (core:write-file-atomic (string-append source "/hello.txt") "hello\n")
+            (core:write-file-atomic password-file "test-secret\n")
+            (assert-equal #:expect 0
+              #:got (rt:run-command
+                     (list "tar" "-czf" archive-tar "-C" source "hello.txt"))
+              #:name "The test archive is created")
+            (assert-equal #:expect 0
+              #:got (rt:run-command
+                     (list "openssl" "enc" "-aes-256-cbc" "-salt"
+                           "-pbkdf2" "-iter" "100000"
+                           "-in" archive-tar "-out" archive
+                           "-pass" (string-append "file:" password-file)))
+              #:name "The test archive is encrypted")
+            (let-values (((hash-code hash-output)
+                          (rt:run-capture (list "sha256sum" archive))))
+              (assert-equal #:expect 0 #:got hash-code
+                #:name "The test archive is hashed")
+              (core:write-file-atomic
+               (string-append archive ".sha256")
+               (format #f "~a  demo.tar.gz.enc\n"
+                       (car (string-split (string-trim-both hash-output) #\space)))))
+            (let ((status
+                   (parameterize ((current-output-port (open-output-string))
+                                  (current-error-port (open-output-string)))
+                     (mr:verify-backups
+                      #:log-file #f
+                      #:backup-root backup-root
+                      #:password-file password-file
+                      #:metrics-directory metrics-directory))))
+              (assert-equal #:expect 0 #:got status
+                #:name "A valid archive verifies"))
+            (assert-true
+             (contains? (core:read-file-safe
+                         (string-append metrics-directory
+                                        "/heks_vps_backup_verify.prom"))
+                        "heks_vps_backup_verified_timestamp_seconds{project=\"demo\"} ")
+             #:name "The verification metric names the project"))
+          (lambda () (remove-directory-tree directory)))))))
 
 (define (secrets-gfs-suite)
   (suite "Secrets and GFS"
@@ -322,6 +376,85 @@
           #:name "The configure-host job calls the runtime")
         (assert-true (contains? script "configure-host")
           #:name "It applies the host identity")))
+    (test "Host Logic Is Shared and Applied by the Runtime"
+      (let* ((directory (make-temporary-directory "heks-vps-host-spec"))
+             (hostname-file (string-append directory "/hostname"))
+             (hosts-file (string-append directory "/hosts"))
+             (localtime-file (string-append directory "/localtime"))
+             (locale-conf-file (string-append directory "/locale.conf"))
+             (libc-locales-file (string-append directory "/libc-locales"))
+             (old-path (getenv "PATH")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (call-with-output-file libc-locales-file
+              (lambda (port)
+                (display "# en_US.UTF-8 UTF-8\n# es_ES.UTF-8 UTF-8\n# de_DE.UTF-8 UTF-8\n"
+                         port)))
+            (setenv "PATH" "/nonexistent-heks-vps-bin")
+            (let ((status
+                   (parameterize ((current-output-port (open-output-string)))
+                     (rt:configure-host
+                      #:hostname "heks-test"
+                      #:timezone "UTC"
+                      #:locale "en_US.utf8"
+                      #:locales '("en_US.UTF-8" "es_ES.utf8")
+                      #:log-file #f
+                      #:hostname-file hostname-file
+                      #:hosts-file hosts-file
+                      #:localtime-file localtime-file
+                      #:locale-conf-file locale-conf-file
+                      #:libc-locales-file libc-locales-file))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The runtime applies the host configuration")
+              (assert-equal #:expect "heks-test\n"
+                #:got (call-with-input-file hostname-file get-string-all)
+                #:name "The hostname file uses the shared text helper")
+              (assert-true
+               (contains? (call-with-input-file hosts-file get-string-all)
+                          "127.0.1.1\theks-test\n")
+                #:name "The hosts file uses the shared text helper")
+              (assert-equal #:expect "LANG=en_US.UTF-8\n"
+                #:got (call-with-input-file locale-conf-file get-string-all)
+                #:name "The locale file normalizes the codeset")
+              (assert-equal #:expect "/usr/share/zoneinfo/UTC"
+                #:got (readlink localtime-file)
+                #:name "The timezone link uses the shared target helper")
+              (let ((locales (call-with-input-file libc-locales-file get-string-all)))
+                (assert-true (contains? locales "en_US.UTF-8 UTF-8\n")
+                  #:name "The requested en_US locale is enabled")
+                (assert-true (contains? locales "es_ES.UTF-8 UTF-8\n")
+                  #:name "The requested es_ES locale is enabled")
+                (assert-true (contains? locales "# de_DE.UTF-8 UTF-8\n")
+                  #:name "Other locales stay commented"))))
+          (lambda ()
+            (if old-path (setenv "PATH" old-path) (unsetenv "PATH"))
+            (remove-directory-tree directory)))))
+    (test "Shared Core Helpers Keep One Implementation"
+      (let* ((directory (make-temporary-directory "heks-vps-core-spec"))
+             (value-file (string-append directory "/nested/value.txt")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:write-file-atomic value-file "42 seconds\n")
+            (assert-equal #:expect 42
+              #:got (core:first-token-number value-file 0)
+              #:name "The shared token reader parses the first number")
+            (assert-equal #:expect "42 seconds"
+              #:got (rt:read-first-line value-file)
+              #:name "Runtime re-exports the shared file reader")
+            (assert-equal #:expect "a\\\"b\\nc"
+              #:got (core:escape-label "a\"b\nc")
+              #:name "The shared metric label escaper escapes quotes and newlines")
+            (assert-true (equal? app-daemons core:app-daemons)
+              #:name "Services and core share the application daemon list")
+            (assert-equal #:expect (map car app-daemons)
+              #:got (core:app-daemon-names)
+              #:name "Runtime restart names come from the same daemon list")
+            (assert-equal #:expect '("joe" "byggsteg-runner")
+              #:got core:default-podman-users
+              #:name "Maintenance defaults are defined in one place"))
+          (lambda () (remove-directory-tree directory)))))
     (test "Application Checkouts Mirror Wolk"
       (let* ((entries (apps-entries))
              (script (read-entry "/etc/heks-vps/jobs/clone-applications.scm" entries)))
@@ -371,6 +504,15 @@
                (file-exists? (string-append
                               root "/usr/local/lib/heks-vps/provision.scm"))
                #:name "The provision library is installed for the live system")
+              (assert-true
+               (file-exists? (string-append
+                              root "/usr/local/lib/heks-vps/core.scm"))
+               #:name "The shared core library is installed for the live system")
+              (assert-true
+               (zero? (system* "guile" "--no-auto-compile"
+                               "-L" (string-append root "/usr/local/lib")
+                               "-c" "(use-modules (heks-vps core) (heks-vps runtime) (heks-vps provision) (heks-vps cve))"))
+               #:name "The rendered ISO runtime library loads without the checkout")
               (let ((shell-files
                      (filter (lambda (path) (string-suffix? ".sh" path))
                              (tree-files root))))

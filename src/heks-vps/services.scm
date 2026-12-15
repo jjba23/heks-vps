@@ -11,7 +11,8 @@
 ;; Every run script is a small Guile Scheme program that calls the
 ;; installed `(heks-vps runtime)' module; runsv supervises the daemon
 ;; directly because the runtime execs it with execlp after redirecting
-;; the log file descriptors.
+;; the log file descriptors.  Shared service data comes from
+;; `(heks-vps core)'.
 
 ;;; Code:
 
@@ -26,6 +27,7 @@
   #:use-module (heks-vps containers)
   #:use-module (heks-vps monitoring)
   #:use-module (heks-vps firewall)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:export (app-daemons
             package-services
             postgresql-conf-text
@@ -37,31 +39,20 @@
 
 ;;; ====== Application daemons ======
 
-;; (service-name project-directory extra-environment)
-(define app-daemons
-  '(("byggsteg-daemon" "byggsteg"
-     ("BYGGSTEG_CONTAINER_RUNTIME=podman"
-      "BYGGSTEG_CONTAINER_USER=byggsteg-runner"
-      "CARGO_INCREMENTAL=0"
-      "CARGO_PROFILE_DEV_DEBUG=0"
-      "CARGO_PROFILE_TEST_DEBUG=0"))
-    ("torikomi-daemon" "torikomi" ())
-    ("lucidplan-daemon" "lucidplan" ())
-    ("symbanta-api-daemon" "symbanta" ())
-    ("wikimusic-daemon" "wikimusic" ())
-    ("pingwing-daemon" "pingwing" ())
-    ("ggg-daemon" "ggg" ())))
+;; The canonical list lives in `(heks-vps core)' so the runtime restart
+;; job and these runit services use the same daemons.
+(define app-daemons core:app-daemons)
 
 (define (app-daemon-run-script name project extra-env)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(run-app-daemon #:log-file ~s
-                #:directory ~s
-                #:extra-env '~s)
-"
-           (service-log-file name)
-           (join-path (set:clone-root) project "trunk")
-           extra-env)))
+  (call-script 'runtime "run-app-daemon"
+               (format #f "#:log-file ~s~%  #:directory ~s~%  #:extra-env '~s"
+                       (service-log-file name)
+                       (join-path (set:clone-root) project "trunk")
+                       extra-env)))
+
+(define (simple-service-script service procedure)
+  (call-script 'runtime procedure
+               (format #f "#:log-file ~s" (service-log-file service))))
 
 ;;; ====== PostgreSQL ======
 
@@ -92,13 +83,11 @@ host all all ::1/128 scram-sha-256
 ")
 
 (define (postgresql-run-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(run-postgresql-service #:log-file ~s
-                        #:data-directory \"/var/lib/postgresql/heks-vps\"
-                        #:conf-file \"/etc/postgresql/heks-vps.conf\")
-"
-           (service-log-file 'postgresql))))
+  (call-script 'runtime "run-postgresql-service"
+               (format #f "#:log-file ~s~%  #:data-directory ~s~%  #:conf-file ~s"
+                       (service-log-file 'postgresql)
+                       core:postgresql-data-directory
+                       core:postgresql-conf-file)))
 
 ;;; ====== SSH ======
 
@@ -121,53 +110,34 @@ ClientAliveCountMax 3
 ;;; ====== Custom runit services ======
 
 (define (nginx-run-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(run-nginx-service #:log-file ~s)
-"
-           (service-log-file 'nginx))))
+  (simple-service-script 'nginx "run-nginx-service"))
 
 (define (icecast-run-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(run-icecast-service #:log-file ~s)
-"
-           (service-log-file 'icecast))))
+  (simple-service-script 'icecast "run-icecast-service"))
 
 (define (mpd-run-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(run-mpd-service #:log-file ~s)
-"
-           (service-log-file 'mpd))))
+  (simple-service-script 'mpd "run-mpd-service"))
 
 (define (network-run-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(run-network-service #:log-file ~s
-                     #:sysctl-conf \"/etc/sysctl.d/99-heks-vps.conf\"
-                     #:ipv4-rules \"/etc/iptables/iptables.rules\"
-                     #:ipv6-rules \"/etc/iptables/ip6tables.rules\")
-"
-           (service-log-file 'network))))
+  (call-script 'runtime "run-network-service"
+               (format #f "#:log-file ~s~%  #:sysctl-conf ~s~%  #:ipv4-rules ~s~%  #:ipv6-rules ~s"
+                       (service-log-file 'network)
+                       core:network-sysctl-conf
+                       core:network-ipv4-rules
+                       core:network-ipv6-rules)))
 
 (define (node-exporter-run-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(run-node-exporter-service #:log-file ~s
-                           #:textfile-dir ~s)
-"
-           (service-log-file 'node-exporter)
-           (set:metrics-directory))))
+  (call-script 'runtime "run-node-exporter-service"
+               (format #f "#:log-file ~s~%  #:textfile-dir ~s"
+                       (service-log-file 'node-exporter)
+                       (set:metrics-directory))))
 
 (define (enable-sshd-include-script)
-  (scheme-script
-   (format #f "(use-modules (heks-vps runtime))
-(exit (enable-sshd-include #:log-file ~s
-                           #:config \"/etc/ssh/sshd_config\"
-                           #:dropin-dir \"/etc/ssh/sshd_config.d\"))
-"
-           (service-log-file 'enable-sshd-include))))
+  (call-script 'runtime "enable-sshd-include"
+               (format #f "#:log-file ~s~%  #:config ~s~%  #:dropin-dir ~s"
+                       (service-log-file 'enable-sshd-include)
+                       core:sshd-config-path
+                       core:sshd-dropin-dir)))
 
 (define (service-run-scripts)
   "Return the (name . script) pairs of every custom runit service."
@@ -228,22 +198,22 @@ ClientAliveCountMax 3
       (directory-entry "/etc/postgresql" #:mode #o755)
       (directory-entry "/var/lib/postgresql" #:mode #o755
                        #:owner "postgres" #:group "postgres")
-      (directory-entry "/var/lib/postgresql/heks-vps" #:mode #o700
+      (directory-entry core:postgresql-data-directory #:mode #o700
                        #:owner "postgres" #:group "postgres")
-      (file-entry "/etc/postgresql/heks-vps.conf"
+      (file-entry core:postgresql-conf-file
                   (postgresql-conf-text)
                   #:mode #o640 #:owner "postgres" #:group "postgres")
       (file-entry "/etc/postgresql/pg_hba.conf"
                   (postgresql-hba-text)
                   #:mode #o640 #:owner "postgres" #:group "postgres")
-      (directory-entry "/etc/ssh/sshd_config.d" #:mode #o755)
-      (file-entry "/etc/ssh/sshd_config.d/heks-vps.conf"
+      (directory-entry core:sshd-dropin-dir #:mode #o755)
+      (file-entry (join-path core:sshd-dropin-dir "heks-vps.conf")
                   (sshd-dropin-text)
                   #:mode #o644)
       (directory-entry "/etc/nginx" #:mode #o755)
       (directory-entry "/var/log/nginx" #:mode #o755)
       (directory-entry "/var/cache/nginx" #:mode #o755)
-      (file-entry "/etc/heks-vps/jobs/enable-sshd-include.scm"
+      (file-entry (job-script-path 'enable-sshd-include)
                   (enable-sshd-include-script)
                   #:mode #o755)))))
 

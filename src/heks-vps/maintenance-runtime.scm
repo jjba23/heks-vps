@@ -6,9 +6,11 @@
 ;;; Commentary:
 ;;
 ;; The maintenance jobs of `(heks-vps maintenance)`, implemented in
-;; Guile on top of `(heks-vps runtime)'.  Each job logs through
-;; `run-job', writes its Prometheus textfile atomically, and uses argv
-;; based process calls only.
+;; Guile on top of `(heks-vps runtime)' and `(heks-vps core)'.  Each job
+;; logs through `run-job', writes its Prometheus textfile atomically,
+;; and uses argv based process calls only.  File, metric and default
+;; helpers come from `(heks-vps core)' so the renderer and the jobs share
+;; one implementation.
 
 ;;; Code:
 
@@ -22,6 +24,7 @@
   #:use-module (srfi srfi-11)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps runtime) #:prefix rt:)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:export (disk-report
             xbps-clean
             nix-gc
@@ -33,58 +36,6 @@
             symbanta-events-retention
             verify-backups))
 
-(define (now)
-  (car (gettimeofday)))
-
-(define (escape-label text)
-  (string-concatenate
-   (map (lambda (character)
-          (case character
-            ((#\\) "\\\\")
-            ((#\") "\\\"")
-            ((#\newline) "\\n")
-            (else (string character))))
-        (string->list (or text "")))))
-
-(define (directory? path)
-  (catch #t
-    (lambda ()
-      (and (file-exists? path)
-           (eq? (stat:type (stat path)) 'directory)))
-    (lambda args #f)))
-
-(define (regular-files directory)
-  "Return (STAT . NAME) pairs for the regular files directly in DIRECTORY."
-  (filter-map
-   (lambda (name)
-     (and (not (member name '("." "..")))
-          (let ((st (catch #t
-                      (lambda () (lstat (string-append directory "/" name)))
-                      (lambda args #f))))
-            (and st (eq? (stat:type st) 'regular) (cons st name)))))
-   (scandir directory)))
-
-(define (tree-bytes path)
-  "Return the apparent byte size of PATH and everything below it."
-  (catch #t
-    (lambda ()
-      (let ((st (lstat path)))
-        (case (stat:type st)
-          ((directory)
-           (+ (stat:size st)
-              (apply + (cons 0
-                             (map (lambda (name)
-                                    (unless (member name '("." ".."))
-                                      (tree-bytes (string-append path "/" name))))
-                                  (scandir path))))))
-          (else (stat:size st)))))
-    (lambda args 0)))
-
-(define (first-token-number file default)
-  (let ((line (rt:read-first-line file)))
-    (or (and line (string->number (car (string-split (string-trim-both line) #\space))))
-        default)))
-
 (define (read-archive-counts file)
   (filter-map
    (lambda (line)
@@ -92,7 +43,39 @@
        (and (pair? parts)
             (pair? (cdr parts))
             (cons (car parts) (cadr parts)))))
-   (rt:read-lines-safe file)))
+   (core:read-lines-safe file)))
+
+(define (backup-project-names backup-root)
+  "Return the sorted project directories under BACKUP-ROOT."
+  (if (core:directory? backup-root)
+      (sort (filter (lambda (name)
+                      (and (not (member name '("." "..")))
+                           (not (string=? name "archive"))
+                           (core:directory? (string-append backup-root "/" name))))
+                    (scandir backup-root))
+            string<?)
+      '()))
+
+(define (encrypted-archive-entries entries)
+  (filter (lambda (entry) (string-suffix? ".enc" (cdr entry))) entries))
+
+(define (newest-entry entries)
+  (car (sort entries
+             (lambda (a b) (> (stat:mtime (car a)) (stat:mtime (car b)))))))
+
+(define (backup-accounting-bytes entries)
+  (apply + (cons 0
+                 (map (lambda (entry) (stat:size (car entry)))
+                      (filter (lambda (entry)
+                                (or (string-suffix? ".enc" (cdr entry))
+                                    (and (string-suffix? ".sha256" (cdr entry))
+                                         (string-contains (cdr entry) ".enc"))))
+                              entries)))))
+
+(define (newest-archive-timestamp entries)
+  (if (null? entries)
+      0
+      (stat:mtime (car (newest-entry entries)))))
 
 (define (emit-backup-metrics metric-port backup-root)
   (format metric-port "# HELP heks_vps_backup_archive_count Number of encrypted archives kept locally, per project.~%")
@@ -101,60 +84,37 @@
   (format metric-port "# TYPE heks_vps_backup_bytes gauge~%")
   (format metric-port "# HELP heks_vps_backup_newest_timestamp_seconds Modification time of the newest archive of a project, or 0 when there is none.~%")
   (format metric-port "# TYPE heks_vps_backup_newest_timestamp_seconds gauge~%")
-  (when (directory? backup-root)
-    (for-each
-     (lambda (project)
-       (unless (or (member project '("." "..")) (string=? project "archive"))
-         (let* ((directory (string-append backup-root "/" project))
-                (entries (if (directory? directory)
-                             (regular-files directory)
-                             '()))
-                (archives (filter (lambda (entry)
-                                    (string-suffix? ".enc" (cdr entry)))
-                                  entries))
-                (count (length archives))
-                (bytes (apply + (cons 0
-                                      (map (lambda (entry)
-                                             (stat:size (car entry)))
-                                           (filter (lambda (entry)
-                                                     (or (string-suffix? ".enc" (cdr entry))
-                                                         (and (string-suffix? ".sha256" (cdr entry))
-                                                              (string-contains (cdr entry) ".enc"))))
-                                                   entries)))))
-                (newest (apply max (cons 0
-                                         (map (lambda (entry)
-                                                (stat:mtime (car entry)))
-                                              archives)))))
-           (format metric-port
-                   "heks_vps_backup_archive_count{project=\"~a\"} ~a~%"
-                   (escape-label project) count)
-           (format metric-port
-                   "heks_vps_backup_bytes{project=\"~a\"} ~a~%"
-                   (escape-label project) bytes)
-           (format metric-port
-                   "heks_vps_backup_newest_timestamp_seconds{project=\"~a\"} ~a~%"
-                   (escape-label project) newest))))
-     (sort (filter (lambda (name)
-                     (and (not (member name '("." "..")))
-                          (directory? (string-append backup-root "/" name))))
-                   (scandir backup-root))
-           string<?))))
+  (for-each
+   (lambda (project)
+     (let* ((directory (string-append backup-root "/" project))
+            (entries (if (core:directory? directory)
+                         (core:regular-file-entries directory)
+                         '()))
+            (archives (encrypted-archive-entries entries))
+            (count (length archives))
+            (bytes (backup-accounting-bytes entries))
+            (newest (newest-archive-timestamp archives)))
+       (format metric-port
+               "heks_vps_backup_archive_count{project=\"~a\"} ~a~%"
+               (core:escape-label project) count)
+       (format metric-port
+               "heks_vps_backup_bytes{project=\"~a\"} ~a~%"
+               (core:escape-label project) bytes)
+       (format metric-port
+               "heks_vps_backup_newest_timestamp_seconds{project=\"~a\"} ~a~%"
+               (core:escape-label project) newest)))
+   (backup-project-names backup-root)))
 
 (define* (disk-report #:key
                       (log-file "/var/log/heks-vps/disk-report.log")
-                      (backup-root "/heks-vps-backups")
-                      (gfs-marker-directory "/var/lib/heks-vps/gfs")
-                      (metrics-directory "/var/lib/prometheus/node-exporter")
-                      (directories '("/var/lib/prometheus" "/var/lib/loki"
-                                     "/var/lib/tempo" "/var/lib/alloy"
-                                     "/var/lib/grafana" "/var/log"
-                                     "/etc/byggsteg/job-clone" "/root/.cache"
-                                     "/root/.m2" "/home/joe/.cache"
-                                     "/var/cache/xbps")))
+                      (backup-root core:default-backup-root)
+                      (gfs-marker-directory core:default-gfs-marker-directory)
+                      (metrics-directory core:default-metrics-directory)
+                      (directories (core:disk-report-directories backup-root)))
   (rt:run-job
    log-file
    (lambda ()
-     (rt:mkdir-p metrics-directory)
+     (core:mkdir-p metrics-directory)
      (let ((port (open-output-string)))
        (emit-backup-metrics port backup-root)
        (format port "# HELP heks_vps_dir_bytes Bytes used by a directory the stack owns.~%")
@@ -163,27 +123,27 @@
         (lambda (path)
           (when (file-exists? path)
             (format port "heks_vps_dir_bytes{path=\"~a\"} ~a~%"
-                    (escape-label path) (tree-bytes path))))
+                    (core:escape-label path) (core:tree-bytes path))))
         directories)
        (format port "# HELP heks_vps_disk_report_timestamp_seconds When the disk report last ran.~%")
        (format port "# TYPE heks_vps_disk_report_timestamp_seconds gauge~%")
-       (format port "heks_vps_disk_report_timestamp_seconds ~a~%" (now))
+       (format port "heks_vps_disk_report_timestamp_seconds ~a~%" (core:current-epoch))
        (format port "# HELP heks_vps_gfs_last_success_timestamp_seconds When the GFS retention run last succeeded (0 when it never has).~%")
        (format port "# TYPE heks_vps_gfs_last_success_timestamp_seconds gauge~%")
        (format port "heks_vps_gfs_last_success_timestamp_seconds ~a~%"
-               (first-token-number (string-append gfs-marker-directory "/last-success") 0))
+               (core:first-token-number (string-append gfs-marker-directory "/last-success") 0))
        (format port "# HELP heks_vps_archive_backups Long-term archives kept on the Storage Box, per project.~%")
        (format port "# TYPE heks_vps_archive_backups gauge~%")
        (for-each
         (lambda (entry)
           (format port "heks_vps_archive_backups{project=\"~a\"} ~a~%"
-                  (escape-label (car entry)) (cdr entry)))
+                  (core:escape-label (car entry)) (cdr entry)))
         (read-archive-counts (string-append gfs-marker-directory "/archive-counts")))
        (format port "# HELP heks_vps_backup_upload_last_success_timestamp_seconds When the backup tree was last mirrored to the Storage Box (0 when it never has).~%")
        (format port "# TYPE heks_vps_backup_upload_last_success_timestamp_seconds gauge~%")
        (format port "heks_vps_backup_upload_last_success_timestamp_seconds ~a~%"
-               (first-token-number (string-append gfs-marker-directory "/last-upload") 0))
-       (rt:write-file-atomic
+               (core:first-token-number (string-append gfs-marker-directory "/last-upload") 0))
+       (core:write-file-atomic
         (string-append metrics-directory "/heks_vps_disk.prom")
         (get-output-string port)
         #:mode #o644)
@@ -191,8 +151,8 @@
 
 (define* (xbps-clean #:key
                      (log-file "/var/log/heks-vps/xbps-clean.log")
-                     (metrics-directory "/var/lib/prometheus/node-exporter")
-                     (cache-directory "/var/cache/xbps"))
+                     (metrics-directory core:default-metrics-directory)
+                     (cache-directory core:default-xbps-cache-directory))
   (rt:run-job
    log-file
    (lambda ()
@@ -206,11 +166,11 @@
          (format #t "xbps-remove -o failed (exit ~a)~%" status)))
      (rt:run-command (list "df" "-h" cache-directory))
      (rt:run-command (list "du" "-sh" cache-directory))
-     (rt:mkdir-p metrics-directory)
+     (core:mkdir-p metrics-directory)
      (let ((content
             (format #f "# HELP heks_vps_xbps_cache_bytes Bytes in /var/cache/xbps, measured after the last package-cache cleanup.~%# TYPE heks_vps_xbps_cache_bytes gauge~%heks_vps_xbps_cache_bytes ~a~%# HELP heks_vps_xbps_clean_timestamp_seconds When the XBPS cache cleanup last finished.~%# TYPE heks_vps_xbps_clean_timestamp_seconds gauge~%heks_vps_xbps_clean_timestamp_seconds ~a~%"
-                    (tree-bytes cache-directory) (now))))
-       (rt:write-file-atomic
+                    (core:tree-bytes cache-directory) (core:current-epoch))))
+       (core:write-file-atomic
         (string-append metrics-directory "/heks_vps_xbps.prom")
         content
         #:mode #o644))
@@ -221,11 +181,11 @@
    log-file
    (lambda ()
      (format #t "== nix store ==================================================~%")
-     (let ((collect (or (rt:find-in-path "nix-collect-garbage")
-                        (and (rt:file-executable? "/usr/bin/nix-collect-garbage")
+     (let ((collect (or (core:find-in-path "nix-collect-garbage")
+                        (and (core:file-executable? "/usr/bin/nix-collect-garbage")
                              "/usr/bin/nix-collect-garbage")))
-           (store-gc (or (rt:find-in-path "nix-store")
-                         (and (rt:file-executable? "/usr/bin/nix-store")
+           (store-gc (or (core:find-in-path "nix-store")
+                         (and (core:file-executable? "/usr/bin/nix-store")
                               "/usr/bin/nix-store"))))
        (cond
         (collect
@@ -240,7 +200,7 @@
 
 (define* (podman-prune #:key
                        (log-file "/var/log/heks-vps/podman-prune.log")
-                       (users '("joe" "byggsteg-runner")))
+                       (users core:default-podman-users))
   (rt:run-job
    log-file
    (lambda ()
@@ -274,13 +234,8 @@
 
 (define* (cache-clean #:key
                       (log-file "/var/log/heks-vps/cache-clean.log")
-                      (users '("joe" "byggsteg-runner" "root"))
-                      (caches '(".npm/_cacache"
-                                ".cache/pip"
-                                ".cache/yarn"
-                                ".cache/node-gyp"
-                                ".cargo/registry"
-                                ".cargo/git")))
+                      (users core:default-cache-users)
+                      (caches core:default-cache-paths))
   (rt:run-job
    log-file
    (lambda ()
@@ -290,15 +245,15 @@
           (if (not account)
               (format #t "cache-clean: user ~a does not exist, skipped~%" user)
               (let ((home (passwd:dir account)))
-                (if (not (directory? home))
+                (if (not (core:directory? home))
                     (format #t "cache-clean: user ~a has no home directory, skipped~%"
                             user)
                     (for-each
                      (lambda (cache)
                        (let ((path (string-append home "/" cache)))
                          (when (file-exists? path)
-                           (let ((size (tree-bytes path)))
-                             (rt:rm-rf path)
+                           (let ((size (core:tree-bytes path)))
+                             (core:rm-rf path)
                              (format #t "~a: removed ~a (~a bytes)~%"
                                      user path size)))))
                      caches))))))
@@ -307,17 +262,17 @@
 
 (define* (tmp-clean #:key
                     (log-file "/var/log/heks-vps/tmp-clean.log")
-                    (directories '("/tmp" "/var/tmp"))
-                    (days 7))
+                    (directories core:default-tmp-directories)
+                    (days core:default-clean-days))
   (rt:run-job
    log-file
    (lambda ()
      (for-each
       (lambda (directory)
-        (when (directory? directory)
+        (when (core:directory? directory)
           (format #t "== ~a =======================================================~%"
                   directory)
-          (let ((cutoff (- (now) (* days 86400))))
+          (let ((cutoff (- (core:current-epoch) (* days 86400))))
             (for-each
              (lambda (name)
                (unless (member name '("." ".." ".X11-unix" ".ICE-unix"
@@ -328,7 +283,7 @@
                               (not (eq? (stat:type st) 'socket))
                               (< (stat:mtime st) cutoff))
                      (format #t "removed ~a~%" path)
-                     (rt:rm-rf path)))))
+                     (core:rm-rf path)))))
              (scandir directory)))))
       directories)
      0)))
@@ -365,15 +320,15 @@
 
 (define* (log-clean #:key
                     (log-file "/var/log/heks-vps/log-clean.log")
-                    (directories '("/var/log"))
-                    (days 7))
+                    (directories core:default-log-directories)
+                    (days core:default-clean-days))
   (rt:run-job
    log-file
    (lambda ()
-     (let ((cutoff (- (now) (* days 86400))))
+     (let ((cutoff (- (core:current-epoch) (* days 86400))))
        (for-each
         (lambda (directory)
-          (when (directory? directory)
+          (when (core:directory? directory)
             (format #t "== ~a =======================================================~%"
                     directory)
             (clean-logs-under! directory cutoff)))
@@ -435,24 +390,24 @@
 (define* (build-clone-prune #:key
                             (log-file "/var/log/heks-vps/build-clone-prune.log")
                             (clone-root "/etc/byggsteg/job-clone")
-                            (keep-tags 2))
+                            (keep-tags core:default-clone-keep-tags))
   (rt:run-job
    log-file
    (lambda ()
-     (if (not (directory? clone-root))
+     (if (not (core:directory? clone-root))
          (begin
            (format #t "build-clone-prune: ~a does not exist, skipped~%" clone-root)
            0)
-         (let ((before (tree-bytes clone-root)))
+         (let ((before (core:tree-bytes clone-root)))
            (for-each
             (lambda (project-name)
               (unless (member project-name '("." ".."))
                 (let ((project (string-append clone-root "/" project-name)))
-                  (when (directory? project)
+                  (when (core:directory? project)
                     (let* ((children
                             (filter (lambda (name)
                                       (and (not (member name '("." "..")))
-                                           (directory? (string-append project "/" name))))
+                                           (core:directory? (string-append project "/" name))))
                                     (scandir project)))
                            (versions
                             (sort (filter (lambda (name)
@@ -470,18 +425,18 @@
                              (for-each
                               (lambda (target)
                                 (format #t "build-clone-prune: removing ~a~%" target)
-                                (rt:rm-rf target))
+                                (core:rm-rf target))
                               (find-target-dirs checkout 4)))))
                        children))))))
             (scandir clone-root))
-           (let ((after (tree-bytes clone-root)))
+           (let ((after (core:tree-bytes clone-root)))
              (format #t "build-clone-prune: reclaimed ~a bytes~%"
                      (max 0 (- before after))))
            0)))))
 
 (define (symbanta-scalar query sql)
   (let-values (((code output) (query sql)))
-    (if (zero? code) (trim output) "0")))
+    (if (zero? code) (core:trim output) "0")))
 
 (define (finish-symbanta-metrics! query table retention deleted batches metrics-directory)
   (format #t "symbanta events: ~a row(s) older than ~a deleted in ~a batch(es)~%"
@@ -503,22 +458,22 @@
                    query
                    (format #f "SELECT count(*) FROM ~a WHERE created_at < now() - interval '~a';"
                            table retention))))
-    (rt:mkdir-p metrics-directory)
-    (rt:write-file-atomic
+    (core:mkdir-p metrics-directory)
+    (core:write-file-atomic
      (string-append metrics-directory "/heks_vps_postgres.prom")
      (format #f "# HELP heks_vps_postgres_events_rows Rows in the symbanta events table.~%# TYPE heks_vps_postgres_events_rows gauge~%heks_vps_postgres_events_rows ~a~%# HELP heks_vps_postgres_events_bytes Heap and index bytes of the events table.~%# TYPE heks_vps_postgres_events_bytes gauge~%heks_vps_postgres_events_bytes ~a~%# HELP heks_vps_postgres_events_oldest_timestamp_seconds Creation time of the oldest event kept (0 when the table is empty).~%# TYPE heks_vps_postgres_events_oldest_timestamp_seconds gauge~%heks_vps_postgres_events_oldest_timestamp_seconds ~a~%# HELP heks_vps_postgres_events_expired Rows still older than the retention window; 0 means the window holds.~%# TYPE heks_vps_postgres_events_expired gauge~%heks_vps_postgres_events_expired ~a~%# HELP heks_vps_postgres_retention_deleted_rows Rows the last retention run deleted.~%# TYPE heks_vps_postgres_retention_deleted_rows gauge~%heks_vps_postgres_retention_deleted_rows ~a~%# HELP heks_vps_postgres_retention_timestamp_seconds When the retention job last finished.~%# TYPE heks_vps_postgres_retention_timestamp_seconds gauge~%heks_vps_postgres_retention_timestamp_seconds ~a~%"
-             rows bytes oldest expired deleted (now))
+             rows bytes oldest expired deleted (core:current-epoch))
      #:mode #o644)
     0))
 
 (define* (symbanta-events-retention #:key
                                     (log-file "/var/log/heks-vps/symbanta-events-retention.log")
-                                    (database "app_db")
-                                    (table "public.events")
-                                    (retention "1 month")
-                                    (batch-size 5000)
-                                    (max-batches 400)
-                                    (metrics-directory "/var/lib/prometheus/node-exporter"))
+                                    (database core:default-symbanta-database)
+                                    (table core:default-symbanta-table)
+                                    (retention core:default-symbanta-retention)
+                                    (batch-size core:default-symbanta-batch-size)
+                                    (max-batches core:default-symbanta-max-batches)
+                                    (metrics-directory core:default-metrics-directory))
   (rt:run-job
    log-file
    (lambda ()
@@ -536,7 +491,7 @@
                           table table retention batch-size))))
              (unless (zero? code)
                (error "symbanta retention delete failed" code output))
-             (let ((n (or (string->number (trim output)) 0)))
+             (let ((n (or (string->number (core:trim output)) 0)))
                (when (> n 0)
                  (format #t "deleted ~a row(s), ~a so far~%"
                          n (+ deleted n)))
@@ -548,9 +503,9 @@
 
 (define* (verify-backups #:key
                          (log-file "/var/log/heks-vps/verify-backups.log")
-                         (backup-root "/heks-vps-backups")
+                         (backup-root core:default-backup-root)
                          (password-file #f)
-                         (metrics-directory "/var/lib/prometheus/node-exporter"))
+                         (metrics-directory core:default-metrics-directory))
   (rt:run-job
    log-file
    (lambda ()
@@ -560,30 +515,23 @@
             (work (format #f "/tmp/heks-vps-verify-~a" (getpid)))
             (verified '())
             (failed 0))
-       (rt:mkdir-p work #o700)
+       (core:mkdir-p work #o700)
        (dynamic-wind
          (lambda () #t)
          (lambda ()
-           (when (directory? backup-root)
-             (for-each
-              (lambda (project)
-                (unless (or (member project '("." "..")) (string=? project "archive"))
-                  (let* ((directory (string-append backup-root "/" project))
-                         (entries (if (directory? directory)
-                                      (filter (lambda (entry)
-                                                (string-suffix? ".enc" (cdr entry)))
-                                              (regular-files directory))
-                                      '())))
-                    (if (null? entries)
+           (for-each
+            (lambda (project)
+              (let* ((directory (string-append backup-root "/" project))
+                     (entries (if (core:directory? directory)
+                                  (encrypted-archive-entries
+                                   (core:regular-file-entries directory))
+                                  '())))
+                (if (null? entries)
                         (begin
                           (format (current-error-port) "~a: no archive to verify~%" project)
                           (set! failed 1))
-                        (let* ((newest-entry
-                                (car (sort entries
-                                           (lambda (a b)
-                                             (> (stat:mtime (car a))
-                                                (stat:mtime (car b)))))))
-                               (newest (string-append directory "/" (cdr newest-entry)))
+                        (let* ((newest (string-append directory "/"
+                                                      (cdr (newest-entry entries))))
                                (sidecar (string-append newest ".sha256"))
                                (checksum-ok #t))
                           (if (file-exists? sidecar)
@@ -633,7 +581,7 @@
                                           (begin
                                             (format #t "~a: OK ~a~%" project newest)
                                             (set! verified
-                                                  (cons (cons project (now)) verified)))
+                                                  (cons (cons project (core:current-epoch)) verified)))
                                           (begin
                                             (format (current-error-port)
                                                     "~a: FAILED to read decrypted ~a~%"
@@ -642,27 +590,22 @@
                                 (catch #t
                                   (lambda ()
                                     (when (file-exists? decrypted) (delete-file decrypted)))
-                                  (lambda args #f)))))))))
-              (sort (filter (lambda (name)
-                              (and (not (member name '("." "..")))
-                                   (not (string=? name "archive"))
-                                   (directory? (string-append backup-root "/" name))))
-                            (scandir backup-root))
-                    string<?)))
-           (rt:mkdir-p metrics-directory)
+                                  (lambda args #f))))))))
+            (backup-project-names backup-root))
+           (core:mkdir-p metrics-directory)
            (let ((port (open-output-string)))
              (format port "# HELP heks_vps_backup_verified_timestamp_seconds When the newest archive of a project was last decrypted and read back successfully.~%")
              (format port "# TYPE heks_vps_backup_verified_timestamp_seconds gauge~%")
              (for-each
               (lambda (entry)
                 (format port "heks_vps_backup_verified_timestamp_seconds{project=\"~a\"} ~a~%"
-                        (escape-label (car entry)) (cdr entry)))
+                        (core:escape-label (car entry)) (cdr entry)))
               (reverse verified))
-             (rt:write-file-atomic
+             (core:write-file-atomic
               (string-append metrics-directory "/heks_vps_backup_verify.prom")
               (get-output-string port)
               #:mode #o644))
            (if (zero? failed) 0 1))
-         (lambda () (rt:rm-rf work)))))))
+         (lambda () (core:rm-rf work)))))))
 
 ;;; maintenance-runtime.scm ends here

@@ -1,0 +1,382 @@
+;; heks-vps - a minimal Void Linux web server configuration in Guile Scheme
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+;;; Commentary:
+;;
+;; Shared low-level helpers for the runtime library and the renderers.
+;; This module depends only on Guile's standard library so it can be
+;; installed under /etc/heks-vps/lib/heks-vps/ next to `(heks-vps
+;; runtime)' and `(heks-vps maintenance-runtime)'.  Host file text and
+;; paths, application daemon data, service paths and maintenance defaults
+;; live here so the renderers and the installed jobs cannot drift apart.
+
+;;; Code:
+
+(define-module (heks-vps core)
+  #:use-module (ice-9 format)
+  #:use-module (ice-9 ftw)
+  #:use-module (ice-9 optargs)
+  #:use-module (ice-9 rdelim)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-13)
+  #:export (trim
+            current-epoch
+            escape-label
+            first-token-number
+            read-file-safe
+            read-lines-safe
+            read-first-line
+            write-file-atomic
+            directory?
+            mkdir-p
+            rm-rf
+            copy-file-mode
+            copy-tree-recursive
+            chown-recursive
+            file-executable?
+            find-in-path
+            regular-file-entries
+            tree-bytes
+            normalize-locale-name
+            hostname-file-text
+            hosts-file-text
+            localtime-target-path
+            locale-file-text
+            hostname-path
+            hosts-path
+            localtime-path
+            locale-conf-path
+            libc-locales-path
+            postgresql-data-directory
+            postgresql-conf-file
+            network-sysctl-conf
+            network-ipv4-rules
+            network-ipv6-rules
+            sshd-config-path
+            sshd-dropin-dir
+            app-daemons
+            app-daemon-names
+            default-podman-users
+            default-cache-users
+            default-cache-paths
+            default-tmp-directories
+            default-log-directories
+            default-clean-days
+            default-clone-keep-tags
+            default-symbanta-database
+            default-symbanta-table
+            default-symbanta-retention
+            default-symbanta-batch-size
+            default-symbanta-max-batches
+            default-xbps-cache-directory
+            default-backup-root
+            default-metrics-directory
+            default-gfs-marker-directory
+            disk-report-directories))
+
+;;; ====== Text and file helpers ======
+
+(define (trim text)
+  (string-trim-both (or text "")))
+
+(define (current-epoch)
+  (car (gettimeofday)))
+
+(define (escape-label text)
+  "Escape TEXT for use as a Prometheus label value."
+  (string-concatenate
+   (map (lambda (character)
+          (case character
+            ((#\\) "\\\\")
+            ((#\") "\\\"")
+            ((#\newline) "\\n")
+            (else (string character))))
+        (string->list (or text "")))))
+
+(define (read-file-safe path)
+  "Return PATH's contents, or the empty string when it cannot be read."
+  (catch #t
+    (lambda ()
+      (if (file-exists? path)
+          (call-with-input-file path get-string-all)
+          ""))
+    (lambda args "")))
+
+(define (read-lines-safe path)
+  "Return PATH's lines, or the empty list when it cannot be read."
+  (catch #t
+    (lambda ()
+      (if (file-exists? path)
+          (call-with-input-file path
+            (lambda (port)
+              (let loop ((lines '()))
+                (let ((line (read-line port)))
+                  (if (eof-object? line)
+                      (reverse lines)
+                      (loop (cons line lines)))))))
+          '()))
+    (lambda args '())))
+
+(define (read-first-line path)
+  "Return the first line of PATH without CR or trailing newline, or #f."
+  (let ((lines (read-lines-safe path)))
+    (and (pair? lines)
+         (string-join (string-split (car lines) #\return) ""))))
+
+(define (first-token-number path default)
+  "Return the first number in PATH's first line, or DEFAULT."
+  (let ((line (read-first-line path)))
+    (or (and line
+             (let ((parts (string-tokenize line)))
+               (and (pair? parts) (string->number (car parts)))))
+        default)))
+
+(define* (write-file-atomic path content #:key (mode #o644))
+  "Write CONTENT to PATH through a temporary file in the same directory."
+  (mkdir-p (dirname path))
+  (let ((temporary (format #f "~a.tmp.~a" path (getpid))))
+    (call-with-output-file temporary
+      (lambda (port) (display content port)))
+    (chmod temporary mode)
+    (rename-file temporary path)))
+
+(define (directory? path)
+  (catch #t
+    (lambda ()
+      (and (file-exists? path)
+           (eq? (stat:type (stat path)) 'directory)))
+    (lambda args #f)))
+
+(define* (mkdir-p path #:optional (mode #o755))
+  "Create PATH and its parents with MODE."
+  (when (or (string-null? path) (string=? path "/"))
+    (values))
+  (unless (or (string-null? path) (string=? path "/"))
+    (catch #t
+      (lambda ()
+        (if (directory? path)
+            #t
+            (begin
+              (mkdir-p (dirname path) mode)
+              (catch #t
+                (lambda () (mkdir path mode))
+                (lambda args
+                  (unless (directory? path)
+                    (error "cannot create directory" path)))))))
+      (lambda args
+        (unless (directory? path)
+          (error "cannot create directory" path)))))
+  path)
+
+(define (rm-rf path)
+  "Remove PATH recursively.  Missing paths are ignored."
+  (let ((st (catch #t (lambda () (lstat path)) (lambda args #f))))
+    (when st
+      (if (eq? (stat:type st) 'directory)
+          (begin
+            (for-each (lambda (name)
+                        (unless (member name '("." ".."))
+                          (rm-rf (string-append path "/" name))))
+                      (scandir path))
+            (catch #t (lambda () (rmdir path)) (lambda args #f)))
+          (catch #t (lambda () (delete-file path)) (lambda args #f)))))
+  (values))
+
+(define (copy-file-mode source destination mode)
+  (mkdir-p (dirname destination))
+  (when (and (file-exists? destination)
+             (eq? (stat:type (lstat destination)) 'directory))
+    (rm-rf destination))
+  (copy-file source destination)
+  (chmod destination mode))
+
+(define (copy-tree-recursive source destination)
+  "Copy SOURCE to DESTINATION recursively, preserving regular modes and links."
+  (let ((st (lstat source)))
+    (case (stat:type st)
+      ((directory)
+       (mkdir-p destination (logand #o7777 (stat:mode st)))
+       (for-each (lambda (name)
+                   (unless (member name '("." ".."))
+                     (copy-tree-recursive (string-append source "/" name)
+                                          (string-append destination "/" name))))
+                 (scandir source)))
+      ((symlink)
+       (let ((target (readlink source)))
+         (when (catch #t (lambda () (lstat destination) #t) (lambda args #f))
+           (catch #t (lambda () (delete-file destination)) (lambda args #f)))
+         (mkdir-p (dirname destination))
+         (symlink target destination)))
+      (else
+       (copy-file-mode source destination (logand #o7777 (stat:mode st)))))
+    destination))
+
+(define (safe-owner-ids owner group)
+  (list
+   (if (or (not owner) (string=? owner "root"))
+       0
+       (let ((pw (catch #t (lambda () (getpwnam owner)) (lambda args #f))))
+         (if pw (passwd:uid pw) 0)))
+   (if (or (not group) (string=? group "root"))
+       0
+       (let ((gr (catch #t (lambda () (getgrnam group)) (lambda args #f))))
+         (if gr (group:gid gr) 0)))))
+
+(define (chown-recursive path owner group)
+  "chown PATH and everything below it to OWNER:GROUP, ignoring errors."
+  (let ((ids (safe-owner-ids owner group)))
+    (let loop ((current path))
+      (catch #t
+        (lambda ()
+          (chown current (car ids) (cadr ids))
+          (let ((st (lstat current)))
+            (when (eq? (stat:type st) 'directory)
+              (for-each (lambda (name)
+                          (unless (member name '("." ".."))
+                            (loop (string-append current "/" name))))
+                        (scandir current)))))
+        (lambda args #f))))
+  (values))
+
+(define (file-executable? path)
+  (catch #t
+    (lambda ()
+      (let ((st (stat path)))
+        (and (eq? (stat:type st) 'regular)
+             (not (zero? (logand (stat:mode st) #o111))))))
+    (lambda args #f)))
+
+(define (find-in-path program)
+  "Return PROGRAM's first executable in PATH, or #f."
+  (let ((path (string-split (or (getenv "PATH") "") #\:)))
+    (let loop ((dirs path))
+      (if (null? dirs)
+          #f
+          (let ((candidate (string-append (if (string-null? (car dirs)) "."
+                                             (car dirs))
+                                          "/" program)))
+            (if (file-executable? candidate)
+                candidate
+                (loop (cdr dirs))))))))
+
+(define (regular-file-entries directory)
+  "Return (STAT . NAME) pairs for the regular files directly in DIRECTORY."
+  (filter-map
+   (lambda (name)
+     (and (not (member name '("." "..")))
+          (let ((st (catch #t
+                      (lambda () (lstat (string-append directory "/" name)))
+                      (lambda args #f))))
+            (and st (eq? (stat:type st) 'regular) (cons st name)))))
+   (scandir directory)))
+
+(define (tree-bytes path)
+  "Return the apparent byte size of PATH and everything below it."
+  (catch #t
+    (lambda ()
+      (let ((st (lstat path)))
+        (case (stat:type st)
+          ((directory)
+           (+ (stat:size st)
+              (fold (lambda (name total)
+                      (if (member name '("." ".."))
+                          total
+                          (+ total (tree-bytes (string-append path "/" name)))))
+                    0
+                    (scandir path))))
+          (else (stat:size st)))))
+    (lambda args 0)))
+
+;;; ====== Host identity files ======
+
+(define (normalize-locale-name name)
+  "Return NAME with the codeset written the way glibc-locales expects.
+en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
+  (let* ((clean (trim (or name "en_US.UTF-8")))
+         (dot (string-index clean #\.))
+         (language (if dot (substring clean 0 dot) clean))
+         (codeset (if dot (substring clean (+ dot 1)) "UTF-8")))
+    (format #f "~a.~a"
+            language
+            (string-upcase
+             (if (member (string-downcase codeset) '("utf8" "utf-8"))
+                 "UTF-8"
+                 codeset)))))
+
+(define (hostname-file-text hostname)
+  (format #f "~a~%" hostname))
+
+(define (hosts-file-text hostname)
+  (format #f "127.0.0.1\tlocalhost\n::1\tlocalhost\n127.0.1.1\t~a\n"
+          hostname))
+
+(define (localtime-target-path timezone)
+  (format #f "/usr/share/zoneinfo/~a" timezone))
+
+(define (locale-file-text locale)
+  (format #f "LANG=~a~%" (normalize-locale-name locale)))
+
+(define hostname-path "/etc/hostname")
+(define hosts-path "/etc/hosts")
+(define localtime-path "/etc/localtime")
+(define locale-conf-path "/etc/locale.conf")
+(define libc-locales-path "/etc/default/libc-locales")
+
+(define postgresql-data-directory "/var/lib/postgresql/heks-vps")
+(define postgresql-conf-file "/etc/postgresql/heks-vps.conf")
+(define network-sysctl-conf "/etc/sysctl.d/99-heks-vps.conf")
+(define network-ipv4-rules "/etc/iptables/iptables.rules")
+(define network-ipv6-rules "/etc/iptables/ip6tables.rules")
+(define sshd-config-path "/etc/ssh/sshd_config")
+(define sshd-dropin-dir "/etc/ssh/sshd_config.d")
+
+;;; ====== Shared service and maintenance data ======
+
+;; (service-name project-directory extra-environment)
+(define app-daemons
+  '(("byggsteg-daemon" "byggsteg"
+     ("BYGGSTEG_CONTAINER_RUNTIME=podman"
+      "BYGGSTEG_CONTAINER_USER=byggsteg-runner"
+      "CARGO_INCREMENTAL=0"
+      "CARGO_PROFILE_DEV_DEBUG=0"
+      "CARGO_PROFILE_TEST_DEBUG=0"))
+    ("torikomi-daemon" "torikomi" ())
+    ("lucidplan-daemon" "lucidplan" ())
+    ("symbanta-api-daemon" "symbanta" ())
+    ("wikimusic-daemon" "wikimusic" ())
+    ("pingwing-daemon" "pingwing" ())
+    ("ggg-daemon" "ggg" ())))
+
+(define (app-daemon-names)
+  (map car app-daemons))
+
+(define default-podman-users '("joe" "byggsteg-runner"))
+(define default-cache-users '("joe" "byggsteg-runner" "root"))
+(define default-cache-paths
+  '(".npm/_cacache" ".cache/pip" ".cache/yarn" ".cache/node-gyp"
+    ".cargo/registry" ".cargo/git"))
+(define default-tmp-directories '("/tmp" "/var/tmp"))
+(define default-log-directories '("/var/log"))
+(define default-clean-days 7)
+(define default-clone-keep-tags 2)
+(define default-symbanta-database "app_db")
+(define default-symbanta-table "public.events")
+(define default-symbanta-retention "1 month")
+(define default-symbanta-batch-size 5000)
+(define default-symbanta-max-batches 400)
+(define default-xbps-cache-directory "/var/cache/xbps")
+(define default-backup-root "/heks-vps-backups")
+(define default-metrics-directory "/var/lib/prometheus/node-exporter")
+(define default-gfs-marker-directory "/var/lib/heks-vps/gfs")
+
+(define (disk-report-directories backup-root)
+  (append '("/var/lib/prometheus" "/var/lib/loki" "/var/lib/tempo"
+            "/var/lib/alloy" "/var/lib/grafana" "/var/log"
+            "/etc/byggsteg/job-clone" "/root/.cache" "/root/.m2"
+            "/home/joe/.cache" "/var/cache/xbps")
+          (list backup-root)))
+
+;;; core.scm ends here
