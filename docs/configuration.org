@@ -1,0 +1,154 @@
+#+TITLE: Configuration and CLI
+
+All host-specific choices live in `config.scm` at the checkout root.  The
+file is plain Guile: it imports `(heks-vps settings)` and calls the SRFI-39
+parameters.  It is loaded before every command, so `render`, `stage`, `apply`,
+`secrets bootstrap`, `audit` and `gfs` all see the same configuration.
+
+* Settings
+
+| Parameter | Default | Meaning |
+|-----------+---------+---------|
+| `hostname` | `heks-vps` | Host name used in generated files. |
+| `admin-user` | `joe` | Login account that owns app checkouts and runs admin jobs. |
+| `runner-user` | `byggsteg-runner` | CI/runner account with a Podman API service. |
+| `backup-user` | `backer-upper` | Account that uploads backups to the Storage Box. |
+| `admin-email` | `jjbigorra@gmail.com` | Contact address for Certbot and alerts. |
+| `primary-domain` | `jointhefreeworld.org` | Main domain for site and proxy defaults. |
+| `secondary-domain` | `carvoeirowaterfun.com` | Second main site domain. |
+| `timezone` | `Europe/Amsterdam` | Host timezone. |
+| `locale` | `en_US.utf8` | Host locale. |
+| `locales` | wolk locale list | Locales enabled in `/etc/default/libc-locales`. |
+| `ssh-authorized-keys` | `'()` | Public SSH keys installed for root and the admin account by the ISO. |
+| `iso-repository` | Void current repo | XBPS repository used by the ISO build and target install. |
+| `iso-target-disk` | `auto` | Target disk for the ISO provisioning, or a device path such as `/dev/sda`. |
+| `iso-after-action` | `reboot` | ISO action after install: `reboot`, `poweroff` or `none`. |
+| `secrets-directory` | `/etc/secrets` | Source secrets read by radio, Podman and monitoring jobs. |
+| `config-directory` | `/etc/heks-vps` | Installed configuration, job scripts and monitoring assets. |
+| `state-directory` | `/var/lib/heks-vps` | State, GFS markers and radio state. |
+| `log-directory` | `/var/log/heks-vps` | Flat service logs. |
+| `metrics-directory` | `/var/lib/prometheus/node-exporter` | Textfile metrics read by node_exporter. |
+| `backup-root` | `/heks-vps-backups` | Local encrypted backup archives. |
+| `gfs-marker-directory` | `/var/lib/heks-vps/gfs` | GFS run markers and last-success stamp. |
+| `radio-state-directory` | `/var/lib/heks-vps/radio` | Radio health state (`failures`, `facts`). |
+| `web-root` | `/srv/http` | Root for static sites, `.well-known` and ACME challenges. |
+| `clone-root` | `/etc/byggsteg/job-clone` | Base directory of app checkout repositories. |
+| `checkout-directory` | `/etc/byggsteg/job-clone/heks-vps/trunk` | This repository on the server. |
+| `storage-mount` | `/mnt/wolkenschlosslagerung` | CIFS mount for the radio library and uploads. |
+| `storage-ssh-alias` | `wolkenschlosslagerung` | SSH config alias for the Storage Box. |
+| `storage-remote-root` | `heks-vps-backups` | Root directory on the Storage Box for backups. |
+| `ssh-port` | `2323` | SSH port in the drop-in and firewall rules. |
+| `minimal-nginx?` | `#f` | When true, render only the core site, radio and monitoring vhosts. |
+| `enable-monitoring?` | `#t` | Render the monitoring stack and its entries. |
+| `install-monitoring-tarballs?` | `#t` | Download and verify pinned monitoring release archives on apply. |
+| `nginx-sites` | full site list | Domains that get vhosts and certificates; `:www` adds the `www.` alias. |
+| `backup-projects` | seven projects | Projects backed up locally and retained with GFS. |
+
+`nginx-sites` maps domains to blocks: the two main domains are static sites;
+`byggsteg`, `lucidplan`, `torikomi`, `api.symbanta`, `grafana`, `prometheus`,
+`prometheus-exporter`, `wikimusic`, `ggg` and `pingwing` are reverse-proxied
+to their loopback upstreams; `sift` is reserved for a certificate before its
+vhost exists; `symbanta`, `wip-site`, `visus-aeternus` and `hygguile` use
+static/torikomi roots as configured in `(heks-vps nginx)`.
+
+`backup-projects` defaults to `wikimusic`, `static-sites`, `lucidplan`,
+`torikomi`, `byggsteg`, `pingwing` and `postgres`.  Each project gets
+backup/prune jobs, and the list drives the GFS retention run.
+
+* Environment variables
+
+| Variable | Effect |
+|----------+--------|
+| `HEKS_VPS_ROOT` | Checkout root used by the CLI to find `config.scm` (the `bin/heks-vps` launcher sets it). |
+| `HEKS_VPS_SOURCE` | Source root fallback used when locating assets and the ISO checkout copy. |
+| `HEKS_VPS_FORCE` | Set to `1` on a live ISO boot to reinstall even when the target disk already has heks-vps. |
+| `HEKS_VPS_SECRETS` | Overrides the secrets directory after `config.scm` loads; useful for tests and one-off runs. |
+| `HEKS_VPS_GFS_ROOT` | Overrides the GFS root directory for `heks-vps gfs`. |
+| `HEKS_VPS_STORAGE_BOX` | Overrides the Storage Box SSH alias for GFS runs. |
+| `HEKS_VPS_GFS_MARKER_DIRECTORY` | Overrides where the GFS marker/last-success stamp is written. |
+
+* CLI reference
+
+#+begin_example
+Usage: heks-vps COMMAND [ARGS]
+
+  render [PATH]         list the install plan, or print one planned file
+  stage [--root DIR]    write the plan under DIR (default /tmp/heks-vps-stage)
+  apply                 write the plan to / and run its commands (root)
+  secrets bootstrap     generate the radio passwords in the secrets directory
+  secrets-apply [ARGS]  derive auth.json files (see secrets-apply --help)
+  apps clone            clone or update the application checkouts
+  iso render [DIR]      write the live ISO include tree for inspection
+  iso build [OPTIONS]   build the unattended provisioning ISO (root)
+  gfs [ARGS]            run GFS retention on the Storage Box (see gfs --help)
+  audit                 run the security audit and write its textfile
+  version               print the version
+  help                  this text
+#+end_example
+
+`render` prints one line per entry: `file`, `directory`, `symlink` and
+`command` entries in plan order.  Given a path such as
+`/etc/nginx/nginx.conf`, it prints that file's content, a symlink's target,
+or exits 1 if the path is not in the plan.  If the radio secrets do not
+exist yet, `render` prints a warning and uses `REPLACE-ME-*` placeholders;
+`stage` and `apply` require real secrets.
+
+`stage` writes all non-command entries under `--root` with their modes and,
+when run as root, ownership.  It never runs commands.  With the default root
+the preview lands in `/tmp/heks-vps-stage`.
+
+`apply` refuses to run when not root (`root-required!`), stages under `/`,
+then executes command entries in order.  Fatal commands stop the run; commands
+marked non-fatal report the failure and continue.
+
+`secrets bootstrap` creates the secrets directory (mode 0700) if needed,
+generates missing radio passwords, and best-effort applies derived container
+logins.  `secrets apply` / `secrets-apply` wrap the same derivation used by
+the cron job.  Typical flags:
+
+#+begin_example
+secrets-apply [--apply] [--dry-run] [--directory DIR] [--user NAME]...
+  --apply, -a          write the files (default is a dry run)
+  --dry-run, -n        only say what would be written
+  --directory, -d DIR  read secrets from DIR (default /etc/secrets)
+  --user, -u NAME      account that gets a copy (repeatable; default joe, byggsteg-runner)
+#+end_example
+
+`gfs` plans retention for the backup projects.  Without `--apply` it prints
+the plan; `--apply` copies the selected generations to the Storage Box and
+prunes old archives.  `--root DIR`, `--ssh ALIAS` and the environment
+variables above override the configured paths.  See
+`src/heks-vps/gfs.scm` for the full option list.
+
+`audit` fetches the CISA KEV JSON feed, compares it with the installed XBPS
+packages and the running sshd configuration, and writes
+`/var/lib/prometheus/node-exporter/heks_vps_security.prom`.  It is also
+scheduled daily by `/etc/cron.d/heks-vps-security`.
+
+* How the plan works
+
+Rendering is pure: modules return strings and `entry` records and never write
+to the host.  `(heks-vps install)` assembles the complete plan in this order:
+
+1. nginx and static roots
+2. Certbot
+3. firewall and sysctl
+4. host identity and application checkouts
+5. radio
+6. backups/jobs
+7. maintenance
+8. containers
+9. monitoring (if enabled)
+10. security
+11. services
+12. install files, runtime library and bootstrap commands
+
+`stage-plan!` and `apply-plan!` in `(heks-vps plan)` consume the same list, so
+what the tests inspect in a staged tree is exactly what apply writes.
+
+* Adding or removing a site
+
+Add or remove entries in `nginx-sites` and rerun `render`.  Removing a site
+removes its server block and certificate request.  Application vhosts are
+matched by name in `(heks-vps nginx)`; new proxied sites need an upstream and
+a `proxy-upstream-for` case.  Backup jobs follow `backup-projects`.

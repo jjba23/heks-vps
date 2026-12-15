@@ -1,0 +1,213 @@
+;; heks-vps - a minimal Void Linux web server configuration in Guile Scheme
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+;;; Commentary:
+;;
+;; The install plan.  Rendering never writes to the host: every module
+;; returns entries describing files, directories, symlinks and commands.
+;; `stage-plan' writes the entries under a root directory (which is how
+;; the tests inspect a complete machine, and how an operator can preview
+;; one with `heks-vps stage --root DIR'); `apply-plan!' writes them under
+;; `/` and runs the command entries in order.
+
+;;; Code:
+
+(define-module (heks-vps plan)
+  #:use-module (ice-9 format)
+  #:use-module (ice-9 optargs)
+  #:use-module (ice-9 ftw)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-9)
+  #:use-module (srfi srfi-13)
+  #:use-module (heks-vps prelude)
+  #:export (entry
+            file-entry
+            directory-entry
+            symlink-entry
+            command-entry
+            entry?
+            entry-kind
+            entry-path
+            entry-content
+            entry-mode
+            entry-owner
+            entry-group
+            entry-target
+            entry-argv
+            entry-fatal?
+            plan-files
+            plan-commands
+            stage-plan!
+            apply-plan!
+            apply-commands!
+            path-under
+            root-required!))
+
+(define-record-type <entry>
+  (%entry kind path content mode owner group target argv fatal?)
+  entry?
+  (kind entry-kind)
+  (path entry-path)
+  (content entry-content)
+  (mode entry-mode)
+  (owner entry-owner)
+  (group entry-group)
+  (target entry-target)
+  (argv entry-argv)
+  (fatal? entry-fatal?))
+
+(define* (entry kind path #:key content mode owner group target argv (fatal? #t))
+  (%entry kind path content mode owner group target argv fatal?))
+
+(define* (file-entry path content #:key (mode #o644) (owner "root") (group "root"))
+  (entry 'file path #:content content #:mode mode
+         #:owner owner #:group group))
+
+(define* (directory-entry path #:key (mode #o755) (owner "root") (group "root"))
+  (entry 'directory path #:mode mode #:owner owner #:group group))
+
+(define (symlink-entry path target)
+  (entry 'symlink path #:target target))
+
+(define* (command-entry argv #:key (fatal? #t))
+  (entry 'command (car argv) #:argv argv #:fatal? fatal?))
+
+(define (plan-files plan)
+  (filter (lambda (item) (not (eq? (entry-kind item) 'command))) plan))
+
+(define (plan-commands plan)
+  (filter (lambda (item) (eq? (entry-kind item) 'command)) plan))
+
+(define (path-under root path)
+  "Return PATH under ROOT, refusing anything that would escape ROOT."
+  (let* ((clean-root (if (or (string=? root "") (string=? root "/"))
+                         ""
+                         (string-trim-right root #\/)))
+         (clean-path (if (string-prefix? "/" path)
+                         path
+                         (string-append "/" path))))
+    (when (string-contains clean-path "/../")
+      (error "path escapes root" path))
+    (string-append clean-root clean-path)))
+
+(define (mkdir-parents directory)
+  (unless (or (string-null? directory)
+              (string=? directory "/")
+              (file-exists? directory))
+    (mkdir-parents (dirname directory))
+    (mkdir directory #o755)))
+
+(define (resolve-owner name)
+  (if (or (not name) (string=? name "root"))
+      (list 0 0)
+      (let ((entry (catch #t
+                     (lambda () (getpwnam name))
+                     (lambda args #f))))
+        (if entry
+            (list (passwd:uid entry) (passwd:gid entry))
+            (let ((group (catch #t
+                           (lambda () (getgrnam name))
+                           (lambda args #f))))
+              (if group
+                  (list 0 (group:gid group))
+                  (list 0 0)))))))
+
+(define (resolve-owner-and-group owner group)
+  (let ((uid (if owner (car (resolve-owner owner)) 0))
+        (gid (if group
+                 (let ((entry (catch #t
+                                (lambda () (getgrnam group))
+                                (lambda args #f))))
+                   (if entry (group:gid entry) 0))
+                 0)))
+    (list uid gid)))
+
+(define (chown-if-root path owner group)
+  (when (zero? (getuid))
+    (let ((ids (resolve-owner-and-group owner group)))
+      (false-if-exception (chown path (car ids) (cadr ids))))))
+
+(define (stage-entry! root item)
+  (let ((path (path-under root (entry-path item))))
+    (case (entry-kind item)
+      ((directory)
+       (mkdir-parents path)
+       (unless (file-exists? path) (mkdir path (entry-mode item)))
+       (chmod path (entry-mode item))
+       (chown-if-root path (entry-owner item) (entry-group item)))
+      ((file)
+       (mkdir-parents (dirname path))
+       (when (file-exists? path)
+         (unless (eq? (stat:type (stat path)) 'regular)
+           (error "cannot write a file over a non-file" path)))
+       (let ((temporary (format #f "~a.heks-new.~a" path (getpid))))
+         (call-with-output-file temporary
+           (lambda (port) (display (entry-content item) port)))
+         (chmod temporary (entry-mode item))
+         (chown-if-root temporary (entry-owner item) (entry-group item))
+         (rename-file temporary path)))
+      ((symlink)
+       (mkdir-parents (dirname path))
+       (let ((current (catch #t
+                        (lambda () (readlink path))
+                        (lambda args #f))))
+         (unless (equal? current (entry-target item))
+           (when (or (file-exists? path) current)
+             (delete-file path))
+           (symlink (entry-target item) path)))
+       (chown-if-root path (entry-owner item) (entry-group item)))
+      (else
+       (error "unknown plan entry kind" (entry-kind item))))))
+
+(define* (stage-plan! plan #:key (root ""))
+  "Stage every file, directory and symlink in PLAN under ROOT.
+Return the number of entries staged."
+  (let loop ((remaining plan) (count 0))
+    (if (null? remaining)
+        count
+        (let ((item (car remaining)))
+          (if (eq? (entry-kind item) 'command)
+              (loop (cdr remaining) count)
+              (begin
+                (stage-entry! root item)
+                (loop (cdr remaining) (+ count 1))))))))
+
+(define (root-required!)
+  (unless (zero? (getuid))
+    (format (current-error-port)
+            "heks-vps apply: run as root (current uid ~a)~%" (getuid))
+    (exit 1)))
+
+(define* (apply-commands! plan #:key (port (current-output-port)))
+  "Run the command entries of PLAN in order.  Return the number that
+succeeded.  A failing non-fatal command is reported and skipped; a
+failing fatal command is reported and stops the rest."
+  (let loop ((remaining (plan-commands plan)) (succeeded 0))
+    (if (null? remaining)
+        succeeded
+        (let* ((item (car remaining))
+               (argv (entry-argv item)))
+          (format port "heks-vps: running ~a~%" (string-join argv " "))
+          (let ((status (apply system* argv)))
+            (if (and (integer? status) (zero? status))
+                (loop (cdr remaining) (+ succeeded 1))
+                (begin
+                  (format (current-error-port)
+                          "heks-vps: command failed (status ~a): ~a~%"
+                          status (string-join argv " "))
+                  (if (entry-fatal? item)
+                      (begin
+                        (format (current-error-port)
+                                "heks-vps: stopping after a fatal command failure~%")
+                        (exit 1))
+                      (loop (cdr remaining) succeeded)))))))))
+
+(define* (apply-plan! plan #:key (port (current-output-port)))
+  "Stage PLAN under `/` and run its commands.  Requires root."
+  (root-required!)
+  (stage-plan! plan #:root "")
+  (apply-commands! plan #:port port))
+
+;;; plan.scm ends here

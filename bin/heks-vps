@@ -1,0 +1,42 @@
+#!/usr/bin/env -S guile --no-auto-compile -s
+!#
+;; heks-vps - launcher for the Guile CLI
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+;;
+;; Resolves the checkout from its own location so the same file works
+;; from a development checkout and from /etc/byggsteg/job-clone/heks-vps/trunk.
+
+(use-modules (srfi srfi-13))
+
+(define (script-root)
+  (let ((override (getenv "HEKS_VPS_ROOT")))
+    (if (and override (> (string-length override) 0))
+        (canonicalize-path override)
+        (let* ((script (car (command-line)))
+               (resolved (canonicalize-path
+                          (if (string-contains script "/")
+                              script
+                              (let loop ((dirs (string-split (or (getenv "PATH") "") #\:)))
+                                (cond
+                                 ((null? dirs) script)
+                                 ((file-exists? (string-append (if (string-null? (car dirs))
+                                                                   "."
+                                                                   (car dirs))
+                                                               "/" script))
+                                  (string-append (if (string-null? (car dirs))
+                                                     "."
+                                                     (car dirs))
+                                                 "/" script))
+                                 (else (loop (cdr dirs)))))))))
+          (canonicalize-path (string-append (dirname resolved) "/.."))))))
+
+(let* ((root (script-root))
+       (source (string-append root "/src")))
+  (setenv "HEKS_VPS_ROOT" root)
+  (setenv "HEKS_VPS_SOURCE" root)
+  (set! %load-path (cons source %load-path))
+  (set! %load-compiled-path (cons source %load-compiled-path)))
+(use-modules (heks-vps cli))
+(exit (main))

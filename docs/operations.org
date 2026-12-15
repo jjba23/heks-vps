@@ -1,0 +1,167 @@
+#+TITLE: Operations: backups, radio, maintenance, containers and security
+
+* Backups and GFS retention
+
+Backups are encrypted archives under `/heks-vps-backups/<project>/` with
+sidecar checksums.  The passphrase is read from `/root/.backup-password`; the
+PostgreSQL job uses `sudo -u postgres /usr/bin/pg_dumpall --clean --if-exists`
+and encrypts the stream with `openssl enc -aes-256-cbc`.  Project jobs tar
+their sources and encrypt them the same way.  Every project in
+`backup-projects` gets a backup and prune script and a cron entry in
+`/etc/cron.d/heks-vps`.
+
+- `/etc/heks-vps/jobs/backup-<project>.scm` creates an archive and checksum.
+- `/etc/heks-vps/jobs/prune-<project>.scm` enforces the local retention.
+- `/etc/heks-vps/jobs/backup-upload.scm` runs as `backer-upper` hourly at
+  minute 58 and copies archives to the Storage Box over SSH alias
+  `wolkenschlosslagerung` (remote root `heks-vps-backups`), retrying
+  failures and restarting the upload service as needed.
+- `/etc/cron.d/heks-vps-maintenance` runs `heks-vps gfs --apply` as
+  `backer-upper` at 02:45.  GFS keeps generational copies (son/father/
+  grandfather style) on the Storage Box and writes markers to
+  `/var/lib/heks-vps/gfs` through `/etc/heks-vps/jobs/gfs-backup.scm`.  The run
+  records `last-success` and archive counts for the dashboard.
+
+Plan a retention run without changing anything:
+
+#+begin_src sh
+/usr/local/bin/heks-vps gfs
+sudo /usr/local/bin/heks-vps gfs --apply
+#+end_src
+
+GFS only deletes regular archives and their sidecars; symlinks and
+unexpected files are left alone.  `verify-backups.scm` runs weekly and checks
+the local archive integrity.  The disk report emits archive counts, byte
+totals, newest timestamps and GFS age metrics to
+`/var/lib/prometheus/node-exporter/heks_vps_disk.prom`.
+
+* Radio (MPD + Icecast)
+
+The radio renders `/etc/mpd.conf` and `/etc/icecast.xml` using the four
+secrets in `/etc/secrets` (`mpd-admin`, `mpd-read`, `icecast-source`,
+`icecast-admin`).  `heks-vps secrets bootstrap` generates them when missing.
+MPD listens on 6600 and Icecast on 6690; the firewall opens both.
+
+Three streams are encoded:
+
+- `radio.opus` (high bitrate Opus)
+- `radio-low.opus` (low bitrate Opus)
+- `radio.mp3` (MP3 via lame)
+
+nginx proxies `/radio/` to Icecast on loopback.  The health check script
+publishes metrics and, after repeated bad checks (Icecast or MPD down, or
+expected sources missing), restarts Icecast with `sv restart icecast` and
+queues the library when MPD is stopped with an empty queue.  The library is
+read from `/mnt/wolkenschlosslagerung`.  State lives in
+`/var/lib/heks-vps/radio` (`failures`, `facts`).  Logs are in
+`/var/log/heks-vps/mpd.log` and `/var/log/heks-vps/icecast.log`.
+
+* Maintenance cron
+
+`/etc/cron.d/heks-vps-maintenance` schedules:
+
+| Job | Schedule | Script |
+|-----+----------+--------|
+| disk report | hourly at minute 7 | `/etc/heks-vps/jobs/disk-report.scm` |
+| XBPS cache/orphan cleanup | Sunday 03:00 | `/etc/heks-vps/jobs/xbps-clean.scm` |
+| Nix GC (optional, skipped when nix is absent) | Sunday 03:30 | `/etc/heks-vps/jobs/nix-gc.scm` |
+| verify backups | Sunday 04:00 | `/etc/heks-vps/jobs/verify-backups.scm` |
+| Podman prune | Saturday 04:00 | `/etc/heks-vps/jobs/podman-prune.scm` |
+| user cache cleanup | Saturday 04:30 | `/etc/heks-vps/jobs/cache-clean.scm` |
+| `/tmp` cleanup | daily 04:45 | `/etc/heks-vps/jobs/tmp-clean.scm` |
+| old log rotation | daily 04:15 | `/etc/heks-vps/jobs/log-clean.scm` |
+| build clone prune | Sunday 05:20 | `/etc/heks-vps/jobs/build-clone-prune.scm` |
+| symbanta event retention | daily 03:20 | `/etc/heks-vps/jobs/symbanta-events-retention.scm` |
+| GFS retention | daily 02:45 | `/etc/heks-vps/jobs/gfs-backup.scm` as `backer-upper` |
+
+Output goes to `/var/log/heks-vps/<job>.log`.  Each job is a Guile script
+calling `(heks-vps maintenance-runtime)`.  `xbps-clean.scm` runs
+`xbps-remove -y -O -O`, `xbps-remove -y -o`, and publishes
+`heks_vps_xbps_cache_bytes` and `heks_vps_xbps_clean_timestamp_seconds`.
+
+* Application daemons and PostgreSQL
+
+Seven application runit services run `maak production-server` in the
+corresponding checkout under `/etc/byggsteg/job-clone/<project>/trunk`:
+
+`byggsteg-daemon`, `torikomi-daemon`, `lucidplan-daemon`,
+`symbanta-api-daemon`, `wikimusic-daemon`, `pingwing-daemon`,
+`ggg-daemon`.
+
+The Byggsteg environment sets `BYGGSTEG_CONTAINER_RUNTIME=podman`,
+`BYGGSTEG_CONTAINER_USER=byggsteg-runner`, `CARGO_INCREMENTAL=0`,
+`CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`, with umask 002
+and group `users`.  `maak` is installed from the pinned release archive by
+`/etc/heks-vps/jobs/install-maak.scm` into `/usr/local`.
+
+PostgreSQL uses `/etc/postgresql/heks-vps.conf`, `/etc/postgresql/pg_hba.conf`
+and data directory `/var/lib/postgresql/heks-vps`, initialized on first start
+with `/usr/bin/initdb` and started with `/usr/bin/postgres` by
+`/etc/sv/postgresql/run`.  Only the app database and loopback access are
+exposed; the firewall does not open 5432.
+
+`auto-upgrade.scm` runs from cron as `joe`, pulls the checkout with
+`git pull --ff-only`, and reapplies the plan when it changed.  `heks-vps`
+itself runs from `/etc/byggsteg/job-clone/heks-vps/trunk` through the wrapper
+`/usr/local/bin/heks-vps`.
+
+* Containers
+
+Rootless Podman is configured for `joe` and `byggsteg-runner`:
+
+- `/etc/containers/registries.conf`, `storage.conf`, `policy.json`,
+  `containers.conf` are rendered by `(heks-vps containers)`.
+- `/etc/subuid` and `/etc/subgid` give deterministic ranges (`joe` 100000,
+  `byggsteg-runner` 165536, 65536 ids each).
+- `/etc/heks-vps/jobs/secrets-apply.scm` runs every 15 minutes from
+  `/etc/cron.d/heks-vps-secrets`, executing
+  `/usr/local/bin/heks-vps secrets-apply --apply --user joe --user byggsteg-runner`.
+  It derives `docker.io` `auth.json` from `/etc/secrets/dockerhub-token`
+  (registry user `jjba23`).
+- `/etc/sv/podman-api-joe` and `/etc/sv/podman-api-byggsteg-runner` expose
+  the Podman API sockets for their users.  `podman-prune.scm` removes unused
+  containers, images, build cache and volumes older than 168 hours.
+
+Secrets directory `/etc/secrets` must stay mode 0700 with files mode 0600.
+The cron derivation logs to `/var/log/heks-vps/secrets-apply.log`.
+
+* Security audit and CVE checks
+
+`/etc/cron.d/heks-vps-security` runs `/usr/local/bin/heks-vps audit` daily at
+05:20 as root.  The audit:
+
+1. Fetches the CISA KEV JSON feed with `curl`.
+2. Parses `xbps-query -l` into installed package names (dropping version and
+   revision) and matches KEV entries added within the recent window against
+   package words (case-insensitive whole-word matches).
+3. Checks the effective `sshd -T` configuration for weak settings such as
+   password authentication, root password login, X11 forwarding and empty
+   passwords.
+4. Checks file modes for secrets/SSH configuration.
+5. Reports host age from the mtime of `/var/lib/heks-vps/last-upgrade`.
+6. Writes the Prometheus textfile
+   `/var/lib/prometheus/node-exporter/heks_vps_security.prom`.
+
+If the feed is unavailable, the audit writes `heks_vps_cve_feed_up 0` and
+does not invent matches.  Read the latest result with:
+
+#+begin_src sh
+sudo /usr/local/bin/heks-vps audit
+cat /var/lib/prometheus/node-exporter/heks_vps_security.prom
+#+end_src
+
+* Firewall, SSH and kernel hardening
+
+- `/etc/iptables/iptables.rules` and `/etc/iptables/ip6tables.rules` allow
+  SSH 2323, HTTP 80, HTTPS 443 (tcp and UDP/QUIC), MPD 6600 and Icecast 6690.
+  Everything else inbound is dropped; loopback and established flows are
+  allowed.
+- `/etc/ssh/sshd_config.d/heks-vps.conf` sets Port 2323,
+  `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
+  `PermitRootLogin prohibit-password`, `PubkeyAuthentication yes`,
+  `X11Forwarding no`, `MaxStartups 12:30:60`, `MaxAuthTries 4`,
+  `LoginGraceTime 20`, `PrintMotd no`, `ClientAliveInterval 120` and
+  `ClientAliveCountMax 3`.
+- `/etc/sysctl.d/heks-vps.conf` enables SYN cookies, harder BPF/kptr
+  restrictions, backlog tuning and other network hardening from
+  `(heks-vps firewall)`.

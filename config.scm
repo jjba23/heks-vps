@@ -1,0 +1,99 @@
+;; heks-vps - configuration
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+;;; Commentary:
+;;
+;; This is the file to edit.  It is loaded before every command, so a
+;; change here is picked up by `render', `stage' and `apply' alike.
+;; Each setting is an SRFI-39 parameter from (heks-vps settings): the
+;; form below sets it.
+
+;;; Code:
+
+(use-modules (heks-vps settings))
+
+;; Host identity and accounts.
+(hostname "heks-vps")
+(admin-user "joe")
+(runner-user "byggsteg-runner")
+(backup-user "backer-upper")
+(admin-email "jjbigorra@gmail.com")
+(primary-domain "jointhefreeworld.org")
+(secondary-domain "carvoeirowaterfun.com")
+(timezone "Europe/Amsterdam")
+(locale "en_US.utf8")
+(locales
+ '("en_US.UTF-8" "es_ES.UTF-8" "pt_BR.UTF-8" "pt_PT.UTF-8"
+   "fr_FR.UTF-8" "ru_RU.UTF-8" "zh_CN.UTF-8" "ar_DZ.UTF-8"
+   "en_GB.UTF-8" "es_AR.UTF-8" "ja_JP.UTF-8" "nl_NL.UTF-8"
+   "de_DE.UTF-8" "it_IT.UTF-8" "el_GR.UTF-8" "zh_TW.UTF-8"
+   "ar_SA.UTF-8" "cs_CZ.UTF-8" "da_DK.UTF-8" "fi_FI.UTF-8"
+   "nb_NO.UTF-8" "pl_PL.UTF-8" "sv_SE.UTF-8" "tr_TR.UTF-8"
+   "uk_UA.UTF-8" "hi_IN.UTF-8"))
+
+;; Public SSH keys installed for root and the admin account.  The ISO
+;; generator can also add keys per build with `iso build --ssh-key FILE'.
+(ssh-authorized-keys '())
+
+;; Paths.  The checkout root is also where auto-upgrade runs `git pull'
+;; before applying the new configuration.
+(secrets-directory "/etc/secrets")
+(config-directory "/etc/heks-vps")
+(state-directory "/var/lib/heks-vps")
+(log-directory "/var/log/heks-vps")
+(metrics-directory "/var/lib/prometheus/node-exporter")
+(backup-root "/heks-vps-backups")
+(gfs-marker-directory "/var/lib/heks-vps/gfs")
+(radio-state-directory "/var/lib/heks-vps/radio")
+(web-root "/srv/http")
+(clone-root "/etc/byggsteg/job-clone")
+(checkout-directory "/etc/byggsteg/job-clone/heks-vps/trunk")
+
+;; The Storage Box where the music library lives and backups are uploaded.
+(storage-mount "/mnt/wolkenschlosslagerung")
+(storage-ssh-alias "wolkenschlosslagerung")
+(storage-remote-root "heks-vps-backups")
+
+;; SSH listens here; the firewall opens only this port plus 80, 443,
+;; 6600 (MPD) and 6690 (Icecast).
+(ssh-port 2323)
+
+;; Set to #t to render a minimal nginx configuration (only the core site,
+;; radio and monitoring endpoints), or #f for the full set of application vhosts.
+(minimal-nginx? #f)
+
+;; Monitoring stack (Prometheus, Loki, Grafana, Alloy, Tempo).
+(enable-monitoring? #t)
+(install-monitoring-tarballs? #t)
+
+;; Every domain that gets a vhost and a Let's Encrypt certificate.  A
+;; `:www' suffix adds the `www.' alias to the certificate and redirects
+;; it to the bare domain.
+(nginx-sites
+ '("jointhefreeworld.org"
+   "carvoeirowaterfun.com"
+   "jointhefreeworld.org:www"
+   "byggsteg.jointhefreeworld.org"
+   "lucidplan.jointhefreeworld.org"
+   "hygguile.jointhefreeworld.org"
+   "torikomi.jointhefreeworld.org"
+   "prometheus.jointhefreeworld.org"
+   "prometheus-exporter.jointhefreeworld.org"
+   "grafana.jointhefreeworld.org"
+   "wikimusic.jointhefreeworld.org"
+   "pingwing.jointhefreeworld.org"
+   "ggg.jointhefreeworld.org"
+   "sift.jointhefreeworld.org"
+   "wip-site.jointhefreeworld.org"
+   "visus-aeternus.jointhefreeworld.org"
+   "symbanta.jointhefreeworld.org"
+   "api.symbanta.jointhefreeworld.org"))
+
+;; Projects backed up locally and retained on the Storage Box with GFS.
+(backup-projects
+ '("wikimusic" "static-sites" "lucidplan" "torikomi"
+   "byggsteg" "pingwing" "postgres"))
+
+;;; config.scm ends here

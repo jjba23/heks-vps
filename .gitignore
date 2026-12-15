@@ -1,0 +1,11 @@
+*.go
+*.tmp
+/tmp/
+/stage/
+/.guile_history
+
+/reports/
+/.freebuff/
+/.jj/
+
+/dist/

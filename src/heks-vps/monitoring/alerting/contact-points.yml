@@ -1,0 +1,22 @@
+# heks-vps - my Lisp machine cloud server
+#
+# SPDX-License-Identifier: MIT
+# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+apiVersion: 1
+
+# The address is the admin email in config.scm, and the SMTP credentials are
+# read from /etc/secrets/grafana-smtp when Grafana starts.
+# Delivery needs the [smtp] section of grafana.ini, whose credentials are
+# read from /etc/secrets/grafana-smtp at service start.
+
+contactPoints:
+  - orgId: 1
+    name: heks-vps email
+    receivers:
+      - uid: heks-vps-email
+        type: email
+        settings:
+          addresses: jjbigorra@gmail.com
+          singleEmail: false
+        disableResolveMessage: false

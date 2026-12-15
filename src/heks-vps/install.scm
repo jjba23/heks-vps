@@ -1,0 +1,189 @@
+;; heks-vps - a minimal Void Linux web server configuration in Guile Scheme
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+;;; Commentary:
+;;
+;; Assemble the full install plan for a Void Linux web server.  The plan
+;; is pure data until `stage-plan!' or `apply-plan!' runs it:
+;;
+;;   heks-vps stage --root /tmp/preview   write the files for inspection
+;;   sudo heks-vps apply                  write them to / and run the commands
+;;
+;; Every generated run script, job and helper is a Guile Scheme script
+;; installed next to the runtime library under /etc/heks-vps/lib/heks-vps.
+;; Commands are argv lists, never shell strings.  Accounts and directory
+;; ownership are created first, then packages, the pinned monitoring
+;; binaries and the maak task runner are installed, host identity is
+;; applied and the services are restarted.
+
+;;; Code:
+
+(define-module (heks-vps install)
+  #:use-module (ice-9 format)
+  #:use-module (ice-9 optargs)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-13)
+  #:use-module ((heks-vps settings) #:prefix set:)
+  #:use-module (heks-vps prelude)
+  #:use-module (heks-vps plan)
+  #:use-module (heks-vps packages)
+  #:use-module (heks-vps nginx)
+  #:use-module (heks-vps certbot)
+  #:use-module (heks-vps firewall)
+  #:use-module (heks-vps radio)
+  #:use-module (heks-vps jobs)
+  #:use-module (heks-vps maintenance)
+  #:use-module (heks-vps containers)
+  #:use-module (heks-vps monitoring)
+  #:use-module (heks-vps security)
+  #:use-module (heks-vps host)
+  #:use-module (heks-vps apps)
+  #:use-module (heks-vps services)
+  #:export (accounts-script
+            install-maak-script
+            cli-wrapper-text
+            install-entries
+            install-commands
+            install-plan
+            stage-install
+            apply-install))
+
+(define (source-directory)
+  (dirname (or (current-filename)
+               (string-append (or (getenv "HEKS_VPS_SOURCE") ".")
+                              "/src/heks-vps/install.scm"))))
+
+(define (accounts-script)
+  (scheme-script
+   (format #f "(use-modules (heks-vps runtime))
+(exit (create-accounts #:log-file ~s
+                       #:admin-user ~s
+                       #:runner-user ~s
+                       #:backup-user ~s))
+"
+           (service-log-file 'create-accounts)
+           (set:admin-user)
+           (set:runner-user)
+           (set:backup-user))))
+
+(define (install-maak-script)
+  (scheme-script
+   (format #f "(use-modules (heks-vps runtime))
+(exit (install-maak #:log-file ~s
+                    #:version \"1.6.11\"
+                    #:checksum \"df4480b36b12ee2819c062b22e71832c2d2915b18e57e6f80a0397b9629fb9f8\"))
+"
+           (service-log-file 'install-maak))))
+
+(define (cli-wrapper-text)
+  (scheme-script
+   (format #f "(let ((launcher ~s))
+  (apply execl launcher launcher (cdr (command-line))))
+"
+           (join-path (set:checkout-directory) "bin" "heks-vps"))))
+
+(define (restart-all-script)
+  (let* ((services
+          (append
+           (map car (service-run-scripts))
+           package-services
+           (list "sshd" "crond" "socklog-unix" "nanoklogd"
+                 "openntpd" "dbus" "elogind"))))
+    (scheme-script
+     (format #f "(use-modules (heks-vps runtime))
+(exit (restart-services #:log-file ~s
+                        #:services '~s))
+"
+             (service-log-file 'restart-all)
+             (delete-duplicates services)))))
+
+(define (runtime-lib-entries)
+  (let ((source (source-directory)))
+    (list
+     (directory-entry "/etc/heks-vps/lib" #:mode #o755)
+     (directory-entry "/etc/heks-vps/lib/heks-vps" #:mode #o755)
+     (file-entry "/etc/heks-vps/lib/heks-vps/runtime.scm"
+                 (read-file (join-path source "runtime.scm"))
+                 #:mode #o644)
+     (file-entry "/etc/heks-vps/lib/heks-vps/maintenance-runtime.scm"
+                 (read-file (join-path source "maintenance-runtime.scm"))
+                 #:mode #o644)
+     (file-entry "/etc/heks-vps/lib/heks-vps/cve.scm"
+                 (read-file (join-path source "cve.scm"))
+                 #:mode #o644))))
+
+(define (install-entries)
+  (append
+   (list
+    (directory-entry "/usr/local/bin" #:mode #o755)
+    (directory-entry "/etc/byggsteg" #:mode #o2775
+                     #:owner "root" #:group "users")
+    (directory-entry (set:clone-root) #:mode #o2775
+                     #:owner "root" #:group "users")
+    (directory-entry "/var/lib/prometheus/node-exporter" #:mode #o755)
+    (file-entry "/etc/heks-vps/jobs/create-accounts.scm"
+                (accounts-script)
+                #:mode #o755)
+    (file-entry "/etc/heks-vps/jobs/install-maak.scm"
+                (install-maak-script)
+                #:mode #o755)
+    (file-entry "/etc/heks-vps/jobs/restart-all.scm"
+                (restart-all-script)
+                #:mode #o755)
+    (file-entry "/usr/local/bin/heks-vps"
+                (cli-wrapper-text)
+                #:mode #o755))
+   (runtime-lib-entries)))
+
+(define (install-commands)
+  (append
+   (list
+    (command-entry (list "/etc/heks-vps/jobs/create-accounts.scm"))
+    (let ((argv (install-packages-argv)))
+      (command-entry (cons "/usr/bin/xbps-install" (cdr argv))))
+    (command-entry (list "/etc/heks-vps/jobs/install-maak.scm")))
+   (if (and (set:enable-monitoring?) (set:install-monitoring-tarballs?))
+       (list (command-entry
+              (list "/etc/heks-vps/jobs/install-monitoring.scm")))
+       '())
+   (list
+    (command-entry (list "/etc/heks-vps/jobs/enable-sshd-include.scm")
+                   #:fatal? #f)
+    (command-entry (list "/etc/heks-vps/jobs/configure-host.scm")
+                   #:fatal? #f)
+    (command-entry (list "/etc/heks-vps/jobs/clone-applications.scm")
+                   #:fatal? #f)
+    (command-entry (list "/etc/heks-vps/jobs/secrets-apply.scm")
+                   #:fatal? #f)
+    (command-entry (list "/usr/sbin/nginx" "-t") #:fatal? #f)
+    (command-entry (list "/etc/heks-vps/jobs/restart-all.scm")
+                   #:fatal? #f))))
+
+(define (install-plan)
+  "Return the complete plan for the host."
+  (append
+   (nginx-entries)
+   (certbot-entries)
+   firewall-entries
+   sysctl-entries
+   (host-entries)
+   (apps-entries)
+   (radio-entries)
+   (jobs-entries)
+   (maintenance-entries)
+   (containers-entries)
+   (if (set:enable-monitoring?) (monitoring-entries) '())
+   (security-entries)
+   (services-entries)
+   (install-entries)
+   (install-commands)))
+
+(define* (stage-install #:key (root ""))
+  (stage-plan! (install-plan) #:root root))
+
+(define* (apply-install #:key (port (current-output-port)))
+  (apply-plan! (install-plan) #:port port))
+
+;;; install.scm ends here

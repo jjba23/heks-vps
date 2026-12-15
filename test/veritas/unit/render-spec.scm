@@ -1,0 +1,462 @@
+;; heks-vps - unit tests for the text renderers
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+;;; Commentary:
+;;
+;; Every renderer is pure text.  These tests pin down the wolk-jjba
+;; functionality that must survive the port to Void Linux: the nginx
+;; security and radio settings, the firewall without Minecraft, the
+;; backups and prune jobs without Minecraft, the radio streams, the
+;; PostgreSQL backup, the XBPS maintenance and the secrets contract.
+
+;;; Code:
+
+(define-module (veritas unit render-spec)
+  #:use-module (veritas veritas)
+  #:use-module (ice-9 format)
+  #:use-module (ice-9 ftw)
+  #:use-module (ice-9 popen)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-11)
+  #:use-module (srfi srfi-13)
+  #:use-module ((heks-vps settings) #:prefix set:)
+  #:use-module (heks-vps plan)
+  #:use-module (heks-vps nginx)
+  #:use-module (heks-vps firewall)
+  #:use-module (heks-vps radio)
+  #:use-module (heks-vps jobs)
+  #:use-module (heks-vps maintenance)
+  #:use-module (heks-vps secrets)
+  #:use-module (heks-vps gfs)
+  #:use-module (heks-vps services)
+  #:use-module (heks-vps host)
+  #:use-module (heks-vps apps)
+  #:use-module (heks-vps provision)
+  #:use-module (heks-vps iso)
+  #:use-module ((heks-vps runtime) #:prefix rt:)
+  #:use-module (veritas temp)
+  #:export (spec))
+
+(define (contains? text needle)
+  (and (string-contains text needle) #t))
+
+(define (tree-files root)
+  (let loop ((directory root) (result '()))
+    (if (not (file-exists? directory))
+        result
+        (let walk ((names (sort (filter (lambda (name)
+                                         (not (member name '("." ".."))))
+                                       (catch #t (lambda () (scandir directory))
+                                         (lambda args '())))
+                               string<?))
+                   (result result))
+          (if (null? names)
+              result
+              (let* ((path (string-append directory "/" (car names)))
+                     (st (catch #t (lambda () (lstat path)) (lambda args #f))))
+                (cond
+                 ((not st) (walk (cdr names) result))
+                 ((eq? (stat:type st) 'directory)
+                  (walk (cdr names) (loop path result)))
+                 (else (walk (cdr names) (cons path result))))))))))
+
+(define (read-entry path entries)
+  (let ((entry (find (lambda (entry)
+                      (and (eq? (entry-kind entry) 'file)
+                           (string=? (entry-path entry) path)))
+                    entries)))
+    (and entry (entry-content entry))))
+
+(define (nginx-suite)
+  (suite "nginx"
+    #:concurrent? #f
+    (test "TLS, HTTP/2 and HTTP/3 Are Configured"
+      (let ((conf (nginx-conf-text)))
+        (assert-true (contains? conf "listen 443 ssl;")
+          #:name "HTTPS is configured")
+        (assert-true (contains? conf "listen 443 quic;")
+          #:name "QUIC is configured")
+        (assert-true (contains? conf "http2 on;")
+          #:name "HTTP/2 is enabled")
+        (assert-true (contains? conf "Alt-Svc")
+          #:name "The HTTP/3 advertisement is present")))
+    (test "The Security Headers Are Present"
+      (let ((conf (nginx-conf-text)))
+        (assert-true (contains? conf "Strict-Transport-Security")
+          #:name "HSTS is sent")
+        (assert-true (contains? conf "X-Content-Type-Options")
+          #:name "No-sniff is sent")))
+    (test "The Radio Is Proxied"
+      (let ((conf (nginx-conf-text)))
+        (assert-true (contains? conf "upstream radio-icecast")
+          #:name "The Icecast upstream is declared")
+        (assert-true (contains? conf "/radio/")
+          #:name "The radio paths are proxied")))
+    (test "Minimal nginx Keeps Only the Core Vhosts"
+      (let ((full (nginx-conf-text))
+            (minimal (nginx-conf-text #:minimal-conf #t)))
+        (assert-true (contains? full "byggsteg.jointhefreeworld.org")
+          #:name "The full config has the application vhosts")
+        (assert-equal #:expect #f
+          #:got (contains? minimal "byggsteg.jointhefreeworld.org")
+          #:name "The minimal config omits them")
+        (assert-true (contains? minimal "prometheus.jointhefreeworld.org")
+          #:name "But keeps the metrics vhost")))
+    (test "Every Certificate Is Declared"
+      (let ((certs (nginx-certificates)))
+        (assert-true (any (lambda (cert)
+                            (string=? (car cert) "jointhefreeworld.org"))
+                          certs)
+          #:name "The main domain has a certificate")
+        (assert-true (any (lambda (cert)
+                            (equal? (cdr cert)
+                                    '("jointhefreeworld.org" "www.jointhefreeworld.org")))
+                          certs)
+          #:name "The main certificate carries the www alias")))))
+
+(define (firewall-suite)
+  (suite "Firewall and sysctl"
+    #:concurrent? #f
+    (test "Minecraft's Port Is Gone"
+      (let ((v4 (iptables-rules-v4))
+            (v6 (iptables-rules-v6)))
+        (assert-equal #:expect #f #:got (contains? v4 "25565")
+          #:name "IPv4 has no Minecraft port")
+        (assert-equal #:expect #f #:got (contains? v6 "25565")
+          #:name "IPv6 has no Minecraft port")))
+    (test "SSH, HTTP, HTTPS and Radio Are Open"
+      (let ((v4 (iptables-rules-v4))
+            (v6 (iptables-rules-v6)))
+        (for-each (lambda (needle)
+                    (assert-true (contains? v4 needle)
+                      #:name (format #f "IPv4 accepts ~a" needle)))
+                  '("--dport 2323 -j ACCEPT"
+                    "--dport 80 -j ACCEPT"
+                    "--dport 443 -j ACCEPT"
+                    "--dport 6600 -j ACCEPT"
+                    "--dport 6690 -j ACCEPT"))
+        (assert-true (contains? v6 "--dport 2323 -j ACCEPT")
+          #:name "IPv6 accepts SSH")))
+    (test "The Hardening List Is Applied"
+      (let ((conf (sysctl-conf-text)))
+        (assert-true (contains? conf "kernel.kptr_restrict = 2")
+          #:name "kptr_restrict is set")
+        (assert-true (contains? conf "kernel.unprivileged_bpf_disabled = 1")
+          #:name "unprivileged BPF is disabled")
+        (assert-true (contains? conf "net.ipv4.tcp_syncookies = 1")
+          #:name "SYN cookies are enabled")))))
+
+(define (radio-suite)
+  (suite "Radio"
+    #:concurrent? #f
+    (test "Three Streams Are Encoded"
+      (assert-equal #:expect '("radio.opus" "radio-low.opus" "radio.mp3")
+        #:got (map car radio-streams)
+        #:name "Opus high, Opus low and MP3"))
+    (test "MPD Sends to All Three Mounts"
+      (let ((conf (radio-mpd-config-text #:source-password "src"
+                                          #:admin-password "adm"
+                                          #:read-password "read")))
+        (for-each (lambda (mount)
+                    (assert-true (contains? conf (format #f "mount \"/~a\"" mount))
+                      #:name (format #f "MPD encodes ~a" mount)))
+                  '("radio.opus" "radio-low.opus" "radio.mp3"))
+        (assert-true (contains? conf "encoder \"lame\"")
+          #:name "The MP3 stream uses lame")))
+    (test "Icecast Reads the Passwords and Port"
+      (let ((xml (icecast-config-text #:source-password "src"
+                                       #:admin-password "adm")))
+        (assert-true (contains? xml "<source-password>src</source-password>")
+          #:name "The source password is rendered")
+        (assert-true (contains? xml "<port>6690</port>")
+          #:name "Icecast listens on 6690")))
+    (test "The Health Check Is a Guile Runtime Job"
+      (let ((script (radio-health-script)))
+        (assert-true (contains? script "#!/usr/bin/env -S guile")
+          #:name "The health check has a Guile shebang")
+        (assert-true (contains? script "(heks-vps runtime)")
+          #:name "The health check calls the runtime module")
+        (assert-true (contains? script "radio-health")
+          #:name "The runtime radio check is called")
+        (assert-true (contains? script "#:restart-after 3")
+          #:name "The restart threshold is passed")
+        (assert-equal #:expect #f #:got (contains? script "#!/bin/sh")
+          #:name "No shell script is generated")))))
+
+(define (jobs-suite)
+  (suite "Backups and maintenance"
+    #:concurrent? #f
+    (test "The Backup List Has No Minecraft"
+      (let ((names (map car (backup-jobs))))
+        (assert-equal #:expect #f
+          #:got (any (lambda (name)
+                       (and (string-contains (symbol->string name) "minecraft") #t))
+                     names)
+          #:name "No backup job is named minecraft")
+        (assert-true (if (memq 'backup-wikimusic names) #t #f)
+          #:name "WikiMusic is backed up")
+        (assert-true (if (memq 'backup-postgres names) #t #f)
+          #:name "PostgreSQL is backed up")
+        (assert-true (if (memq 'backup-torikomi names) #t #f)
+          #:name "Torikomi is backed up")))
+    (test "PostgreSQL Uses pg_dumpall in Scheme"
+      (let ((script (caddr (assoc 'backup-postgres (backup-jobs)))))
+        (assert-true (contains? script "dump-backup")
+          #:name "The Scheme runtime dump job is called")
+        (assert-true (contains? script "/usr/bin/pg_dumpall")
+          #:name "pg_dumpall is the dump command")
+        (assert-true (contains? script "--clean")
+          #:name "The dump is clean and restorable")
+        (assert-equal #:expect #f #:got (contains? script "#!/bin/sh")
+          #:name "The job is not a shell script")))
+    (test "The Cron Files Are Produced"
+      (let ((jobs (jobs-entries)))
+        (assert-equal #:expect 1
+          #:got (length (filter (lambda (entry)
+                                  (and (eq? (entry-kind entry) 'file)
+                                       (string=? (entry-path entry) "/etc/cron.d/heks-vps")))
+                                jobs))
+          #:name "One heks-vps cron file is produced")))
+    (test "The Upload Runs as Backer-Upper"
+      (let ((cron (read-entry "/etc/cron.d/heks-vps" (jobs-entries))))
+        (assert-true (contains? cron "58 * * * * backer-upper")
+          #:name "backup-upload is scheduled hourly as backer-upper")
+        (assert-true (contains? cron "backup-upload.scm")
+          #:name "The upload Scheme script is scheduled")
+        (assert-equal #:expect #f #:got (contains? cron ">>")
+          #:name "Cron does not use shell redirection")))
+    (test "Maintenance Replaces Guix GC with XBPS Cleanup"
+      (let ((xbps (xbps-clean-script))
+            (entries (maintenance-entries)))
+        (assert-true (contains? xbps "heks-vps maintenance-runtime")
+          #:name "The maintenance runtime is called")
+        (assert-true (contains? xbps "xbps-clean")
+          #:name "The xbps cleanup job is called")
+        (assert-true (contains? xbps "/var/cache/xbps")
+          #:name "The XBPS cache path is passed")
+        (assert-true
+         (any (lambda (entry)
+                (and (eq? (entry-kind entry) 'file)
+                     (string=? (entry-path entry) "/etc/cron.d/heks-vps-maintenance")))
+              entries)
+          #:name "The maintenance cron file is rendered")))
+    (test "GFS Runs From the Maintenance Cron File"
+      (let* ((entries (maintenance-entries))
+             (cron (find (lambda (entry)
+                           (and (eq? (entry-kind entry) 'file)
+                                (string=? (entry-path entry) "/etc/cron.d/heks-vps-maintenance")))
+                         entries))
+             (job (read-entry "/etc/heks-vps/jobs/gfs-backup.scm" entries)))
+        (assert-true (contains? (entry-content cron) "/etc/heks-vps/jobs/gfs-backup.scm")
+          #:name "GFS retention is scheduled")
+        (assert-true (contains? job "(heks-vps runtime)")
+          #:name "The GFS job is a Scheme runtime script")
+        (assert-true (contains? job "gfs")
+          #:name "It runs the gfs --apply command")))))
+
+(define (secrets-gfs-suite)
+  (suite "Secrets and GFS"
+    #:concurrent? #f
+    (test "Base64 Matches RFC 4648"
+      (assert-equal #:expect "Zm9vYmFy" #:got (base64-encode-string "foobar")
+        #:name "foobar")
+      (assert-equal #:expect "Zm9v" #:got (base64-encode-string "foo")
+        #:name "Padding with one =")
+      (assert-equal #:expect "Zm8=" #:got (base64-encode-string "fo")
+        #:name "Padding with two ="))
+    (test "auth.json Carries the Registry Login"
+      (let ((json (registry-auth-json "docker.io" "jjba23" "token")))
+        (assert-true (contains? json "\"docker.io\"")
+          #:name "The registry is named")
+        (assert-true (contains? json (base64-encode-string "jjba23:token"))
+          #:name "The auth field is base64 of user:token")))
+    (test "A Fresh Archive Is Kept as Son"
+      (let ((archive (cons 1000000000 "wikimusic-1000000000.tar.gz.enc")))
+        (let-values (((kept deleted)
+                      (gfs-plan (list archive) #:now 1000000000)))
+          (assert-equal #:expect (list (list archive 'son))
+            #:got kept
+            #:name "The only archive is kept")
+          (assert-equal #:expect '() #:got deleted
+            #:name "Nothing is deleted"))))
+    (test "An Expired Archive Is Deleted"
+      (let* ((now 1000000000)
+             (old (cons (- now (* 400 86400))
+                        "old-1.tar.gz.enc")))
+        (let-values (((kept deleted)
+                      (gfs-plan (list old) #:now now)))
+          (assert-true (null? kept)
+            #:name "An archive older than a year is not kept")
+          (assert-equal #:expect (list old) #:got deleted
+            #:name "And it is in the delete list"))))
+    (test "The SSH Drop-In Locks SSH Down"
+      (let ((conf (sshd-dropin-text)))
+        (assert-true (contains? conf "PasswordAuthentication no")
+          #:name "Passwords are disabled")
+        (assert-true (contains? conf "PermitRootLogin prohibit-password")
+          #:name "Root only uses a key")
+        (assert-true (contains? conf "X11Forwarding no")
+          #:name "X11 forwarding is off")
+        (assert-true (contains? conf "Port 2323")
+          #:name "SSH listens on 2323")))))
+
+(define (parity-iso-suite)
+  (suite "Parity and ISO"
+    #:concurrent? #f
+    (test "Host Identity Entries Are Generated in Scheme"
+      (let* ((entries (host-entries))
+             (script (read-entry "/etc/heks-vps/jobs/configure-host.scm" entries)))
+        (assert-true (if (read-entry "/etc/hostname" entries) #t #f)
+          #:name "The hostname file is planned")
+        (assert-true
+         (if (find (lambda (entry)
+                     (and (eq? (entry-kind entry) 'symlink)
+                          (string=? (entry-path entry) "/etc/localtime")))
+                   entries)
+             #t #f)
+          #:name "The timezone symlink is planned")
+        (assert-true (contains? script "(heks-vps runtime)")
+          #:name "The configure-host job calls the runtime")
+        (assert-true (contains? script "configure-host")
+          #:name "It applies the host identity")))
+    (test "Application Checkouts Mirror Wolk"
+      (let* ((entries (apps-entries))
+             (script (read-entry "/etc/heks-vps/jobs/clone-applications.scm" entries)))
+        (assert-true (> (length (application-repositories)) 20)
+          #:name "The full application repository list is configured")
+        (assert-true (contains? script "(heks-vps runtime)")
+          #:name "The clone job calls the runtime")
+        (assert-true (contains? script "clone-applications")
+          #:name "It clones missing checkouts")))
+    (test "ISO Include Tree Contains the Guile Provision Service"
+      (let* ((root (make-temporary-directory "heks-vps-iso-include"))
+             (ssh-key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey test@example"))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((count (render-iso root #:ssh-keys (list ssh-key)
+                                     #:target-disk "auto"
+                                     #:after-action 'poweroff)))
+              (assert-true (> count 50)
+                #:name "The ISO include tree is complete")
+              (let ((run (call-with-input-file
+                            (string-append root "/etc/sv/heks-vps-provision/run")
+                            get-string-all)))
+                (assert-true (contains? run "#!/usr/bin/env -S guile")
+                  #:name "The live provision run script is Guile")
+                (assert-true (contains? run "(heks-vps provision)")
+                  #:name "It calls the provision module"))
+              (assert-equal #:expect "/etc/sv/heks-vps-provision"
+                #:got (readlink (string-append
+                                 root "/etc/runit/runsvdir/default/heks-vps-provision"))
+                #:name "The live service is enabled in runit")
+              (let ((conf (call-with-input-file
+                            (string-append root "/heks-vps/provision.conf")
+                            get-string-all)))
+                (assert-true (contains? conf "after_action=poweroff")
+                  #:name "The after action is rendered into the ISO"))
+              (let ((keys (call-with-input-file
+                            (string-append root "/heks-vps/authorized_keys")
+                            get-string-all)))
+                (assert-true (contains? keys ssh-key)
+                  #:name "The SSH key is included"))
+              (assert-true
+               (file-exists? (string-append
+                              root "/usr/local/share/heks-vps/bin/heks-vps"))
+               #:name "The checkout is copied into the ISO")
+              (assert-true
+               (file-exists? (string-append
+                              root "/usr/local/lib/heks-vps/provision.scm"))
+               #:name "The provision library is installed for the live system")
+              (let ((shell-files
+                     (filter (lambda (path) (string-suffix? ".sh" path))
+                             (tree-files root))))
+                (assert-equal #:expect '() #:got shell-files
+                  #:name "No shell script is included in the ISO"))))
+          (lambda () (remove-directory-tree root)))))
+    (test "ISO Build Options Work Before the Root Check"
+      (let ((out (open-output-string))
+            (err (open-output-string)))
+        (parameterize ((current-output-port out)
+                       (current-error-port err))
+          (assert-equal #:expect 0
+            #:got (build-iso-command (list "--help"))
+            #:name "--help returns success")
+          (assert-true (contains? (get-output-string out)
+                                  "Usage: heks-vps iso build")
+            #:name "--help prints the build usage")
+          (assert-equal #:expect 2
+            #:got (build-iso-command (list "--after" "nonsense"))
+            #:name "A bad --after value is rejected")
+          (assert-equal #:expect 2
+            #:got (build-iso-command (list "--bogus"))
+            #:name "An unknown option is rejected"))))
+    (test "Read-Only Render Works Without Secrets"
+      (let ((directory (make-temporary-directory "heks-vps-no-secrets")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (parameterize ((set:secrets-directory directory))
+              (assert-equal #:expect 4
+                #:got (length (missing-generated-secrets))
+                #:name "All four missing radio secrets are reported")
+              (assert-equal #:expect "REPLACE-ME-mpd-admin"
+                #:got (with-missing-secrets-placeholder
+                       (lambda () (read-secret "mpd-admin")))
+                #:name "Rendering uses a placeholder instead of failing")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Provision Helpers Render Disk Configuration"
+      (assert-equal #:expect "/dev/sda2"
+        #:got (partition-path "/dev/sda" 2)
+        #:name "SATA partitions are numbered directly")
+      (assert-equal #:expect "/dev/nvme0n1p1"
+        #:got (partition-path "/dev/nvme0n1" 1)
+        #:name "NVMe partitions get a p")
+      (assert-true (contains? (sfdisk-script #t) "C12A7328")
+        #:name "UEFI gets an EFI system partition")
+      (assert-true (contains? (sfdisk-script #f) "label: dos")
+        #:name "BIOS gets a DOS label")
+      (assert-true (contains? (fstab-text "root-uuid" "efi-uuid") "umask=0077")
+        #:name "The EFI partition is mounted with a safe umask"))
+    (test "Runtime Helpers Work Without a Shell"
+      (let* ((directory (make-temporary-directory "heks-vps-runtime-spec"))
+             (log (string-append directory "/prune.log")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((archive (string-append directory "/a.tar.gz.enc")))
+              (call-with-output-file archive (lambda (p) (display "x" p)))
+              (call-with-output-file (string-append archive ".sha256")
+                (lambda (p) (display "x" p))))
+            (assert-equal #:expect 0
+              #:got (rt:prune-backups #:log-file log #:pwd directory
+                                      #:keep-amount 0 #:keep-days #f)
+              #:name "Pruning runs in Scheme")
+            (assert-equal #:expect #f
+              #:got (file-exists? (string-append directory "/a.tar.gz.enc"))
+              #:name "The pruned archive is gone")
+            (assert-equal #:expect #f
+              #:got (file-exists? (string-append directory "/a.tar.gz.enc.sha256"))
+              #:name "Its checksum sidecar is gone")
+            (assert-equal #:expect 3 #:got (rt:wait->exit 768)
+              #:name "Encoded wait statuses decode to exit codes")
+            (let-values (((lines status) (run-output (list "/bin/echo" "hello"))))
+              (assert-equal #:expect '("hello") #:got lines
+                #:name "GFS run-output uses argv")
+              (assert-equal #:expect 0 #:got status
+                #:name "GFS run-output reports success")))
+          (lambda () (remove-directory-tree directory)))))))
+
+(define (spec)
+  (veritas-run #:concurrent? #f #:shuffle? #f
+    (nginx-suite)
+    (firewall-suite)
+    (radio-suite)
+    (jobs-suite)
+    (secrets-gfs-suite)
+    (parity-iso-suite)))
+
+;;; render-spec.scm ends here

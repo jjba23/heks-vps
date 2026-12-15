@@ -1,0 +1,39 @@
+#+TITLE: Changelog
+#+OPTIONS: toc:nil num:nil
+
+All notable changes to heks-vps are recorded here.  Releases are tagged
+`vX.Y.Z` and published on GitHub.
+
+* v3.0.0 — 2026-12-15
+
+This is the first public release of the third-generation heks-vps server
+configuration.
+
+- **Pure Guile Scheme configuration:** every rendered configuration file,
+  runit run script, cron job, hook and helper now calls the installed Guile
+  runtime library under `/etc/heks-vps/lib/heks-vps/` instead of embedding
+  shell scripts in strings.  Commands use argv lists.
+- **Full web-server feature set:** nginx with TLS, HTTP/2, HTTP/3/QUIC,
+  Certbot, SSH hardening, iptables and sysctl baseline, PostgreSQL, MPD +
+  Icecast radio, encrypted backups with Storage Box upload and GFS
+  retention, maintenance jobs, rootless Podman containers and the
+  Prometheus/Loki/Grafana/Alloy/Tempo monitoring stack.
+- **CVE and security audit:** CISA KEV matching against installed XBPS
+  packages and sshd configuration checks, exported as Prometheus textfile
+  metrics.
+- **Host identity and application checkouts:** hostname, timezone, locale
+  configuration, wolk locale list, `/etc/hosts`, and Scheme-driven cloning
+  of the application repository list.
+- **Unattended VPS provisioning ISO:** `heks-vps iso render` produces the
+  live include tree and `heks-vps iso build` drives pinned `void-mklive`.
+  The live Guile service partitions the target disk, installs Void, copies
+  the checkout, runs `secrets bootstrap` and `apply`, installs SSH keys,
+  generates initramfs and GRUB, and reboots or powers off.
+- **Read-only rendering without secrets:** `heks-vps render` warns and uses
+  placeholder radio passwords when the secrets directory is not populated,
+  so a fresh checkout can be inspected before bootstrap.
+- **Project tooling and release process:** a `maak.scm` task manifest,
+  GitHub Actions CI for tests/staging/assets/script checks, and this
+  changelog with a `maak release` flow.
+- **Deliberate non-goals:** no Minecraft server and no desktop-adjacent
+  services; see `docs/non-goals.org`.

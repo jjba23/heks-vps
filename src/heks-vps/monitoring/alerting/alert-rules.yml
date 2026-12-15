@@ -1,0 +1,1615 @@
+# heks-vps - my Lisp machine cloud server
+#
+# SPDX-License-Identifier: MIT
+# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+apiVersion: 1
+
+# Alert rules for the runit daemons.
+#
+# Loki rules use the same `job="host"` file streams as the logs
+# dashboard.  The "log stream missing" rules use Alloy's per-file counter
+# (loki_source_file_file_bytes_total) and are gated on Alloy itself being
+# up, so a restart of Alloy does not produce a burst of false alarms; a
+# separate rule covers monitoring targets going down.
+#
+# `noDataState: OK` is deliberate: an error query that finds nothing
+# returns no series, which must mean "all good", not "no data".
+#
+# The restart-loop rule is the relaxed early warning of the group: it
+# counts start-up banners rather than crash markers, so it also catches a
+# daemon that dies before it can log an error, and it fires at a warning
+# only after four restarts in an hour -- one restart is what a
+# reconfigure looks like.
+
+groups:
+  - orgId: 1
+    name: runit-daemons
+    folder: heks-vps
+    interval: 1m
+    rules:
+      - uid: runit-daemon-crash-markers
+        title: runit daemon crash markers
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange:
+              from: 600
+              to: 0
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: 'sum by (service) (count_over_time({job="host", service=~".+-daemon|icecast"} |~ "(?i)\\b(backtrace|core dumped|segmentation fault|unhandled exception|panicked at|fatal error)\\b" [5m]))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Crash markers in {{ $labels.service }}"
+          description: "{{ $labels.service }} logged crash-like output (backtrace, panic, core dump or segmentation fault) in the last five minutes."
+
+      - uid: runit-daemon-errors
+        title: runit daemon repeated errors
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: 'sum by (service) (count_over_time({job="host", service=~".+-daemon|icecast"} |~ "(?i)\\b(error|fatal|panic|critical|failed|failure)\\b" [10m]))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 5
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated errors in {{ $labels.service }}"
+          description: "{{ $labels.service }} logged more than five error-like lines in ten minutes."
+
+      - uid: runit-daemon-restart-loop
+        title: runit daemon restarting repeatedly
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: 'sum by (service) (count_over_time({job="host", service=~".+-daemon|icecast|grafana|prometheus|loki|alloy|tempo"} |~ "(?i)(starting|started|listening on|ready to serve|serving on)" [1h]))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 3
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} has restarted more than three times in an hour"
+          description: "Start-up lines from {{ $labels.service }} appeared more than three times in the last hour, so the runit is probably respawning it in a crash loop. This is a relaxed warning: a single restart is what an apply looks like. Check `sudo sv status {{ $labels.service }}` and the tail of /var/log/heks-vps/{{ $labels.service }}.log."
+
+      - uid: runit-monitoring-target-down
+        title: Monitoring target down
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 600
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'up{job=~"prometheus|loki|alloy|tempo|node"}'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Monitoring target {{ $labels.job }} is down"
+          description: "Prometheus has failed to scrape {{ $labels.job }} ({{ $labels.instance }}) for five minutes."
+
+      - uid: runit-log-stream-missing-byggsteg
+        title: "Log stream missing: byggsteg-daemon"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/byggsteg-daemon.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: byggsteg-daemon
+        annotations:
+          summary: "Alloy is not tailing byggsteg-daemon's log"
+          description: "The file /var/log/heks-vps/byggsteg-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
+
+      - uid: runit-log-stream-missing-lucidplan
+        title: "Log stream missing: lucidplan-daemon"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/lucidplan-daemon.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: lucidplan-daemon
+        annotations:
+          summary: "Alloy is not tailing lucidplan-daemon's log"
+          description: "The file /var/log/heks-vps/lucidplan-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
+
+      - uid: runit-log-stream-missing-wikimusic
+        title: "Log stream missing: wikimusic-daemon"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/wikimusic-daemon.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: wikimusic-daemon
+        annotations:
+          summary: "Alloy is not tailing wikimusic-daemon's log"
+          description: "The file /var/log/heks-vps/wikimusic-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
+
+      - uid: runit-log-stream-missing-pingwing
+        title: "Log stream missing: pingwing-daemon"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/pingwing-daemon.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: pingwing-daemon
+        annotations:
+          summary: "Alloy is not tailing pingwing-daemon's log"
+          description: "The file /var/log/heks-vps/pingwing-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
+
+      - uid: runit-log-stream-missing-torikomi
+        title: "Log stream missing: torikomi-daemon"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/torikomi-daemon.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: torikomi-daemon
+        annotations:
+          summary: "Alloy is not tailing torikomi-daemon's log"
+          description: "The file /var/log/heks-vps/torikomi-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
+
+      - uid: runit-log-stream-missing-symbanta-api
+        title: "Log stream missing: symbanta-api-daemon"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/symbanta-api-daemon.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: symbanta-api-daemon
+        annotations:
+          summary: "Alloy is not tailing symbanta-api-daemon's log"
+          description: "The file /var/log/heks-vps/symbanta-api-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
+
+      - uid: runit-log-stream-missing-icecast
+        title: "Log stream missing: icecast"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/icecast.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: icecast
+        annotations:
+          summary: "Alloy is not tailing the Icecast log"
+          description: "The file /var/log/heks-vps/icecast.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the server stopped writing to it."
+
+  # Disk pressure and backup freshness.
+  #
+  # The node_filesystem_* series come from the node exporter; the heks_vps_*
+  # series are written by the runit jobs in (heks-vps maintenance)
+  # into the exporter's textfile directory.  Two properties of the
+  # heks_vps_* metrics matter for these rules:
+  #
+  #   - `heks_vps_backup_newest_timestamp_seconds' is 0 for a project that
+  #     has no archive at all, so "there is no backup" is caught by the
+  #     same rule as "the backup is old" -- `time() - 0' is enormous.
+  #   - `heks_vps_disk_report_timestamp_seconds' is the canary for the
+  #     reporting itself: if it stops advancing, either the disk-report
+  #     job is not running or node exporter is not reading its textfile
+  #     directory, and every other heks_vps_* rule would be silently
+  #     "no data" instead of firing.
+  #
+  # Backups are made twice a day, so 26 hours is one missed run plus an
+  # hour of slack.  `noDataState: OK' is kept for the same reason as in
+  # the daemon group: a query that matches nothing means "nothing wrong
+  # to report", and the report-stale rule covers the case where the
+  # metrics are missing for a reason.
+  - orgId: 1
+    name: disk-and-backups
+    folder: heks-vps
+    interval: 1m
+    rules:
+      - uid: disk-space-low
+        title: Disk space low
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: '100 * (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|devtmpfs|squashfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|devtmpfs|squashfs|overlay"})'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 85
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Root filesystem is more than 85% full"
+          description: "{{ $value }}% of / is in use. The scheduled cleanups (xbps-clean, podman-prune, cache-clean, tmp-clean) reclaim space on a schedule, so a steady climb means something is growing faster than they clean: check `sudo du -sh /var/cache/xbps /var/lib/* /heks-vps-backups` and the Disk hygiene section of the README."
+
+      - uid: disk-space-critical
+        title: Disk space critically low
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: '100 * (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|devtmpfs|squashfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|devtmpfs|squashfs|overlay"})'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 93
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Root filesystem is more than 93% full"
+          description: "{{ $value }}% of / is in use. At this level a backup can fail half-way (a partially written archive is discarded, so nothing is corrupted, but the night's backup is lost) and PostgreSQL may refuse writes. Free space now: run `sudo /etc/heks-vps/jobs/xbps-clean.scm`, then check `df -h /`."
+
+      - uid: disk-fill-forecast
+        title: Disk will fill within a day
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 21600
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'predict_linear(node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|devtmpfs|squashfs|overlay"}[6h], 24 * 3600)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Free space is projected to run out within 24 hours"
+          description: "Linear extrapolation of the last six hours of free space reaches zero within a day. A fill rate like that is a runaway log, a builder cache or a backup loop, not growth: look at `sudo du -sh /var/cache/xbps /var/lib/*` and the disk_* series on this dashboard."
+
+      - uid: backup-stale
+        title: Backup is stale
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "time() - max by (project) (heks_vps_backup_newest_timestamp_seconds)"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 93600
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No new {{ $labels.project }} backup for over 26 hours"
+          description: "The newest {{ $labels.project }} archive is older than 26 hours, which is one missed run of its twice-daily cron job (a project with no archive at all reports age = time since the epoch, so it fires too). Check /etc/cron.d/heks-vps, run `sudo /etc/heks-vps/jobs/backup-{{ $labels.project }}.scm` by hand, and read the tail of /var/log/heks-vps/backup-{{ $labels.project }}.log: a full disk, a database that failed its PRAGMA quick_check, and a wrong path all end here."
+
+      - uid: backup-upload-stale
+        title: Off-site mirror is stale
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "time() - max(heks_vps_backup_upload_last_success_timestamp_seconds)"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 10800
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The backups have not reached the Storage Box for over three hours"
+          description: "backup-upload has not finished a run for more than three hours, so every archive exists on this disk only. The job is an rsync over ssh run from cron as backer-upper; it fails as a whole rather than quietly when its arguments do not suit that transport. Check /etc/cron.d/heks-vps, the tail of /var/log/heks-vps/backup-upload.log, and run `/etc/heks-vps/jobs/backup-upload.scm` by hand as backer-upper with `sudo -u backer-upper`."
+
+      - uid: retention-expired-rows
+        title: Database retention is not holding
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "max(heks_vps_postgres_events_expired)"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "symbanta's events table still holds rows older than a month"
+          description: "prune-symbanta-events reports rows in app_db.public.events older than its window, which means the delete did not keep up: a batch that lost its `lock_timeout' race, a run that hit its batch cap with a backlog to work through (two million rows, so this clears itself over some days), or a job that stopped running at all. Check /etc/cron.d/heks-vps-maintenance and /var/log/heks-vps/symbanta-events-retention.log, which prints the batches it deletes, then run `sudo /etc/heks-vps/jobs/symbanta-events-retention.scm` by hand."
+
+      - uid: backup-verified-stale
+        title: Backups have not been verified
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "time() - max(heks_vps_backup_verified_timestamp_seconds)"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 691200
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "verify-backups has not succeeded in a week"
+          description: "The weekly job that decrypts the newest archive of every project and reads it back has not reported a success for more than eight days. Either it is failing -- /etc/cron.d/heks-vps-maintenance and /var/log/heks-vps/verify-backups.log will say which project and why -- or it is no longer scheduled. Run `sudo /etc/heks-vps/jobs/verify-backups.scm` by hand."
+
+      - uid: disk-report-stale
+        title: Disk and backup metrics are stale
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "time() - heks_vps_disk_report_timestamp_seconds"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 7200
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: Alerting
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The hourly disk report has not run for two hours"
+          description: "disk-report writes /var/lib/prometheus/node-exporter/heks_vps_disk.prom every hour. It is missing or old, so the backup age metrics (and the alerts built on them) prove nothing right now. Check /etc/cron.d/heks-vps-maintenance, run `sudo /etc/heks-vps/jobs/disk-report.scm` by hand, read the tail of /var/log/heks-vps/disk-report.log, and check that node exporter is pointed at the same textfile directory (`curl -s 127.0.0.1:9100/metrics | grep heks_vps_`)."
+
+      - uid: gfs-backup-stale
+        title: Long-term retention has not run
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "time() - heks_vps_gfs_last_success_timestamp_seconds"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 259200
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The GFS retention job has not succeeded for three days"
+          description: "gfs-backup runs every night at 02:45 and promotes one archive per week and one per month into heks-vps-backups/archive/ on the Storage Box, then prunes that tree. It has not reported a success for more than three days, so no new weekly or monthly archive exists and the pruned tree is not shrinking either. Check /etc/cron.d/heks-vps-maintenance and /var/log/heks-vps/gfs-backup.log, then run `/usr/local/bin/heks-vps gfs` (a dry run) by hand as backer-upper, and `--apply` once it looks right."
+
+      - uid: long-term-archive-missing
+        title: No long-term archive for a project
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'heks_vps_archive_backups{project=~".+"}'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.project }} has no archive in the long-term tree"
+          description: "heks-vps-backups/archive/{{ $labels.project }} on the Storage Box is empty, so the only copies of this project's data are the handful of archives the hourly mirror keeps (three days at most). The nightly promotion should have created one; see the `Long-term retention has not run` alert and /var/log/heks-vps/gfs-backup.log."
+
+  # The radio: Icecast, the sources MPD pushes into it, and the library
+  # the stream is read from.
+  #
+  # The rules are split by what a human would have to do about them.
+  # `radio-icecast-down`, `radio-source-missing` and `radio-mpd-down` are
+  # the ones the five-minute `radio-health` job also tries to repair by
+  # restarting the daemons, so the alert means "the automatic repair did
+  # not work".  MPD is only restarted when it is down or was playing:
+  # bouncing a paused player would put the music back on, which is the
+  # one thing the job must never do.  `radio-library-unmounted` is
+  # deliberately *not* something the job restarts anything for: with the
+  # Storage Box unreachable a restart cannot help, and the stream comes
+  # back by itself once the mount does.  `radio-silent` is the one that
+  # says "nobody is listening to anything" -- a pause left on, or a
+  # player that stopped -- and it is a warning, not a repair.
+  #
+  # `radio-metrics-stale` is the canary, like `disk-report-stale`: if the
+  # radio-health job stops writing its textfile, everything else here
+  # would sit in "no data" instead of firing.
+  - orgId: 1
+    name: radio
+    folder: heks-vps
+    interval: 1m
+    rules:
+      - uid: radio-icecast-down
+        title: Icecast is not answering
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "heks_vps_radio_up"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Icecast is not answering on 6690"
+          description: "The status endpoint at http://127.0.0.1:6690/status-json.xsl has not answered for ten minutes, so every listener is disconnected. radio-health restarts icecast after three consecutive bad checks (fifteen minutes); if this alert is firing the automatic repair did not work. Check `sudo sv status icecast` and the tail of /var/log/heks-vps/icecast.log."
+
+      - uid: radio-source-missing
+        title: "Radio mount has no source: {{ $labels.mount }}"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "heks_vps_radio_source_connected == 0"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Nothing is pushing /{{ $labels.mount }}"
+          description: "Icecast is up but the mount /{{ $labels.mount }} has no source: MPD is not encoding into it. The other mounts may still be playing, so this is a partial outage - one client profile (for example the mobile one) is dead while the rest works. Check `sudo sv status mpd` and /var/log/heks-vps/mpd.log; the usual causes are a lost Icecast connection on that output and a shout password that no longer matches."
+
+      - uid: radio-mpd-down
+        title: MPD is not answering
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "heks_vps_mpd_up"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MPD is not listening on 6600"
+          description: "The radio has no encoder. radio-health restarts MPD too, so a firing alert means the restart did not help: look at /var/log/heks-vps/mpd.log for a configuration or library error (`sudo sv status mpd`)."
+
+      - uid: radio-library-unmounted
+        title: Music library is not mounted
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "heks_vps_radio_library_mounted"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "/mnt/wolkenschlosslagerung is not mounted"
+          description: "MPD's music lives on the Hetzner Storage Box over CIFS and the mount is gone, so playback cannot read a single file - the stream stalls on the current track and then stops. Nothing restarts automatically for this one on purpose: the radio comes back by itself when the mount does. Check `findmnt /mnt/wolkenschlosslagerung` and that the box answers (`ping u600604.your-storagebox.de`), then `sudo sv restart file-system-/mnt/wolkenschlosslagerung`."
+
+      - uid: radio-library-empty
+        title: MPD database is empty
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "heks_vps_mpd_songs"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "MPD has no songs in its database"
+          description: "The library database at /var/lib/mpd/tag_cache is empty even though the mount is there. radio-health runs `mpc update` when it sees this, and so does the nightly mpd-scan, so a firing alert means the scan itself is failing - usually the mount is up but its contents are missing, which is what a Storage Box without the music/ directory looks like."
+
+      - uid: radio-silent
+        title: Radio has been paused for hours
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "heks_vps_mpd_playing"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The radio has been silent for six hours"
+          description: "MPD is up but nothing has been played for six hours: the stream is up and silent on all mounts. That is either deliberate - a pause or a stop that was left on, which radio-health now leaves alone - or playback stopped on a file it could not decode. `mpc status` says which, and `mpc play` puts the radio back on."
+
+      - uid: radio-metrics-stale
+        title: Radio metrics are stale
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "time() - heks_vps_radio_check_timestamp_seconds"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1200
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: Alerting
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The radio check has not run for twenty minutes"
+          description: "radio-health writes /var/lib/prometheus/node-exporter/heks_vps_radio.prom every five minutes. That file is missing or old, which means the job, node exporter or the textfile directory is broken - and while it is broken, none of the other radio alerts can fire. Check /etc/cron.d/heks-vps, run `sudo /etc/heks-vps/jobs/radio-health.scm` by hand, and read the tail of /var/log/heks-vps/radio-health.log."

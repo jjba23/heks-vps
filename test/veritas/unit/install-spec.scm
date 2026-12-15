@@ -1,0 +1,213 @@
+;; heks-vps - full staged install test
+;;
+;; SPDX-License-Identifier: MIT
+;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+;;; Commentary:
+;;
+;; Render the complete machine into a temporary root.  This is the test
+;; that catches a module that throws while being rendered, a service
+;; without a run script, a missing monitoring asset, a shell script with
+;; a syntax error, and any leftover Minecraft configuration.
+
+;;; Code:
+
+(define-module (veritas unit install-spec)
+  #:use-module (veritas veritas)
+  #:use-module (veritas temp)
+  #:use-module (ice-9 format)
+  #:use-module (ice-9 ftw)
+  #:use-module (ice-9 rdelim)
+  #:use-module (ice-9 popen)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-13)
+  #:use-module ((heks-vps settings) #:prefix set:)
+  #:use-module (heks-vps plan)
+  #:use-module (heks-vps install)
+  #:export (spec))
+
+(define (contains? text needle)
+  (and (string-contains text needle) #t))
+
+(define (write-fixture-secrets directory)
+  (mkdir directory #o700)
+  (for-each (lambda (name)
+              (let ((path (format #f "~a/~a" directory name)))
+                (call-with-output-file path
+                  (lambda (port)
+                    (format port "fixture-~a~%" name)))
+                (chmod path #o600)))
+            '("mpd-admin" "mpd-read" "icecast-source" "icecast-admin"
+              "dockerhub-token")))
+
+(define (staged-files root)
+  "Return every regular file below ROOT, not following symlinks."
+  (let loop ((directory root) (files '()))
+    (if (not (file-exists? directory))
+        files
+        (let ((entries (scandir directory)))
+          (if (not entries)
+              files
+              (let walk ((entries (filter (lambda (name)
+                                            (not (member name '("." ".."))))
+                                          entries))
+                         (files files))
+                (if (null? entries)
+                    files
+                    (let* ((name (car entries))
+                           (path (string-append directory "/" name))
+                           (type (stat:type (lstat path))))
+                      (walk (cdr entries)
+                            (cond
+                             ((eq? type 'directory) (loop path files))
+                             ((eq? type 'regular) (cons path files))
+                             (else files)))))))))))
+
+(define (read-all path)
+  (call-with-input-file path get-string-all))
+
+(define (guile-syntax-ok? path)
+  (zero? (system* "guile" "--no-auto-compile" "-c"
+                  (format #f "(call-with-input-file ~s (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))"
+                          path))))
+
+(define (guile-script? path)
+  (and (file-exists? path)
+       (eq? (stat:type (stat path)) 'regular)
+       (let ((port (open-input-file path)))
+         (let ((start (get-string-n port 2)))
+           (close-port port)
+           (equal? start "#!")))))
+
+(define (staged-plan-ok? root)
+  (and (file-exists? (string-append root "/etc/nginx/nginx.conf"))
+       (file-exists? (string-append root "/etc/mpd.conf"))
+       (file-exists? (string-append root "/etc/icecast.xml"))
+       (file-exists? (string-append root "/etc/grafana/grafana.ini"))
+       (file-exists? (string-append root "/etc/logrotate.d/heks-vps"))
+       (file-exists? (string-append root "/etc/sv/alloy/run"))
+       (file-exists? (string-append root "/etc/sv/byggsteg-daemon/run"))
+       (file-exists? (string-append root "/etc/sv/podman-api-joe/run"))
+       (file-exists? (string-append root "/etc/cron.d/heks-vps"))
+       (file-exists? (string-append root "/etc/cron.d/heks-vps-maintenance"))
+       (file-exists? (string-append root "/etc/cron.d/heks-vps-security"))
+       (file-exists? (string-append root "/etc/heks-vps/monitoring/prometheus.yml"))
+       (file-exists? (string-append root "/usr/local/bin/heks-vps"))))
+
+(define (spec)
+  (let ((fixture (make-temporary-directory "heks-vps-install-spec"))
+        (secrets (string-append (make-temporary-directory "heks-vps-secrets-spec")
+                                "/secrets")))
+    (dynamic-wind
+      (lambda () #t)
+      (lambda ()
+        (write-fixture-secrets secrets)
+        (let ((root (string-append fixture "/stage")))
+          (veritas-run #:concurrent? #f #:shuffle? #f
+            (suite "The complete staged machine"
+              #:concurrent? #f #:shuffle? #f
+              (test "The Plan Stages Without Throwing"
+                (let ((count (parameterize ((set:secrets-directory secrets))
+                               (stage-plan! (install-plan) #:root root))))
+                  (assert-true (> count 100)
+                    #:name "A substantial tree was staged")
+                  (assert-true (staged-plan-ok? root)
+                    #:name "The core configuration files are present")))
+              (test "Every Service Has a Run Script and an Enable Link"
+                (let ((services '("nginx" "icecast" "mpd" "postgresql"
+                                  "heks-vps-network" "heks-vps-node-exporter"
+                                  "byggsteg-daemon" "torikomi-daemon"
+                                  "lucidplan-daemon" "symbanta-api-daemon"
+                                  "wikimusic-daemon" "pingwing-daemon"
+                                  "ggg-daemon" "prometheus" "loki" "grafana"
+                                  "tempo" "alloy" "podman-api-joe"
+                                  "podman-api-byggsteg-runner"))
+                      (links '("sshd" "crond" "socklog-unix" "nanoklogd"
+                               "openntpd" "dbus" "elogind" "dhcpcd")))
+                  (for-each
+                   (lambda (name)
+                     (assert-true
+                      (file-exists? (format #f "~a/etc/sv/~a/run" root name))
+                      #:name (format #f "~a has a run script" name))
+                     (assert-equal
+                      #:expect (format #f "/etc/sv/~a" name)
+                      #:got (readlink (format #f "~a/etc/runit/runsvdir/default/~a"
+                                              root name))
+                      #:name (format #f "~a is enabled" name)))
+                   services)
+                  (for-each
+                   (lambda (name)
+                     (assert-equal
+                      #:expect (format #f "/etc/sv/~a" name)
+                      #:got (readlink (format #f "~a/etc/runit/runsvdir/default/~a"
+                                              root name))
+                      #:name (format #f "package service ~a is enabled" name)))
+                   links)))
+              (test "Every Generated Script Is Guile Scheme and Parses"
+                (let* ((all (staged-files root))
+                       (shell-files (filter (lambda (path)
+                                              (string-suffix? ".sh" path)) all))
+                       (scripts (filter (lambda (path)
+                                          (and (not (string-prefix? "/var/cache" path))
+                                               (or (guile-script? path)
+                                                   (string-suffix? ".scm" path))))
+                                        all)))
+                  (assert-equal #:expect '() #:got shell-files
+                    #:name "No .sh file is staged")
+                  (assert-true (> (length scripts) 40)
+                    #:name "The Guile scripts were found")
+                  (for-each (lambda (path)
+                              (assert-true (guile-syntax-ok? path)
+                                #:name (format #f "guile read ~a"
+                                               (string-drop path (string-length root)))))
+                            scripts)))
+              (test "No Minecraft and No Old Namespace Remain"
+                (let* ((text (string-join
+                             (map read-all
+                                  (filter (lambda (path)
+                                            (or (string-suffix? ".scm" path)
+                                                (string-suffix? ".sh" path)
+                                                (string-suffix? ".conf" path)
+                                                (string-suffix? ".yml" path)
+                                                (string-suffix? ".json" path)
+                                                (string-suffix? ".rules" path)
+                                                (string-suffix? ".xml" path)
+                                                (string=? (basename path) "run")
+                                                (string-prefix? (string-append root "/etc/cron.d/")
+                                                                path)))
+                                          (staged-files root)))
+                             "\n"))
+                      (lower (string-downcase text)))
+                  (assert-equal #:expect #f
+                    #:got (contains? lower "minecraft")
+                    #:name "No staged file mentions Minecraft")
+                  (assert-equal #:expect #f
+                    #:got (contains? lower "25565")
+                    #:name "No staged file opens the Minecraft port")
+                  (assert-equal #:expect #f
+                    #:got (contains? lower "wolk_security")
+                    #:name "No old wolk metric prefix remains")))
+              (test "The Secrets and Monitoring Assets Are Wired"
+                (assert-true
+                 (contains? (read-all (format #f "~a/etc/cron.d/heks-vps-secrets" root))
+                            "secrets-apply.scm")
+                  #:name "secrets-apply is on cron")
+                (assert-true
+                 (contains? (read-all (format #f "~a/etc/heks-vps/grafana/provisioning/datasources/datasources.yml" root))
+                            "uid: prometheus")
+                  #:name "Grafana provisions Prometheus")
+                (assert-true
+                 (contains? (read-all (format #f "~a/etc/heks-vps/monitoring/alloy.alloy" root))
+                            "/var/log/socklog/*/current")
+                  #:name "Alloy tails Void's socklog files"))
+              (test "The CLI Wrapper Points at the Checkout"
+                (assert-true
+                 (contains? (read-all (format #f "~a/usr/local/bin/heks-vps" root))
+                            "/etc/byggsteg/job-clone/heks-vps/trunk/bin/heks-vps")
+                  #:name "The installed wrapper runs the checkout's CLI"))))))
+      (lambda ()
+        (remove-directory-tree fixture)
+        (remove-directory-tree (dirname secrets))))))
+
+;;; install-spec.scm ends here

@@ -1,0 +1,157 @@
+#+TITLE: Deploying heks-vps on Void Linux
+
+This page describes how to prepare a Void Linux host, apply the heks-vps
+plan, obtain certificates and keep the host updateable.
+
+* Host assumptions
+
+- Void Linux with runit: services live under `/etc/sv/<name>` and enable links
+  under `/etc/runit/runsvdir/default/<name>` (normally `/var/service`).
+- Guile 3 is available (the package list includes `guile`).
+- A fresh VPS can instead be provisioned unattended from the ISO; see
+[[file:iso.org][docs/iso.org]].  The checkout is at
+`/etc/byggsteg/job-clone/heks-vps/trunk` or
+  `checkout-directory` is changed in `config.scm`.
+- Root can run `xbps-install`, create users, write `/etc` and restart services.
+- The Storage Box alias `wolkenschlosslagerung` is configured in
+  `/root/.ssh/config` and `/home/backer-upper/.ssh/config`, and the CIFS
+  mount `/mnt/wolkenschlosslagerung` is present for the radio library and
+  backup uploads.
+
+* Operator-owned files
+
+`heks-vps apply` creates configuration, scripts and service definitions.  It
+does not fabricate credentials that belong to the operator.  Provide these
+before or after the first apply:
+
+| Path | Purpose |
+|------+---------|
+| `/root/.backup-password` | Passphrase used by the encrypted backup and restore jobs. |
+| `/root/.ssh/config`, `/root/.ssh/id_*` | Root SSH access, including the `wolkenschlosslagerung` alias. |
+| `/home/backer-upper/.ssh/` | The `backer-upper` account's key and `config` for the Storage Box upload. |
+| `/etc/secrets/dockerhub-token` | Token for registry user `jjba23`; consumed by `secrets-apply`. |
+| `/etc/secrets/grafana-smtp` | SMTP credential for Grafana alert notifications. |
+| `/etc/secrets/mpd-admin`, `mpd-read`, `icecast-source`, `icecast-admin` | Radio passwords; `heks-vps secrets bootstrap` generates them if absent. |
+| `/mnt/wolkenschlosslagerung` | CIFS mount of the Storage Box music and backup storage. |
+
+Keep `/etc/secrets` mode 0700 and its files mode 0600.
+
+* Applying the configuration
+
+1. Preview the plan without changing the host:
+
+   #+begin_src sh
+   ./bin/heks-vps render | less
+   ./bin/heks-vps stage --root /tmp/heks-vps-stage
+   #+end_src
+
+   The staged tree is a complete view of the files, symlinks and directories
+   that will be written under `/`.  Commands are listed by `render` but never
+   run by `stage`.
+
+2. Bootstrap the generated secrets:
+
+   #+begin_src sh
+   sudo ./bin/heks-vps secrets bootstrap
+   #+end_src
+
+   This creates the secrets directory with mode 0700 when needed, generates
+   the four radio passwords, and calls `secrets-apply` to write container
+   `auth.json` files for `joe` and `byggsteg-runner`.  If the registry token
+   is not present yet, the radio passwords are still generated and the error
+   is reported without failing the command.
+
+3. Apply as root:
+
+   #+begin_src sh
+   cd /etc/byggsteg/job-clone/heks-vps/trunk
+   sudo ./bin/heks-vps apply
+   #+end_src
+
+   `apply` writes every file, directory and symlink entry atomically under
+   `/` (temporary file, mode/ownership, rename), then runs the command entries
+   in order:
+
+   - `create-accounts.scm` creates the groups and users (`joe`,
+     `byggsteg-runner`, `backer-upper`, service accounts) and fixes directory
+     ownership.
+   - `xbps-install -S --yes <packages>` installs the Void package list.
+   - `install-maak.scm` installs the pinned `maak` release into `/usr/local`.
+   - `install-monitoring.scm` (when monitoring and tarball installation are
+     enabled) installs pinned Prometheus, Loki, Grafana, Alloy and Tempo
+     binaries with SHA-256 checks, and installs `node_exporter` from XBPS.
+   - `enable-sshd-include.scm` adds `Include /etc/ssh/sshd_config.d/*.conf` to
+     `/etc/ssh/sshd_config` when missing (non-fatal).
+   - `configure-host.scm` applies hostname, timezone, locale and hosts entries
+     and activates the configured locales (non-fatal).
+   - `clone-applications.scm` clones missing application repositories into
+     `/etc/byggsteg/job-clone/<name>/trunk` and points existing checkouts at
+     their configured remote (non-fatal).
+   - `secrets-apply.scm` writes the container login files (non-fatal).
+   - `nginx -t` validates the rendered configuration (non-fatal).
+   - `restart-all.scm` restarts every custom runit service and the package
+     services (non-fatal).
+
+   The jobs, runit run scripts and helpers are Guile Scheme programs that call
+   the runtime library installed at `/etc/heks-vps/lib/heks-vps/`.
+
+   Some steps are non-fatal on purpose: for example DNS or certificates may
+   not be ready on the very first boot, and the operator can rerun
+   `heks-vps apply` once prerequisites exist.
+
+4. Request the initial certificates:
+
+   #+begin_src sh
+   sudo /etc/heks-vps/jobs/certbot-initial.scm
+   sudo sv restart nginx
+   #+end_src
+
+   The certificate list is derived from `nginx-sites` (including `www.`
+   aliases where `:www` is configured).  Renewal is handled by
+   `/etc/cron.d/heks-vps-certbot` and the deploy hook
+   `/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm`.
+
+* Runit and logs
+
+Enable links are placed in `/etc/runit/runsvdir/default`.  Custom services
+have a `run` script under `/etc/sv/<name>/run`; package services (`sshd`,
+`crond`, `socklog-unix`, `nanoklogd`, `openntpd`, `dbus`, `elogind`, `dhcpcd`) get
+enable links to their package-provided `/etc/sv` directories.
+
+Service logs are flat files under `/var/log/heks-vps/<service>.log`.  System
+logs are written by `socklog-void` under `/var/log/socklog/<facility>/current`.
+Logrotate configuration is `/etc/logrotate.d/heks-vps*`.
+
+Useful checks:
+
+#+begin_src sh
+sv status /etc/sv/* | grep -v '^run:'
+nginx -t
+sshd -T | grep -E 'port |passwordauthentication|x11forwarding'
+iptables-restore --test < /etc/iptables/iptables.rules
+tail -n 100 /var/log/heks-vps/nginx.log
+#+end_src
+
+* Upgrading
+
+`auto-upgrade.scm` runs from cron as the admin account, pulls the checkout
+with `git pull --ff-only`, and applies the plan again when the checkout
+changed.  The wrapper installed at `/usr/local/bin/heks-vps` always runs the
+CLI from `/etc/byggsteg/job-clone/heks-vps/trunk`.
+
+To upgrade by hand:
+
+#+begin_src sh
+cd /etc/byggsteg/job-clone/heks-vps/trunk
+git pull --ff-only
+./bin/heks-vps render /etc/nginx/nginx.conf
+sudo ./bin/heks-vps apply
+#+end_src
+
+* Rollback and review
+
+`heks-vps` does not keep a separate copy of every replaced file.  Keep a
+host backup or snapshot before major changes, and use `stage --root DIR` with
+`diff -ru` to compare a staged tree with the current `/etc` before applying.
+Because stage writes files atomically, a failed write leaves the previous
+file in place.

@@ -1,0 +1,120 @@
+# heks-vps - CI workflow
+#
+# SPDX-License-Identifier: MIT
+# Copyright © Josep Bigorra <jjbigorra@gmail.com>
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Tests and checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GUILE_AUTO_COMPILE: "0"
+      VERITAS_COMMIT: 2b6d4852bd442297faf01dd67fe90ec1efd6bafb
+    steps:
+      - name: Check out heks-vps
+        uses: actions/checkout@v4
+
+      - name: Install Guile and Python YAML
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y guile-3.0 guile-json python3-yaml
+          if ! command -v guile >/dev/null 2>&1; then
+            sudo ln -s /usr/bin/guile-3.0 /usr/bin/guile
+          fi
+          guile --version
+
+      - name: Check out pinned Veritas
+        run: |
+          git clone --filter=blob:none https://github.com/jjba23/veritas.git /tmp/veritas
+          git -C /tmp/veritas checkout "$VERITAS_COMMIT"
+          test -f /tmp/veritas/src/veritas/veritas.scm
+
+      - name: Load every module
+        run: |
+          for module in settings prelude plan nginx certbot firewall packages \
+                        secrets gfs radio jobs maintenance containers cve \
+                        security monitoring services install host apps runtime \
+                        maintenance-runtime provision iso cli; do
+            echo "Loading (heks-vps $module)"
+            guile --no-auto-compile -L src -c "(use-modules (heks-vps $module))"
+          done
+
+      - name: Parse repository Scheme files
+        run: |
+          for file in config.scm maak.scm bin/heks-vps; do
+            echo "Parsing $file"
+            guile --no-auto-compile -c \
+              "(call-with-input-file \"$file\" (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))"
+          done
+
+      - name: Run Veritas unit specs
+        run: |
+          for spec in cve-security-spec render-spec install-spec; do
+            echo "Running $spec"
+            guile --no-auto-compile -L src -L test -L /tmp/veritas/src \
+              -L /usr/share/guile/site/3.0 \
+              -c "((@ (veritas unit $spec) spec))"
+          done
+
+      - name: Validate monitoring assets
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, yaml
+          root = pathlib.Path("src/heks-vps/monitoring")
+          for path in root.rglob("*.json"):
+              json.loads(path.read_text())
+          for path in root.rglob("*.yml"):
+              list(yaml.safe_load_all(path.read_text()))
+          print("monitoring assets parse")
+          PY
+
+      - name: Stage and inspect generated tree
+        run: |
+          secrets="$RUNNER_TEMP/heks-vps-secrets"
+          mkdir -p "$secrets"
+          chmod 700 "$secrets"
+          for name in mpd-admin mpd-read icecast-source icecast-admin dockerhub-token; do
+            printf 'fixture-%s\n' "$name" > "$secrets/$name"
+            chmod 600 "$secrets/$name"
+          done
+          stage="$RUNNER_TEMP/heks-vps-stage"
+          iso="$RUNNER_TEMP/heks-vps-iso"
+          HEKS_VPS_SECRETS="$secrets" ./bin/heks-vps stage --root "$stage"
+          HEKS_VPS_SECRETS="$secrets" ./bin/heks-vps render >/dev/null
+          ./bin/heks-vps iso render "$iso" >/dev/null
+          test "$(find "$stage" -name '*.sh' | wc -l)" -eq 0
+          test "$(find "$iso" -name '*.sh' | wc -l)" -eq 0
+          shell_shebang='^#![[:space:]]*(/usr)?/bin/(env[[:space:]]+(-[A-Za-z]+[[:space:]]+)*)?(sh|bash|dash|ash|ksh|zsh)([[:space:]]|$)'
+          if grep -rIlE "$shell_shebang" "$stage" "$iso"; then
+            echo "found a shell script in generated output" >&2
+            exit 1
+          fi
+          if grep -rIniE 'minecraft|25565' "$stage"; then
+            echo "found forbidden Minecraft configuration" >&2
+            exit 1
+          fi
+          while IFS= read -r -d '' file; do
+            guile --no-auto-compile -c \
+              "(call-with-input-file \"$file\" (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))"
+          done < <(find "$stage" -type f -name '*.scm' -print0)
+          echo "staged and rendered trees are clean"
+
+      - name: Check versions and changelog
+        run: |
+          version="$(./bin/heks-vps version | awk '{print $2}')"
+          test -n "$version"
+          grep -q "^\* v$version" CHANGELOG.org
+          echo "version $version is recorded in CHANGELOG.org"

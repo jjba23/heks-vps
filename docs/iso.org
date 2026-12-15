@@ -1,0 +1,102 @@
+#+TITLE: Unattended VPS provisioning ISO
+
+`heks-vps` can render and build a Void Linux live ISO that provisions a new
+VPS with little manual work.  The ISO boots into a Void live system, selects
+the target disk, installs Void and this configuration, installs GRUB and
+then reboots or powers off.
+
+* Rendering the include tree
+
+Rendering needs no privileges.  It writes the files that `void-mklive` copies
+into the live rootfs:
+
+#+begin_src sh
+./bin/heks-vps iso render /tmp/heks-vps-iso
+#+end_src
+
+The tree contains:
+
+- `/etc/sv/heks-vps-provision/run`, a Guile Scheme runit service, and its
+  enable link under `/etc/runit/runsvdir/default/`.
+- `/usr/local/lib/heks-vps/`, the live copy of `provision`, `runtime` and
+  `cve`.
+- `/usr/local/share/heks-vps/`, the checkout copied into the new system.
+- `/heks-vps/provision.conf`, with the target disk, after action, admin user
+  and repository.
+- `/heks-vps/authorized_keys`, the SSH public keys from `ssh-authorized-keys`
+  plus any keys passed with `--ssh-key`.
+
+The live service runs only when the kernel command line contains
+`heks.auto=1`.
+
+* Building the ISO
+
+Building uses the pinned `void-mklive` commit and needs root, network access
+and the host tools that `void-mklive` uses:
+
+#+begin_src sh
+sudo ./bin/heks-vps iso build \
+  --output dist/heks-vps.iso \
+  --disk auto \
+  --after reboot \
+  --ssh-key ~/.ssh/id_ed25519.pub
+#+end_src
+
+The same command is available through the task manifest as
+`sudo maak iso-build ...`; `maak iso-render [DIR]` renders the include tree
+without root.  `heks-vps iso build --help` works without root and prints the
+options.
+
+Options:
+
+| Option | Meaning |
+|--------+---------|
+| `-o`, `--output FILE` | Output ISO path, default `dist/heks-vps.iso`. |
+| `--disk DEVICE` | Target disk on the new machine, default `auto`.  Auto skips loop, ram, CD-ROM and removable devices and picks a fixed disk of at least 4 GiB. |
+| `--repository URL` | Void XBPS repository for the target. |
+| `--ssh-key FILE` | Add a public key (repeatable) for root and the admin user. |
+| `--after ACTION` | `reboot`, `poweroff` or `none`; default comes from `iso-after-action`. |
+| `--work-dir DIR` | Keep the build files under DIR for inspection. |
+
+* What the live service does
+
+1. Waits for a default network route (DHCP is enabled on the live image).
+2. Picks the target disk or uses the configured device.  If the disk already
+   has `/etc/heks-vps/installed`, it does not erase it; it logs a message and
+   powers off.  Set `HEKS_VPS_FORCE=1` in the live environment to reinstall
+   anyway.
+3. Creates a DOS partition table with one Linux partition for BIOS boot, or a
+   GPT partition table with an EFI system partition and a Linux root
+   partition for UEFI boot.
+4. Formats the partitions with `mkfs.ext4` and `mkfs.vfat`, mounts them and
+   bind-mounts `/dev`, `/proc`, `/sys` and `/run` into the new root.
+5. Installs `base-system`, `linux`, `dracut`, `grub`, `guile` and, on UEFI,
+   `grub-x86_64-efi` with `xbps-install -r TARGET`.
+6. Copies the checkout to `/etc/byggsteg/job-clone/heks-vps/trunk`.
+7. Runs `bin/heks-vps secrets bootstrap` and `bin/heks-vps apply` inside the
+   new root with `chroot` and argv lists only.  `apply` installs packages,
+   accounts, services, monitoring binaries and the rest of the configuration.
+8. Runs `secrets-apply`, clones the application checkouts and installs the
+   included SSH keys for root and the admin user.
+9. Writes `/etc/fstab`, generates the initramfs with `dracut --no-hostonly`
+   and installs GRUB for BIOS or UEFI (with a removable EFI fallback).
+10. Writes `/etc/heks-vps/installed` and reboots or powers off.
+
+If a step fails, the log is written to `/var/log/heks-vps-provision.log` and
+`/dev/console`; the live system stays up for inspection.
+
+* Notes and limits
+
+- Building the ISO and booting it under QEMU need root and were not run on
+  the development host.  Validate the first build on a root-capable Void
+  machine or VM (the Ubuntu GitHub Actions runner is not used for ISO builds
+  because `void-mklive` needs root and Void host tools).
+- GitHub releases publish the source tree and release notes only; they do
+  not attach an ISO.  Build and keep the ISO on the machine or archive you
+  control.
+- Reboot after install may boot the ISO again if the firmware prefers the CD
+  or USB entry.  In that case the live service finds the installed marker and
+  powers off; remove the ISO and boot from the disk.
+- The ISO build uses `void-mklive` (a Bash script) as an upstream build tool.
+  All heks-vps generated configuration, jobs, services and provisioning logic
+  are Guile Scheme.

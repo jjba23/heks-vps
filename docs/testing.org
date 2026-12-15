@@ -1,0 +1,136 @@
+#+TITLE: Testing and verification
+
+The project is pure Guile Scheme; every module loads with `guile
+--no-auto-compile -L src`.  The unit tests use Veritas from
+`/usr/share/guile/site/3.0` on the development host.
+
+* Running the unit tests
+
+The repository task manifest runs the suites for you:
+
+#+begin_src sh
+maak test
+maak check       # suites, render smoke test, ISO include render, version-check
+#+end_src
+
+`maak test` finds Veritas in `/usr/share/guile/site/3.0`, in `/tmp/veritas/src`
+or in `$VERITAS_SOURCE`, and runs each spec in its own Guile process.  To run
+a suite by hand:
+
+#+begin_src sh
+for spec in cve-security-spec render-spec install-spec; do
+  GUILE_AUTO_COMPILE=0 guile --no-auto-compile \
+    -L src -L test -L /usr/share/guile/site/3.0 \
+    -c "((@ (veritas unit $spec) spec))"
+done
+#+end_src
+
+Each run prints the Veritas report and exits 0 when all assertions pass.
+On CI Veritas is checked out at the pinned commit in
+`.github/workflows/ci.yml` and passed with `-L /tmp/veritas/src` instead of
+`/usr/share/guile/site/3.0`.
+
+* Continuous integration
+
+`.github/workflows/ci.yml` runs on pushes to `main`, on `v*` tags, on pull
+requests and by hand.  It installs Guile, `guile-json` (needed by Veritas)
+and Python YAML, checks out the pinned Veritas commit, loads every module,
+parses `config.scm`, `maak.scm` and `bin/heks-vps`, runs the three Veritas
+specs, validates the monitoring JSON/YAML assets, stages with fixture
+secrets, renders the ISO include tree, checks for `.sh` files and shell
+shebangs, rejects `minecraft`/`25565` in the staged tree, parses every
+staged `.scm` file, and checks that the CLI version matches
+`CHANGELOG.org`.
+
+The release task (`maak release [VERSION [NOTES]]`) requires a clean
+git worktree, updates `src/heks-vps/prelude.scm` and `CHANGELOG.org`, runs
+the tests, commits, creates an annotated `vX.Y.Z` tag, pushes the branch and
+tag, and publishes the GitHub release with `gh`.  `maak version-check`
+checks that `prelude.scm` and `CHANGELOG.org` agree without changing anything.
+The ISO is not built in CI because `void-mklive` needs root and a
+root-capable Void build host; build it with `sudo maak iso-build`.
+
+* What the suites cover
+
+| Spec | Coverage |
+|------+----------|
+| `test/veritas/unit/cve-security-spec.scm` | Minimal RFC 8259 JSON reader (objects, arrays, numbers, booleans, null, string escapes, truncated input error), XBPS package-name parsing, KEV matching by package word and date window, and the `heks_vps_*` security textfile contract. |
+| `test/veritas/unit/render-spec.scm` | nginx vhosts, security headers, radio proxy, TLS/HTTP2/HTTP3, minimal mode; firewall v4/v6 ports and sysctl hardening; radio config and Guile runtime jobs; backup job list, PostgreSQL dump job, cron files, maintenance jobs; base64, `auth.json`, GFS retention planning, SSH drop-in; host identity, application checkouts, ISO include tree, provision helpers and runtime helpers. |
+| `test/veritas/unit/install-spec.scm` | Full install plan stages into a temporary root (no host writes), every expected service has a `run` script and enable symlink, package services are enabled, every generated Guile script parses, no `.sh` file is staged, staged files contain no forbidden old names or ports, secrets/monitoring wiring is present, and the installed CLI wrapper points at the checkout. |
+
+All suites run with `#:concurrent? #f` and `#:shuffle? #f` where state or
+ordering matters (the install spec stages once and then inspects the tree).
+
+* Staging and rendering checks
+
+#+begin_src sh
+./bin/heks-vps render /etc/nginx/nginx.conf > /dev/null
+HEKS_VPS_SECRETS=/tmp/heks-vps-secrets ./bin/heks-vps stage --root /tmp/heks-vps-stage
+find /tmp/heks-vps-stage -type f | wc -l
+find /tmp/heks-vps-stage -type l | wc -l
+#+end_src
+
+Without a populated secrets directory, `render` prints a warning and uses
+`REPLACE-ME-*` placeholders for the radio passwords.  `stage` and `apply`
+still require real secrets (or a fixture directory in `HEKS_VPS_SECRETS`);
+`maak stage` creates temporary fixture secrets when none are configured.
+
+Use a temporary secrets directory when testing outside the server:
+
+#+begin_src sh
+mkdir -p /tmp/heks-vps-secrets
+printf 'x\n' > /tmp/heks-vps-secrets/mpd-admin
+cp /tmp/heks-vps-secrets/mpd-admin /tmp/heks-vps-secrets/mpd-read
+cp /tmp/heks-vps-secrets/mpd-admin /tmp/heks-vps-secrets/icecast-source
+cp /tmp/heks-vps-secrets/mpd-admin /tmp/heks-vps-secrets/icecast-admin
+cp /tmp/heks-vps-secrets/mpd-admin /tmp/heks-vps-secrets/dockerhub-token
+HEKS_VPS_SECRETS=/tmp/heks-vps-secrets ./bin/heks-vps stage --root /tmp/heks-vps-stage
+#+end_src
+
+* Monitoring asset validation
+
+The JSON dashboards and YAML files under `src/heks-vps/monitoring/` are
+checked with Python's standard `json` and `yaml` modules:
+
+#+begin_src sh
+python3 - <<'PY'
+import json, pathlib, yaml
+root = pathlib.Path("src/heks-vps/monitoring")
+for path in root.rglob("*.json"):
+    json.loads(path.read_text())
+for path in list(root.rglob("*.yml")) + [pathlib.Path("src/heks-vps/monitoring/alloy.alloy")]:
+    if path.suffix == ".yml":
+        list(yaml.safe_load_all(path.read_text()))
+print("monitoring assets parse")
+PY
+#+end_src
+
+* Guile script parsing
+
+Every generated runit run script, job, hook, wrapper and runtime file starts
+with `#!` and is read with Guile's reader by the install spec.  To check
+manually after staging:
+
+#+begin_src sh
+for f in $(find /tmp/heks-vps-stage -type f -name '*.scm'); do
+  guile --no-auto-compile -c \
+    "(call-with-input-file \"$f\" (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))" || exit 1
+done
+find /tmp/heks-vps-stage -name '*.sh' | wc -l
+#+end_src
+
+The ISO include tree is rendered without root and checked for the live
+provision service, runit link, provision configuration, SSH keys, checkout
+copy and Guile library.  `heks-vps iso render DIR` creates the same tree.
+
+* Not covered by automated tests
+
+Building the ISO with `heks-vps iso build` and booting it under QEMU require
+root and were not run on the development host.  Applying the plan to a real
+Void host, running `xbps-install`, starting the
+runit services, downloading/verifying the monitoring release archives,
+running `nginx -t` against a real nginx tree, exercising the radio streams,
+Grafana dashboards, Loki ingestion, backup uploads and Certbot against live
+DNS/ACME all require a real Void Linux server and network access.  Test those
+on the target host after `apply`, following [[file:deployment.org][deployment]]
+and [[file:monitoring.org][monitoring]].
