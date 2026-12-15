@@ -33,8 +33,9 @@ On CI Veritas is checked out at the pinned commit in
 * Continuous integration
 
 `.github/workflows/ci.yml` runs on pushes to `main`, on `v*` tags, on pull
-requests and by hand.  It installs Guile, `guile-json` (needed by Veritas)
-and Python YAML, checks out the pinned Veritas commit, loads every module,
+requests and by hand.  It installs Guile, `guile-json` and `guile-fibers`
+(needed by Veritas) and Python YAML, checks out the pinned Veritas commit,
+loads every module,
 parses `config.scm`, `maak.scm` and `bin/heks-vps`, runs the three Veritas
 specs, validates the monitoring JSON/YAML assets, stages with fixture
 secrets, renders the ISO include tree, checks for `.sh` files and shell

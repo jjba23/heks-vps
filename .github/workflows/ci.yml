@@ -35,7 +35,7 @@ jobs:
             fi
           done
           sudo apt-get update
-          sudo apt-get install -y guile-3.0 guile-json python3-yaml
+          sudo apt-get install -y guile-3.0 guile-json guile-fibers python3-yaml
           if ! command -v guile >/dev/null 2>&1; then
             sudo ln -s /usr/bin/guile-3.0 /usr/bin/guile
           fi
