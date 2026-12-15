@@ -4,6 +4,9 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.2.1 — 2026-12-15
+- Fix the unattended provisioning ISO: the live runit service aborted on boot with `Unbound variable: let-values` because `(heks-vps provision)` used `let-values` in `capture` without importing `(srfi srfi-11)`, so the ISO never partitioned or installed anything. Import `srfi srfi-11` and assert in the ISO include-tree test that the live provision helpers run in a fresh Guile that only has the rendered `/usr/local/lib`. Also document that `maak iso-build` options need a `--` separator.
+
 * v3.2.0 — 2026-12-15
 - **Certbot and HTTPS:** fresh hosts now serve ACME challenges over HTTP, request initial certificates during `apply`, then activate the full TLS config. Add `heks-vps certbot status|request|renew`, staging/dry-run/certificate selection, certificate directory and staging settings, a directory deploy hook, a staging guard for existing production certificates, and stale-PID recovery.
 - **Provisioning and ownership:** fix root-only ownership for accounts, clone handoff, GFS and Icecast paths; keep the checkout root-owned; harden auto-upgrade, ISO options and failures, target disk and initramfs handling.
