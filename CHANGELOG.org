@@ -4,6 +4,12 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.3.0 — 2026-12-15
+- Fix the unattended install on the live ISO. `partitions-of` used `unless` as a value inside `filter-map`, so the `.` and `..` entries `scandir` returns became `#<unspecified>` in the partition list and reached `blkid`'s argv, where `log-line` died in `string-join` with `wrong-type-arg (string-append)` before any disk was touched; `find-target-dirs` had the same shape in `append-map`, which aborted `build-clone-prune` on its first `.` entry. Both drop the dot entries with an explicit `#f`.
+- Send the `sfdisk` partition script through a pipe (`run-with-input-text` in `(heks-vps runtime)`) instead of a temporary file in `/tmp`. At boot the service's child read the script file as empty, so `sfdisk` printed `>>> Done.` with a new situation holding no partitions and exited 1, and the target disk was never partitioned.
+- Name and stamp the ISO after the tree it was built from, the way the heks-linux media are. `git describe --tags --dirty` gives the tag itself, `<tag>-<commits>-g<hash>` after it, or a `-dirty` suffix, and a checkout without git falls back to `heks-vps-version`. The default output is `dist/heks-vps-<version>.iso`, void-mklive's title is `heks-vps provision <version>`, and the medium carries `/heks-vps/iso-version`, which the live provision service logs when it starts.
+- Run `provision-spec` in CI alongside the other four Veritas suites - it was in `maak test` but not in the workflow - and cover the partition listing with a test built on a real `scandir` listing, plus the ISO version from `git describe`.
+
 * v3.2.2 — 2026-12-15
 - Fix two bugs that aborted the unattended provisioning ISO after the service started: `wait-for` called its loop with two arguments although the loop takes one, so the service died with `Wrong number of arguments to loop` on the first missed network check, and `parse-provision-conf` returned `#<unspecified>` for the comment line `provision-config-text` always writes, so the first `config-ref` died in `assoc`. Add a Veritas spec that runs the live installer end to end as a normal user against `sfdisk`, `mkfs.*`, `mount`, `blkid`, `xbps-install` and `chroot` stubs first in `PATH`, covering UEFI, BIOS and a failing chroot step, and wire it into `maak test`.
 
