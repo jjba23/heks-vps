@@ -25,10 +25,15 @@ jobs:
       VERITAS_COMMIT: 2b6d4852bd442297faf01dd67fe90ec1efd6bafb
     steps:
       - name: Check out heks-vps
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Guile and Python YAML
         run: |
+          for file in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$file" ] && grep -q 'packages.microsoft.com' "$file"; then
+              sudo rm -f "$file"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install -y guile-3.0 guile-json python3-yaml
           if ! command -v guile >/dev/null 2>&1; then
