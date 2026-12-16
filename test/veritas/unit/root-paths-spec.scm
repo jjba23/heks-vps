@@ -970,7 +970,9 @@ to it, and the commit's full hash."
                              (set! calls (cons argv calls))
                              (cond
                               ((string=? (car argv) "curl")
-                               (core:write-file-atomic (last argv) content)
+                               (core:write-file-atomic
+                                (cadr (member "--output" argv))
+                                content)
                                0)
                               ((and (string=? (car argv) "git")
                                     (member "clone" argv))
@@ -997,11 +999,154 @@ to it, and the commit's full hash."
                            calls)
                      #t #f)
                  #:name "curl is asked for the pinned Guix release")
+                (let ((curl (find (lambda (argv) (string=? (car argv) "curl"))
+                                  calls)))
+                  (assert-true (if (and (member "--continue-at" curl)
+                                        (member "--speed-time" curl)
+                                        (member "--retry" curl))
+                                   #t #f)
+                    #:name "curl resumes a partial file and gives up on a stalled connection")
+                  (assert-true (if (string-suffix? ".part"
+                                                    (cadr (member "--output" curl)))
+                                   #t #f)
+                    #:name "curl writes to the .part file, not the archive's path"))
+                (assert-true
+                 (contains? (get-output-string out) "downloading Guix 1.5.0")
+                 #:name "The download says what it is fetching")
+                (assert-equal #:expect #f
+                  #:got (file-exists? (string-append work "/guix/" name ".part"))
+                  #:name "The .part file is gone once the archive is in place")
                 (assert-equal #:expect content
                   #:got (call-with-input-file
                             (string-append work "/include/heks-vps/guix/" name)
                           get-string-all)
                   #:name "The downloaded archive is carried on the medium"))))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "An Interrupted Guix Download Is Kept and Resumed"
+      (let* ((base (make-temporary-directory "heks-vps-iso-guix-resume"))
+             (work (string-append base "/work"))
+             (name "guix-binary-1.5.0.x86_64-linux.tar.xz")
+             (partial (string-append work "/guix/" name ".part"))
+             (content "downloaded guix archive\n")
+             (digest (begin
+                       (core:mkdir-p base)
+                       (core:write-file-atomic (string-append base "/probe") content)
+                       (rt:sha256-of-file (string-append base "/probe"))))
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (parameterize ((set:enable-guix? #t)
+                           (set:guix-binary-checksum digest))
+              ;; First attempt: curl writes half the archive and dies.
+              (let ((err (open-output-string)))
+                (parameterize ((current-output-port (open-output-string))
+                               (current-error-port err))
+                  (let ((caught
+                         (catch #t
+                           (lambda ()
+                             (build-iso-command
+                              (list "--output" (string-append base "/out.iso")
+                                    "--work-dir" work "--after" "poweroff")
+                              #:uid 0
+                              #:command-runner
+                              (lambda (argv)
+                                (cond
+                                 ((string=? (car argv) "curl")
+                                  (core:mkdir-p (dirname partial))
+                                  (core:write-file-atomic partial "downloaded ")
+                                  28)
+                                 (else 0))))
+                             #f)
+                           (lambda args args))))
+                    (assert-true
+                     (if (and caught
+                              (error-mentions? caught "partial download is kept"))
+                         #t #f)
+                     #:name "A failed download says the partial file is kept")
+                    (assert-true (file-exists? partial)
+                      #:name "The partial file is left for the next run"))))
+              ;; Second attempt: curl resumes from the partial file.
+              (let ((out (open-output-string)))
+                (parameterize ((current-output-port out)
+                               (current-error-port (open-output-string)))
+                  (assert-equal #:expect 0
+                    #:got (build-iso-command
+                           (list "--output" (string-append base "/out.iso")
+                                 "--work-dir" work "--after" "poweroff")
+                           #:uid 0
+                           #:command-runner
+                           (lambda (argv)
+                             (cond
+                              ((string=? (car argv) "curl")
+                               (let ((part (cadr (member "--output" argv))))
+                                 (core:write-file-atomic
+                                  part
+                                  (string-append
+                                   (if (file-exists? part)
+                                       (call-with-input-file part get-string-all)
+                                       "")
+                                   "guix archive\n")))
+                               0)
+                              ((and (string=? (car argv) "git")
+                                    (member "clone" argv))
+                               (core:mkdir-p (last argv))
+                               0)
+                              (else 0))))
+                    #:name "The resumed download finishes the build")
+                  (assert-true
+                   (contains? (get-output-string out)
+                              "resuming the partial download")
+                   #:name "The build says it is resuming")))
+              (assert-equal #:expect #f
+                #:got (file-exists? partial)
+                #:name "The .part file is renamed away after the digest matched")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "A Downloaded Archive With the Wrong Digest Is Deleted"
+      (let* ((base (make-temporary-directory "heks-vps-iso-guix-bad-download"))
+             (work (string-append base "/work"))
+             (name "guix-binary-1.5.0.x86_64-linux.tar.xz")
+             (partial (string-append work "/guix/" name ".part"))
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (parameterize ((current-output-port (open-output-string))
+                           (current-error-port (open-output-string))
+                           (set:enable-guix? #t)
+                           (set:guix-binary-checksum (make-string 64 #\0)))
+              (let ((caught
+                     (catch #t
+                       (lambda ()
+                         (build-iso-command
+                          (list "--output" (string-append base "/out.iso")
+                                "--work-dir" work "--after" "poweroff")
+                          #:uid 0
+                          #:command-runner
+                          (lambda (argv)
+                            (cond
+                             ((string=? (car argv) "curl")
+                              (core:mkdir-p (dirname partial))
+                              (core:write-file-atomic
+                               partial "not the pinned release\n")
+                              0)
+                             (else 0))))
+                         #f)
+                       (lambda args args))))
+                (assert-true
+                 (if (and caught
+                          (error-mentions? caught "does not match the pinned digest"))
+                     #t #f)
+                 #:name "A download with the wrong digest is refused")
+                (assert-equal #:expect #f
+                  #:got (file-exists? partial)
+                  #:name "And the bad download is deleted, not left to fail later runs"))))
           (lambda ()
             (chdir old-cwd)
             (remove-directory-tree base)))))

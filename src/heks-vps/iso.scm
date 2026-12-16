@@ -423,35 +423,74 @@ release is downloaded into WORK: a build has the network for void-mklive and
 for XBPS, and asking for a 130 MiB download by hand before every build is the
 step this removes.
 
+The download is a thing a person watches for minutes, so it says where it is
+going and lets curl draw its own progress, and it is a thing a connection can
+lose halfway, so it is written to `<path>.part' and resumed by the next run
+(`--continue-at -'), a connection below 1 KiB/s for a minute is dropped and
+tried again (`--speed-limit' with `--retry'), and the file is renamed into
+place only after its digest matched.  A file at `<path>' is therefore either
+the verified archive or one the operator put there - never a half-download
+that every later build would reject on its digest.
+
 Either way the digest is the pinned one.  A local file is not a reason to skip
 the check: it is the reason the check can be made without the network."
   (if (not (set:enable-guix?))
       #f
       (let* ((name (core:guix-archive-filename (set:guix-version)))
              (wanted (string-downcase (set:guix-binary-checksum)))
-             (path (or archive (join-path work "guix" name))))
-        (if (or archive (file-exists? path))
-            (begin
-              (unless (file-exists? path)
-                (error "iso build: the Guix archive does not exist" path))
-              (format port "heks-vps: carrying Guix ~a from ~a~%"
-                      (set:guix-version) path))
-            (begin
-              (rt:mkdir-p (dirname path))
-              (unless (rt:find-in-path "curl")
-                (error "iso build: curl is needed to fetch the Guix archive; install curl, or pass --guix-archive FILE to carry a copy you already have"))
-              (format port "heks-vps: downloading Guix ~a~%" (set:guix-version))
-              (unless (zero? (command-runner
-                              (list "curl" "-fsSL"
-                                    (core:guix-archive-url (set:guix-version))
-                                    "-o" path)))
-                (error "iso build: cannot download the Guix archive"
-                       (core:guix-archive-url (set:guix-version))))))
-        (let ((actual (rt:sha256-of-file path)))
-          (unless (equal? actual wanted)
-            (error "iso build: the Guix archive does not match the pinned digest"
-                   actual wanted)))
-        path)))
+             (path (or archive (join-path work "guix" name)))
+             (partial (string-append path ".part"))
+             (url (core:guix-archive-url (set:guix-version))))
+        (define (verify file downloaded?)
+          (let ((actual (rt:sha256-of-file file)))
+            (unless (equal? actual wanted)
+              ;; A download that does not verify is deleted: leaving it would
+              ;; fail every later run on the digest with no way to tell a
+              ;; corrupt transfer from a wrong file.
+              (when (and downloaded? (file-exists? file))
+                (catch #t (lambda () (delete-file file)) (lambda args #f)))
+              (error (format #f "iso build: ~a does not match the pinned digest (sha256 ~a); remove it or pass --guix-archive FILE with a verified copy"
+                             file actual)
+                     actual wanted))
+            file))
+        (cond
+         ((or archive (file-exists? path))
+          (unless (file-exists? path)
+            (error "iso build: the Guix archive does not exist" path))
+          (verify path #f)
+          (format port "heks-vps: carrying Guix ~a from ~a~%"
+                  (set:guix-version) path)
+          path)
+         (else
+          (rt:mkdir-p (dirname path))
+          (unless (rt:find-in-path "curl")
+            (error "iso build: curl is needed to fetch the Guix archive; install curl, or pass --guix-archive FILE to carry a copy you already have"))
+          (format port "heks-vps: downloading Guix ~a from ~a~%  ~a~%"
+                  (set:guix-version) url
+                  (if (file-exists? partial)
+                      (format #f "resuming the partial download at ~a" partial)
+                      (format #f "into ~a; curl shows its progress below, a stalled connection is dropped after 60 seconds and retried" partial)))
+          (force-output port)
+          (let ((status (command-runner
+                         (list "curl" "--fail" "--location" "--show-error"
+                               "--progress-bar"
+                               "--connect-timeout" "30"
+                               "--speed-limit" "1024" "--speed-time" "60"
+                               "--retry" "3" "--retry-delay" "5"
+                               "--continue-at" "-"
+                               "--output" partial
+                               url))))
+            (unless (zero? status)
+              (error (format #f "iso build: cannot download the Guix archive from ~a (curl exit ~a); the partial download is kept at ~a and the next run resumes it - or pass --guix-archive FILE to carry a copy you already have"
+                             url status partial)
+                     status))
+            (verify partial #t)
+            (when (file-exists? path)
+              (catch #t (lambda () (delete-file path)) (lambda args #f)))
+            (rename-file partial path)
+            (format port "heks-vps: downloaded Guix ~a and verified its digest~%"
+                    (set:guix-version))
+            path))))))
 
 (define* (build-iso-command arguments #:key
                             (port (current-output-port))

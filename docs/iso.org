@@ -78,6 +78,14 @@ verify without the network, not a reason to skip it.  ~iso render~ stays a
 pure render: it carries the archive only when the ~guix-archive~ setting
 already names a local file, never by downloading one.
 
+The download itself is a ~curl~ with a progress bar into ~<archive>.part~, not
+the final name: a connection slower than 1 KiB/s for a minute is dropped and
+retried, a partial file is kept and resumed by the next run
+(~--continue-at -~), and the file is renamed into place only after its digest
+matched.  A stalled or killed build is therefore a build that says what it was
+doing and continues where it stopped, and the archive's path is never a
+half-download that every later build refuses on its digest.
+
 The provisioner then copies ~/heks-vps/guix/*.tar.xz~ into the new system's
 ~/var/cache/heks-vps/~ before ~apply~ runs there, and ~install-guix~ unpacks
 that file rather than downloading it - so a machine installed from a medium
