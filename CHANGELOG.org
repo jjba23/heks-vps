@@ -4,6 +4,13 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.9.0 — 2026-12-16
+- **A machine installed from the ISO is one command from the latest heks-vps.**  The checkout an unattended install leaves behind was a *copy* of the medium with no git history, so `git pull` could never update it - the weekly `auto-upgrade` updated packages and reapplied the same old tree.  Now:
+  - `upgrade-checkout` adopts the copy: it initialises the repository, adds the origin, fetches the branch, finds the commit the copy was made from and points the branch at it, so the update to the latest commit is a fast-forward.  The commit comes from the record the medium now carries (`/heks-vps/commit`, copied into the new system as `/etc/heks-vps/iso-commit`); failing that it is found by matching the tree against the branch's history, so an ISO built before the record existed upgrades as well.  A tree that matches no commit, and a checkout whose local changes would be overwritten, are refused with the reason instead of being replaced.
+  - `sudo heks-vps upgrade` is the manual half: it fetches and then runs the *new* checkout's `bin/heks-vps apply`, so what is applied is what was fetched; `--no-apply` fetches only.  The weekly `auto-upgrade` (Mondays 00:00) runs the same step before its package update, apply and reboot.
+  - `heks-vps-repository` and `heks-vps-branch` (settings, named in `config.scm`) say what is fetched from.
+- **Tests**: adopting a snapshot at its recorded commit, fast-forwarding a later commit onto it, a local edit stopping the merge, a tree that matches no commit refused and a checkout with no record still adopted - all against real local bare repositories.
+
 * v3.8.0 — 2026-12-16
 - **PostgreSQL is sized for the box it lives on.**  The cluster moved to the Storage Box in 3.7.0 and the numbers stayed those of a small local disk; they are generous now:
   - write-ahead log: `max_wal_size = 1GB`, `min_wal_size = 256MB`, `wal_compression = on` - fewer forced checkpoints and less write amplification, on space the VPS is not paying for;
