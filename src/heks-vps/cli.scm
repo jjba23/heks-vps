@@ -381,7 +381,23 @@ Environment:
                 count directory)
         0)))
    ((and (pair? arguments) (string=? (car arguments) "build"))
-    (iso:build-iso-command (cdr arguments) #:port port))
+    ;; A build that cannot start says why in one line instead of as a Guile
+    ;; backtrace.  The failures here are the build host's - no curl, a digest
+    ;; that does not match the pinned release, a clone that did not answer -
+    ;; and each one already has a sentence written for it.
+    (catch #t
+      (lambda () (iso:build-iso-command (cdr arguments) #:port port))
+      (lambda (key . args)
+        (if (eq? key 'misc-error)
+            (begin
+              (format (current-error-port) "heks-vps iso build: ~a~a~%"
+                      (car args)
+                      (let ((rest (cdr args)))
+                        (if (null? rest)
+                            ""
+                            (format #f " (~s)" rest))))
+              1)
+            (apply throw key args)))))
    (else
     (format (current-error-port) "heks-vps: usage: heks-vps iso render [DIR] | iso build [OPTIONS]~%")
     2)))

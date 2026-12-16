@@ -273,6 +273,10 @@ BODY is extra shell text run after the argv is recorded."
                (contains? log (format #f "-r ~a -R https://repo.example/current base-system linux dracut grub guile grub-x86_64-efi"
                                       root))
                #:name "The target packages come from the configured repository")
+              (assert-equal #:expect "repository=https://repo.example/current\n"
+                #:got (read-text
+                       (string-append root "/etc/xbps.d/00-repository-main.conf"))
+                #:name "The new system installs its packages from the same repository")
               (assert-true
                (file-exists?
                 (string-append root checkout "/bin/heks-vps"))

@@ -99,7 +99,12 @@ one came from, and a name is never a claim its contents do not meet.
 * Building the ISO
 
 Building uses the pinned `void-mklive` commit and needs root, network access
-and the host tools that `void-mklive` uses:
+and the host tools that `void-mklive` uses - `git`, `bash`, `curl`, `tar`,
+`xz`, `sha256sum`, and the `void-mklive` dependencies it installs itself
+(`squashfs-tools`, `xorriso`, ...).  `curl` is this tree's own too: with
+`enable-guix?` the build fetches the Guix archive with it, and a build host
+without `curl` is told so in one line rather than with a backtrace (pass
+`--guix-archive FILE` to carry an archive you already have):
 
 #+begin_src sh
 sudo ./bin/heks-vps iso build \

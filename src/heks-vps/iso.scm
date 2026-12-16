@@ -367,6 +367,8 @@ the check: it is the reason the check can be made without the network."
                       (set:guix-version) path))
             (begin
               (rt:mkdir-p (dirname path))
+              (unless (rt:find-in-path "curl")
+                (error "iso build: curl is needed to fetch the Guix archive; install curl, or pass --guix-archive FILE to carry a copy you already have"))
               (format port "heks-vps: downloading Guix ~a~%" (set:guix-version))
               (unless (zero? (command-runner
                               (list "curl" "-fsSL"

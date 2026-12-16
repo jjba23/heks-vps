@@ -411,6 +411,17 @@ then hand to `blkid' and `string-join'."
       (if (file-exists? "/etc/resolv.conf")
           (rt:copy-file-mode "/etc/resolv.conf" resolv #o644)
           (rt:write-file-atomic resolv "nameserver 1.1.1.1\n" #:mode #o644)))
+    ;; The repository this install was configured with is the one the new
+    ;; system's own `xbps-install' should use: `apply' runs inside the chroot
+    ;; and would otherwise reach for the distribution's default mirror - a
+    ;; different host, a different rate, and on a machine behind a mirror not
+    ;; a repository at all.  The override lives in /etc/xbps.d, which xbps
+    ;; reads over the repository files a package ships.
+    (let ((xbpsd (string-append target "/etc/xbps.d")))
+      (rt:mkdir-p xbpsd)
+      (rt:write-file-atomic (string-append xbpsd "/00-repository-main.conf")
+                            (format #f "repository=~a\n" repository)
+                            #:mode #o644))
     (let* ((packages
             (append (list "base-system" "linux" "dracut" "grub" "guile")
                     (if uefi? (list "grub-x86_64-efi") '())))
