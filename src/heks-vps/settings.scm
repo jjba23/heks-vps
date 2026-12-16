@@ -66,6 +66,7 @@
             postgresql-work-mem
             postgresql-max-wal-size
             postgresql-min-wal-size
+            containerized-apps
             enable-nix?
             enable-guix?
             nix-substituters
@@ -200,6 +201,16 @@
 ;; applications - or one whose disk is small - sets this to #f and keeps
 ;; guile, just and the rest of the utilities that are not the toolchain.
 (define enable-dev-toolchain? (make-parameter #t))
+
+;; Application daemons that run in a Podman container instead of as a
+;; `maak production-server' process in their checkout.  The name is the daemon
+;; (`byggsteg-daemon'), not the project: what a container replaces is the
+;; runit service, and the rest of the tree - `restart-app-daemons', the logs,
+;; the alert rules - names services.  Byggsteg is the first because it is the
+;; one that carries a whole development environment and a container runtime of
+;; its own: run in a container, its dependencies are an image rather than
+;; paths in `/gnu/store' that a garbage collection has to keep.
+(define containerized-apps (make-parameter '("byggsteg-daemon")))
 
 ;; Nix and Guix on the server.  Nix is on by default because Void packages it
 ;; with the runit service, the nixbld accounts and the store directories the

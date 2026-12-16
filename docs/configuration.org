@@ -58,6 +58,7 @@ parameters.  It is loaded before every command, so `render`, `stage`, `apply`,
 | `postgresql-min-wal-size` | `256MB` | `min_wal_size`: what the write-ahead log keeps between checkpoints. |
 | `enable-nix?` | `#t` | Install Void's `nix`, render `/etc/nix/nix.conf` and enable `nix-daemon`.  `#f` keeps the host XBPS-only. |
 | `enable-guix?` | `#f` | Fetch Guix's binary installation, run `guix-daemon` and export `GUIX_LOCPATH`.  Off by default: Guix is not in Void's repository. |
+| `containerized-apps` | `'("byggsteg-daemon")` | Daemons that run in a Podman container (`localhost/heks-vps-<project>:latest`, built from the project's `manifest.scm`) instead of `maak production-server` in their checkout.  Removing a name runs that daemon on the host again. |
 | `nix-substituters` | `("https://cache.nixos.org")` | The `substituters` line of `/etc/nix/nix.conf`. |
 | `nix-sandbox?` | `#f` | The `sandbox` setting; off because a VPS kernel does not guarantee user namespaces. |
 | `guix-version` | `1.5.0` | The Guix release the installer job fetches. |

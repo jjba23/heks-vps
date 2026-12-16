@@ -27,6 +27,7 @@
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (disk-report
             xbps-clean
+            prune-old-files
             nix-gc
             guix-gc
             fstrim
@@ -178,7 +179,61 @@
         #:mode #o644))
      0)))
 
-(define* (nix-gc #:key (log-file "/var/log/heks-vps/nix-gc.log"))
+(define (prune-old-files directory cutoff)
+  "Delete the regular files under DIRECTORY whose mtime is older than CUTOFF.
+
+Return the number of files deleted.  Build logs are the one part of a package
+store that no collector collects: Nix and Guix keep a file per derivation
+under their own log directory, and it is the derivation that a garbage
+collection deletes, not the log its build wrote.  Nothing reads an old build
+log, so a directory of them is a directory of files that only grow."
+  (let ((st (catch #t (lambda () (lstat directory)) (lambda args #f))))
+    (if (not (and st (eq? (stat:type st) 'directory)))
+        0
+        (let ((deleted 0))
+          (let walk ((path directory))
+            (for-each
+             (lambda (name)
+               (unless (member name '("." ".."))
+                 (let* ((child (string-append path "/" name))
+                        (info (catch #t (lambda () (lstat child))
+                                (lambda args #f))))
+                   (when info
+                     (case (stat:type info)
+                       ((directory) (walk child))
+                       ((regular)
+                        (when (< (stat:mtime info) cutoff)
+                          (catch #t
+                            (lambda ()
+                              (delete-file child)
+                              (set! deleted (+ deleted 1))
+                              (format #t "removed ~a~%" child))
+                            (lambda (key . args)
+                              (format #t "cannot remove ~a: ~a~%" child key)))))
+                       (else #f))))))
+             (catch #t (lambda () (scandir path)) (lambda args '()))))
+          deleted))))
+
+(define* (nix-gc #:key
+                 (log-file "/var/log/heks-vps/nix-gc.log")
+                 (days core:default-clean-days))
+  "Collect the Nix store's garbage aggressively, or say nix is not installed.
+
+`nix-collect-garbage -d' is the whole of the store's own collection: `-d'
+deletes every generation of every profile except the current one, and the
+paths those generations held become garbage the same run collects.  The store
+is a build cache - nothing this server runs is served from `/nix' - so no
+generation of it is worth keeping, and the default that keeps old generations
+forever is the one that fills the disk.
+
+`nix-store --optimise' afterwards hard-links the files that several store paths
+carry identical copies of, which is the space a store that builds the same
+thing twice pays twice.  The build logs under `/nix/var/log/nix/drvs' are older
+than DAYS and are removed: a log is written by the build and read by nobody
+once it is that old.
+
+A missing nix is not a failure: the job is in the cron on every host, and says
+so in its log."
   (rt:run-job
    log-file
    (lambda ()
@@ -192,21 +247,51 @@
        (cond
         (collect
          (let ((status (rt:run-command (list collect "-d"))))
+           (unless (zero? status)
+             (format #t "nix-collect-garbage -d failed (exit ~a)~%" status))
            (when (and (not (zero? status)) store-gc)
              (rt:run-command (list store-gc "--gc")))))
         (store-gc
          (rt:run-command (list store-gc "--gc")))
         (else
          (format #t "nix is not installed, skipped~%")))
+       (when store-gc
+         (format #t "== nix store optimisation ====================================~%")
+         (let ((status (rt:run-command (list store-gc "--optimise"))))
+           (unless (zero? status)
+             (format #t "nix-store --optimise reported an error (exit ~a)~%"
+                     status)))
+         (let ((deleted (prune-old-files
+                         "/nix/var/log/nix/drvs"
+                         (- (core:current-epoch) (* days 86400)))))
+           (format #t "removed ~a build log file(s) older than ~a day(s)~%"
+                   deleted days)))
        0))))
 
-(define* (guix-gc #:key (log-file "/var/log/heks-vps/guix-gc.log"))
-  "Collect the Guix store's garbage, or say that Guix is not installed.
+(define* (guix-gc #:key
+                  (log-file "/var/log/heks-vps/guix-gc.log")
+                  (days core:default-clean-days))
+  "Collect the Guix store's garbage aggressively, or say Guix is not installed.
 
-`guix gc' is the store's own collector: it deletes every path no root points
-at.  It answers through the same daemon a build does, so a host whose daemon is
-not running reports a failure here rather than deleting nothing quietly - which
-is the sentence a person needs, because a store that grows is a disk that fills."
+`guix gc' is the store's own collector, and every part of its job is asked for
+here.  `--delete-generations' with no pattern deletes every generation of every
+profile except the current one - the same answer as `nix-collect-garbage -d' -
+and the paths those generations held are collected by `--collect-garbage'.
+`--optimize' hard-links the files two store paths carry identical copies of.
+
+That is the whole store, not the part a build left over: nothing this server
+serves comes out of `/gnu', which is what makes wiping a generation safe, and
+what makes a store that keeps one worth the disk it takes.  What is served is
+in the image a containerised daemon runs from, which is a copy of the closure
+it needs and not a reference to this store.
+
+The build logs are in `/var/log/guix/drvs' and are what no garbage collection
+reaches: a derivation's log outlives the derivation.  Those older than DAYS are
+removed.
+
+It answers through the same daemon a build does, so a host whose daemon is not
+running reports a failure here rather than deleting nothing quietly - which is
+the sentence a person needs, because a store that grows is a disk that fills."
   (rt:run-job
    log-file
    (lambda ()
@@ -216,9 +301,19 @@ is the sentence a person needs, because a store that grows is a disk that fills.
                           "/usr/local/bin/guix"))))
        (if (not guix)
            (format #t "guix is not installed, skipped~%")
-           (let ((status (rt:run-command (list guix "gc"))))
-             (unless (zero? status)
-               (format #t "guix gc failed (exit ~a)~%" status)))))
+           (begin
+             (let ((status (rt:run-command
+                            (list guix "gc"
+                                  "--collect-garbage"
+                                  "--delete-generations"
+                                  "--optimize"))))
+               (unless (zero? status)
+                 (format #t "guix gc failed (exit ~a)~%" status)))
+             (let ((deleted (prune-old-files
+                             "/var/log/guix"
+                             (- (core:current-epoch) (* days 86400)))))
+               (format #t "removed ~a build log file(s) older than ~a day(s)~%"
+                       deleted days)))))
      0)))
 
 (define* (fstrim #:key (log-file "/var/log/heks-vps/fstrim.log"))

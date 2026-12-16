@@ -98,6 +98,16 @@
 (prometheus-retention-size "2GB")
 (enable-dev-toolchain? #t)
 
+;; Application daemons that run in a Podman container.  Byggsteg is the first:
+;; its dependencies are a whole development environment, and in an image they
+;; are a copy its container carries instead of store paths the host has to keep
+;; alive.  The image is built by `/etc/heks-vps/jobs/build-app-images.scm' from
+;; the project's own manifest.scm and channels.scm; its checkout stays
+;; bind-mounted, so an upgrade to the checkout is live without a rebuild.
+;; Removing a daemon from this list puts it back on `maak production-server'
+;; in its checkout.
+(containerized-apps '("byggsteg-daemon"))
+
 ;; Package stores.  Nix comes from Void's repository - with its runit
 ;; service, its nixbld accounts and the store directories the package's
 ;; install script makes - and this tree renders /etc/nix/nix.conf.  Guix is

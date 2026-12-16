@@ -67,6 +67,13 @@
             guix-archive-url
             app-daemons
             app-daemon-names
+            app-containers
+            app-container-command
+            app-container-packages
+            app-container-image
+            app-container-environment
+            default-app-container-command
+            default-app-container-packages
             default-podman-users
             default-cache-users
             default-cache-paths
@@ -432,6 +439,61 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 (define (app-daemon-names)
   (map car app-daemons))
 
+;; Containerized application daemons.  One entry per project whose daemon runs
+;; in a Podman container: (project container-command image-packages).
+;;
+;; The container command is relative to the image's Guix profile, because that
+;; is where the program lives inside the image: byggsteg's server is
+;; `<profile>/bin/art work -c conf/production.conf', which is what
+;; `maak production-server' runs, without the `guix shell' that wrapped it.
+;;
+;; The image packages are what the application's manifest does not name and a
+;; `guix shell' inherited from the machine instead: Podman (the server starts
+;; its builds in containers through the host's API socket), git (it clones the
+;; projects it builds), coreutils (the framework shells out to `mkdir') and
+;; glibc-locales (`(setlocale LC_MESSAGES "en_US.UTF-8")' is fatal when the
+;; locale is missing, and a container has none of the host's).
+(define app-containers
+  '(("byggsteg" ("bin/art" "work" "-c" "conf/production.conf")
+     ("podman" "git" "coreutils" "glibc-locales"))))
+
+(define default-app-container-command '("bin/maak" "production-server"))
+(define default-app-container-packages '("coreutils"))
+
+(define (app-container-command project)
+  "Return the command a containerized PROJECT's image runs."
+  (let ((entry (assoc project app-containers)))
+    (if entry (cadr entry) default-app-container-command)))
+
+(define (app-container-packages project)
+  "Return the packages a containerized PROJECT's image carries beyond its manifest."
+  (let ((entry (assoc project app-containers)))
+    (if (and entry (caddr entry)) (caddr entry) default-app-container-packages)))
+
+(define (app-container-image project)
+  "Return the image tag of a containerized PROJECT, local to this host."
+  (format #f "localhost/heks-vps-~a:latest" project))
+
+;; What a containerized daemon is told about containers, per project.  The same
+;; environment a bare daemon runs with is not the environment a containerized
+;; one is: `BYGGSTEG_CONTAINER_USER=byggsteg-runner' names the account whose
+;; rootless Podman runs the builds, and a daemon inside a container is that
+;; account's own guest - it has nobody to switch to.  So the variable is empty
+;; (the containers are the account byggsteg runs as) and the runtime points
+;; the Podman client at the socket the admin account's service serves, which
+;; is the same uid the container's user is mapped to.
+(define app-container-environments
+  '(("byggsteg" "BYGGSTEG_CONTAINER_RUNTIME=podman"
+     "BYGGSTEG_CONTAINER_USER="
+     "CARGO_INCREMENTAL=0"
+     "CARGO_PROFILE_DEV_DEBUG=0"
+     "CARGO_PROFILE_TEST_DEBUG=0")))
+
+(define (app-container-environment project)
+  "Return the extra environment of a containerized PROJECT's daemon."
+  (let ((entry (assoc project app-container-environments)))
+    (if entry (cdr entry) '())))
+
 (define default-podman-users '("joe" "byggsteg-runner"))
 (define default-cache-users '("joe" "byggsteg-runner" "root"))
 (define default-cache-paths
@@ -462,7 +524,9 @@ list that has no ceiling of its own - backups are retained, caches are cleaned,
   (append '("/var/lib/prometheus" "/var/lib/loki" "/var/lib/tempo"
             "/var/lib/alloy" "/var/lib/grafana" "/var/log"
             "/etc/byggsteg/job-clone" "/root/.cache" "/root/.m2"
-            "/home/joe/.cache" "/var/cache/xbps" "/nix" "/gnu")
+            "/home/joe/.cache" "/home/joe/.local/share/containers"
+            "/var/lib/heks-vps/containers"
+            "/var/cache/xbps" "/nix" "/gnu")
           (list backup-root)))
 
 ;;; core.scm ends here

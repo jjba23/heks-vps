@@ -68,12 +68,18 @@
            core:default-xbps-cache-directory)))
 
 (define (nix-gc-script)
-  (maintenance-call "nix-gc"
-                    (format #f "#:log-file ~s" (service-log-file 'nix-gc))))
+  (maintenance-call
+   "nix-gc"
+   (format #f "#:log-file ~s~%  #:days ~a"
+           (service-log-file 'nix-gc)
+           core:default-clean-days)))
 
 (define (guix-gc-script)
-  (maintenance-call "guix-gc"
-                    (format #f "#:log-file ~s" (service-log-file 'guix-gc))))
+  (maintenance-call
+   "guix-gc"
+   (format #f "#:log-file ~s~%  #:days ~a"
+           (service-log-file 'guix-gc)
+           core:default-clean-days)))
 
 (define (fstrim-script)
   (maintenance-call "fstrim"
@@ -170,11 +176,17 @@
   (list
    (list "disk-report" "7 * * * *" "root" disk-report-script)
    (list "xbps-clean" "0 3 * * 0" "root" xbps-clean-script)
-   (list "nix-gc" "30 3 * * 0" "root" nix-gc-script)
+   ;; Both store jobs run daily, not weekly, and collect the whole store: the
+   ;; two stores are what builds and CI/CD run from - nothing this server
+   ;; serves is started out of `/nix' or `/gnu', the containerised daemons run
+   ;; from their own images - so a generation kept "just in case" is only disk.
+   ;; A day is the longest a store left alone should grow, and a store that is
+   ;; collected every night is one whose size is this night's builds.
+   (list "nix-gc" "30 3 * * *" "root" nix-gc-script)
    ;; Both store jobs are in the cron whether or not the host has the store:
    ;; like `nix-gc' they say "not installed, skipped" and exit, and a job that
    ;; appears only after a setting is flipped is a cron entry nobody looks for.
-   (list "guix-gc" "0 4 * * 0" "root" guix-gc-script)
+   (list "guix-gc" "40 3 * * *" "root" guix-gc-script)
    ;; Blocks the filesystem has freed are blocks the host's thin volume still
    ;; counts until they are discarded: this is what gives the VPS its space
    ;; back, and it is weekly because a trim is a courtesy to the host and not
