@@ -20,6 +20,7 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~locale~ | ~en_US.utf8~ | Host locale. |
 | ~locales~ | wolk locale list | Locales enabled in ~/etc/default/libc-locales~. |
 | ~ssh-authorized-keys~ | ~'()~ | Public SSH keys installed for root and the admin account by the ISO. |
+| ~iso-ssh-key-files~ | ~'()~ | Files holding public keys the ISO installs for root and the admin account.  ~iso render~ and ~iso build~ read them, so ~sudo maak iso-build~ needs no ~--ssh-key~; a missing file is reported and skipped. |
 | ~iso-repository~ | Void current repo | XBPS repository used by the ISO build and target install. |
 | ~iso-target-disk~ | ~auto~ | Target disk for the ISO provisioning, or a device path such as ~/dev/sda~. |
 | ~iso-after-action~ | ~reboot~ | ISO action after install: ~reboot~, ~poweroff~ or ~none~. |

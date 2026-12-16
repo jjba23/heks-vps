@@ -320,13 +320,25 @@ no real secrets directory is present."
      (run (append (list "./bin/heks-vps" "stage") args)))))
 
 (define (iso-render . args)
-  "Render the live ISO include tree.
-Arguments are passed to `bin/heks-vps iso render`."
+  "Render the live ISO include tree (no root needed).
+With no arguments this renders what `config.scm' says: the target disk, the
+after-action, the Void repository and every public key file in
+`iso-ssh-key-files'.  A directory argument writes the tree there instead of
+under /tmp/heks-vps-iso; arguments after `--' are passed to
+`bin/heks-vps iso render'."
   (run (append (list "./bin/heks-vps" "iso" "render") args)))
 
 (define (iso-build . args)
   "Build the unattended provisioning ISO (needs root).
-Arguments are passed to `bin/heks-vps iso build`."
+With no arguments this builds what `config.scm' says - `iso-target-disk'
+(auto), `iso-after-action' (reboot), the Void repository and the public keys
+in `iso-ssh-key-files' - so `sudo maak iso-build' is the whole instruction and
+the medium needs nothing typed after it.
+
+Arguments after `--' are passed to `bin/heks-vps iso build' and override those
+for one build:
+
+  sudo maak iso-build -- --disk /dev/sda --after poweroff --ssh-key ~/.ssh/other.pub"
   (run (append (list "./bin/heks-vps" "iso" "build") args)))
 
 (define (secrets . args)

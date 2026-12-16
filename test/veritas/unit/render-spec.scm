@@ -651,6 +651,37 @@
                 (assert-equal #:expect '() #:got shell-files
                   #:name "No shell script is included in the ISO"))))
           (lambda () (remove-directory-tree root)))))
+    (test "Configured SSH Key Files Reach the Medium"
+      (let* ((directory (make-temporary-directory "heks-vps-iso-keys"))
+             (key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIConfiguredKey wolk@example")
+             (key-file (string-append directory "/wolk_id.pub"))
+             (with-keys (string-append directory "/iso-with-keys"))
+             (without (string-append directory "/iso-without")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (call-with-output-file key-file
+              (lambda (port) (display (string-append key "\n") port)))
+            (parameterize ((set:iso-ssh-key-files (list key-file)))
+              (render-iso with-keys #:target-disk "auto" #:after-action 'reboot)
+              (assert-true
+               (contains? (call-with-input-file
+                              (string-append with-keys "/heks-vps/authorized_keys")
+                            get-string-all)
+                          key)
+               #:name "The key in a configured file is installed by the medium"))
+            (let ((err (open-output-string)))
+              (parameterize ((set:iso-ssh-key-files
+                              (list (string-append directory "/missing.pub")))
+                             (current-error-port err))
+                (render-iso without #:target-disk "auto" #:after-action 'reboot)
+                (assert-true
+                 (contains? (get-output-string err) "missing.pub")
+                 #:name "A configured key file that is not there is reported")
+                (assert-true
+                 (file-exists? (string-append without "/heks-vps/authorized_keys"))
+                 #:name "And the render still happens"))))
+          (lambda () (remove-directory-tree directory)))))
     (test "ISO Build Options Work Before the Root Check"
       (let ((out (open-output-string))
             (err (open-output-string)))

@@ -37,6 +37,15 @@
 ;; generator can also add keys per build with `iso build --ssh-key FILE'.
 (ssh-authorized-keys '())
 
+;; The same keys by file: `iso render' and `iso build' read these files and
+;; install what they hold, so the medium is built with no arguments at all -
+;; `sudo maak iso-build' or `heks-vps iso build' uses the disk, the after-action
+;; and the keys this file names.  A path rather than a key: the private key
+;; stays in ~/.ssh and config.scm only says where its public half is.  A file
+;; that is not there is skipped with a line saying so, which keeps `iso render'
+;; working on a machine (CI, a fresh checkout) that does not have the key.
+(iso-ssh-key-files '("/home/joe/.ssh/wolk_id.pub"))
+
 ;; Paths.  The checkout root is also where auto-upgrade runs `git pull'
 ;; before applying the new configuration.
 (secrets-directory "/etc/secrets")

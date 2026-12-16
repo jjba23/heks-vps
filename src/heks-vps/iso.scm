@@ -47,6 +47,7 @@
             iso-version-text
             iso-commit-hash
             iso-default-output
+            configured-ssh-keys
             iso-include-entries
             iso-kernel-arguments
             guix-archive-entries
@@ -247,6 +248,31 @@ system's cache, and the digest is the pinned release's or `iso build' says so."
         (rt:copy-file-mode archive destination #o644)
         1)))
 
+(define* (configured-ssh-keys #:key (port (current-error-port)))
+  "Return the public keys the files in `iso-ssh-key-files' hold.
+
+Each file is read as lines and its keys are the keys the medium authorizes for
+root and the admin account, beside the ones `ssh-authorized-keys' spells out
+and the ones `--ssh-key FILE' names for one build.  A file that is missing or
+unreadable is reported on PORT and skipped: rendering a tree on a machine that
+does not have the host's key - a CI run, another checkout - is still a render,
+and the keys belong to the host rather than to the tree."
+  (append-map
+   (lambda (path)
+     (cond
+      ((not (file-exists? path))
+       (format port "heks-vps: ISO SSH key file ~a does not exist, skipped~%"
+               path)
+       '())
+      (else
+       (catch #t
+         (lambda () (rt:read-lines-safe path))
+         (lambda (key . args)
+           (format port "heks-vps: cannot read ISO SSH key file ~a: ~a~%"
+                   path key)
+           '())))))
+   (set:iso-ssh-key-files)))
+
 (define* (iso-include-entries #:key
                              (ssh-keys '())
                              (target-disk (set:iso-target-disk))
@@ -260,7 +286,9 @@ system's cache, and the digest is the pinned release's or `iso build' says so."
            "(use-modules (heks-vps provision))
 (provision-service-main)
 " #:lib "/usr/local/lib"))
-         (all-keys (append (set:ssh-authorized-keys) ssh-keys))
+         (all-keys (append (set:ssh-authorized-keys)
+                           (configured-ssh-keys)
+                           ssh-keys))
          (key-text (authorized-keys-text all-keys)))
     (append
      (list
@@ -435,7 +463,7 @@ the check: it is the reason the check can be made without the network."
   (let ((parsed (parse-iso-build-options arguments)))
     (cond
      ((and (list? parsed) (assoc 'help parsed))
-      (display "Usage: heks-vps iso build [OPTIONS]\n\n  -o, --output FILE       ISO output path (default dist/heks-vps-<version>.iso,\n                          the version being `git describe --tags --dirty')\n      --disk DEVICE       target disk on the new machine (default auto)\n      --repository URL    Void XBPS repository\n      --ssh-key FILE      add a public key for root and the admin user\n      --after ACTION      reboot, poweroff or none (default reboot)\n      --work-dir DIR      keep build files under DIR\n      --guix-archive FILE carry this Guix binary archive instead of downloading\n                          the pinned release (only with `enable-guix?')\n"
+      (display "Usage: heks-vps iso build [OPTIONS]\n\nWith no options the build takes its disk, after-action, repository and SSH\nkeys from config.scm (iso-target-disk, iso-after-action, iso-repository,\niso-ssh-key-files), so `sudo maak iso-build' needs nothing after it.\n\n  -o, --output FILE       ISO output path (default dist/heks-vps-<version>.iso,\n                          the version being `git describe --tags --dirty')\n      --disk DEVICE       target disk on the new machine (default auto)\n      --repository URL    Void XBPS repository\n      --ssh-key FILE      add a public key file for root and the admin user,\n                          beside the keys in iso-ssh-key-files\n      --after ACTION      reboot, poweroff or none (default reboot)\n      --work-dir DIR      keep build files under DIR\n      --guix-archive FILE carry this Guix binary archive instead of downloading\n                          the pinned release (only with `enable-guix?')\n"
                port)
       0)
      ((string? parsed)

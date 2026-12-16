@@ -34,6 +34,7 @@
             iso-repository
             iso-target-disk
             iso-after-action
+            iso-ssh-key-files
             secrets-directory
             config-directory
             state-directory
@@ -128,6 +129,20 @@
 ;; Public keys installed for root and the admin account.  The ISO
 ;; generator can add keys with --ssh-key; this list is for config.scm.
 (define ssh-authorized-keys (make-parameter '()))
+
+;; The same keys, by the file each one lives in.  `iso render' and `iso build'
+;; read every path here and add what it holds to the keys `ssh-authorized-keys'
+;; writes out in full, so a medium built with no arguments - `sudo maak
+;; iso-build', `heks-vps iso build' - carries the admin's key without the key
+;; being typed on the command line or committed to the tree.  `--ssh-key FILE'
+;; still adds one for a single build.
+;;
+;; A path rather than a key because config.scm is committed: this names where
+;; the public key is, it does not copy it in.  A file that is not there is said
+;; so and skipped - rendering on a machine that does not have the key (CI,
+;; another checkout) is still a render, and the key is the host's, not the
+;; tree's.
+(define iso-ssh-key-files (make-parameter '()))
 
 ;; ISO defaults; the CLI overrides them per build.
 (define iso-repository

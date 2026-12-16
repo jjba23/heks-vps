@@ -23,8 +23,9 @@ The tree contains:
 - ~/usr/local/share/heks-vps/~, the checkout copied into the new system.
 - ~/heks-vps/provision.conf~, with the target disk, after action, admin user
   and repository.
-- ~/heks-vps/authorized_keys~, the SSH public keys from ~ssh-authorized-keys~
-  plus any keys passed with ~--ssh-key~.
+- ~/heks-vps/authorized_keys~, the SSH public keys from ~ssh-authorized-keys~,
+  the key files named in ~iso-ssh-key-files~, and any keys passed with
+  ~--ssh-key~.
 - ~/heks-vps/iso-version~, the tree this medium was built from.
 
 The live service runs only when the kernel command line contains
@@ -115,16 +116,30 @@ without ~curl~ is told so in one line rather than with a backtrace (pass
 ~--guix-archive FILE~ to carry an archive you already have):
 
 #+begin_src sh
-sudo ./bin/heks-vps iso build \
-  --disk auto \
-  --after reboot \
-  --ssh-key ~/.ssh/id_ed25519.pub
+sudo ./bin/heks-vps iso build
 #+end_src
 
-The same command is available through the task manifest as
-~sudo maak iso-build ...~; ~maak iso-render [DIR]~ renders the include tree
-without root.  ~heks-vps iso build --help~ works without root and prints the
-options.
+No options are needed: the target disk (~iso-target-disk~, ~auto~), the
+after-action (~iso-after-action~, ~reboot~), the Void repository
+(~iso-repository~) and the public keys the medium installs
+(~iso-ssh-key-files~) all come from ~config.scm~, so the same build through the
+task manifest is ~sudo maak iso-build~ with nothing after it.
+~maak iso-render [DIR]~ renders the include tree without root, and
+~heks-vps iso build --help~ works without root and prints the options.
+
+Keys can be named three ways, and they accumulate: ~ssh-authorized-keys~ in
+~config.scm~ writes the key itself out, ~iso-ssh-key-files~ names the file the
+public key lives in (~("/home/joe/.ssh/wolk_id.pub")~ in this tree's
+~config.scm~) and is read at render time, and ~--ssh-key FILE~ adds one for a
+single build.  A configured key file that is not there is reported and skipped,
+so ~iso render~ still works on a machine - CI, another checkout - that does not
+have the key; ~--ssh-key~ with a path that does not exist is an error.
+
+To override the configuration for one build, pass the options after ~--~:
+
+#+begin_src sh
+sudo maak iso-build -- --disk /dev/sda --after poweroff --ssh-key ~/.ssh/other.pub
+#+end_src
 
 Options:
 
@@ -133,7 +148,7 @@ Options:
 | ~-o~, ~--output FILE~ | Output ISO path, default ~dist/heks-vps-<version>.iso~ - the version being ~git describe --tags --dirty~. |
 | ~--disk DEVICE~ | Target disk on the new machine, default ~auto~.  Auto skips loop, ram, CD-ROM and removable devices and picks a fixed disk of at least 4 GiB. |
 | ~--repository URL~ | Void XBPS repository for the target. |
-| ~--ssh-key FILE~ | Add a public key (repeatable) for root and the admin user. |
+| ~--ssh-key FILE~ | Add a public key file (repeatable) for root and the admin user, beside the keys in ~iso-ssh-key-files~.  A missing file is an error. |
 | ~--after ACTION~ | ~reboot~, ~poweroff~ or ~none~; default comes from ~iso-after-action~. |
 | ~--work-dir DIR~ | Keep the build files under DIR for inspection.  A relative path is resolved from the current directory. |
 | ~--guix-archive FILE~ | Carry this Guix binary archive on the medium instead of downloading the pinned release.  Only with ~enable-guix?~; its SHA-256 must match ~guix-binary-checksum~. |
