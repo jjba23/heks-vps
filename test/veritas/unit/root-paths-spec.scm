@@ -2122,6 +2122,8 @@ prefix - is then tested over a local file: URL, with no network."
                        #:repository "https://repo.example/current"
                        #:kernel-package "linux-mainline"
                        #:keys-directory keys
+                       #:xbps-install "xbps-install"
+                       #:xbps-rindex "xbps-rindex"
                        #:command-runner runner)
                 #:name "The package closure is carried and indexed"))
             (let ((install (find (lambda (argv)

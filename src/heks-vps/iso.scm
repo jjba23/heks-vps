@@ -613,6 +613,8 @@ care which list named a package."
                                  (kernel-package (set:kernel-package))
                                  (proprietary (set:proprietary-packages))
                                  (keys-directory "/var/db/xbps/keys")
+                                 (xbps-install (rt:find-in-path "xbps-install"))
+                                 (xbps-rindex (rt:find-in-path "xbps-rindex"))
                                  (command-runner rt:run-command)
                                  (port (current-output-port)))
   "Download the target's package closure into DESTINATION as an XBPS repository.
@@ -628,9 +630,14 @@ of the run stopping at a key-import prompt.
 
 With nonfree packages asked for (`proprietary-packages'), the nonfree
 repository is added beside the configured one.  Returns the number of
-packages carried."
-  (let ((install (rt:find-in-path "xbps-install"))
-        (rindex (rt:find-in-path "xbps-rindex")))
+packages carried.
+
+XBPS-INSTALL and XBPS-RINDEX default to the two programs on PATH, looked up
+when the call is made; a test that injects a command runner names them
+itself, so the ordering and the argv are exercised on a machine that is not
+Void."
+  (let ((install xbps-install)
+        (rindex xbps-rindex))
     (unless (and install rindex)
       (error "iso build: xbps-install and xbps-rindex are needed to carry an offline repository; build the medium on a Void host"))
     (let* ((root (join-path work "xbps-root"))
