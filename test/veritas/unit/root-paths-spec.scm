@@ -325,6 +325,20 @@
               #:got (rt:run-command (list "git" "init" "--bare" "--quiet"
                                           remote))
               #:name "The first local remote is created")
+            ;; A clone over a link that stops answering is a clone that never
+            ;; returns; the unattended install has nobody to notice, so git is
+            ;; told to give up on a transfer that stalls.
+            (let ((argv (rt:git-clone-argv "https://example.org/app.git"
+                                           "/tmp/app")))
+              (assert-true (if (member "-c" argv) #t #f)
+                #:name "The clone passes git -c settings")
+              (assert-true (if (member "http.lowSpeedLimit=1000" argv) #t #f)
+                #:name "A transfer below a kilobyte a second is watched")
+              (assert-true (if (member "http.lowSpeedTime=60" argv) #t #f)
+                #:name "and abandoned after a minute")
+              (assert-equal #:expect '("clone" "https://example.org/app.git" "/tmp/app")
+                #:got (list-tail argv 5)
+                #:name "The clone itself is unchanged"))
             (assert-equal #:expect 0
               #:got (rt:run-command (list "git" "init" "--bare" "--quiet"
                                           remote2))

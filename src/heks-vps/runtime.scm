@@ -54,6 +54,7 @@
             copy-tree
             sha256-of-file
             configure-host
+            git-clone-argv
             clone-applications
             run-nginx-service
             run-icecast-service
@@ -305,6 +306,21 @@ the file changed."
                      hostname timezone (normalize-locale-name locale))
              0))))))
 
+(define (git-clone-argv url destination)
+  "Return the argv that clones URL into DESTINATION.
+
+The two `-c' settings are the stall guard.  A clone whose remote stops
+answering mid-transfer is a clone that never returns, and an unattended
+install has nobody to notice: one run sat on a repository for half an hour
+with the disk untouched.  After a minute below a kilobyte a second git gives
+up, the job logs the failure and the next repository is tried, because a
+checkout that did not arrive is a non-fatal step and a checkout that blocks
+is the whole install."
+  (list "git"
+        "-c" "http.lowSpeedLimit=1000"
+        "-c" "http.lowSpeedTime=60"
+        "clone" url destination))
+
 (define* (clone-applications #:key
                              (clone-root "/etc/byggsteg/job-clone")
                              (repositories '())
@@ -350,7 +366,7 @@ When OWNER is set, give each project directory to OWNER:OWNER-GROUP."
                  (loop (cdr rest) (+ failures 1)))
                 (else
                  (mkdir-p project-directory)
-                 (let ((status (run-command (list "git" "clone" url destination))))
+                 (let ((status (run-command (git-clone-argv url destination))))
                    (if (zero? status)
                        (begin
                          (give-project project-directory)
@@ -1351,6 +1367,12 @@ re-applied when its settings change."
   (run-job
    log-file
    (lambda ()
+     ;; Guix is a Guile program, and the store it unpacks carries Guile's
+     ;; sources without the compiled forms: `guix archive --authorize' then
+     ;; auto-compiles the standard library book by book.  On a VM that was
+     ;; twenty minutes of compiler warnings in the log for four lines of
+     ;; work, and it is not what this job is doing.
+     (setenv "GUILE_AUTO_COMPILE" "0")
      (when (and profile-file profile-text)
        (write-file-atomic profile-file profile-text #:mode #o644))
      (if (file-exists? "/var/guix/db/db.sqlite")
