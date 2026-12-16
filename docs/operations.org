@@ -2,25 +2,25 @@
 
 * Backups and GFS retention
 
-Backups are encrypted archives under `/heks-vps-backups/<project>/` with
-sidecar checksums.  The passphrase is read from `/root/.backup-password`; the
-PostgreSQL job uses `sudo -u postgres /usr/bin/pg_dumpall --clean --if-exists`
-and encrypts the stream with `openssl enc -aes-256-cbc`.  Project jobs tar
+Backups are encrypted archives under ~/heks-vps-backups/<project>/~ with
+sidecar checksums.  The passphrase is read from ~/root/.backup-password~; the
+PostgreSQL job uses ~sudo -u postgres /usr/bin/pg_dumpall --clean --if-exists~
+and encrypts the stream with ~openssl enc -aes-256-cbc~.  Project jobs tar
 their sources and encrypt them the same way.  Every project in
-`backup-projects` gets a backup and prune script and a cron entry in
-`/etc/cron.d/heks-vps`.
+~backup-projects~ gets a backup and prune script and a cron entry in
+~/etc/cron.d/heks-vps~.
 
-- `/etc/heks-vps/jobs/backup-<project>.scm` creates an archive and checksum.
-- `/etc/heks-vps/jobs/prune-<project>.scm` enforces the local retention.
-- `/etc/heks-vps/jobs/backup-upload.scm` runs as `backer-upper` hourly at
+- ~/etc/heks-vps/jobs/backup-<project>.scm~ creates an archive and checksum.
+- ~/etc/heks-vps/jobs/prune-<project>.scm~ enforces the local retention.
+- ~/etc/heks-vps/jobs/backup-upload.scm~ runs as ~backer-upper~ hourly at
   minute 58 and copies archives to the Storage Box over SSH alias
-  `wolkenschlosslagerung` (remote root `heks-vps-backups`), retrying
+  ~wolkenschlosslagerung~ (remote root ~heks-vps-backups~), retrying
   failures and restarting the upload service as needed.
-- `/etc/cron.d/heks-vps-maintenance` runs `heks-vps gfs --apply` as
-  `backer-upper` at 02:45.  GFS keeps generational copies (son/father/
+- ~/etc/cron.d/heks-vps-maintenance~ runs ~heks-vps gfs --apply~ as
+  ~backer-upper~ at 02:45.  GFS keeps generational copies (son/father/
   grandfather style) on the Storage Box and writes markers to
-  `/var/lib/heks-vps/gfs` through `/etc/heks-vps/jobs/gfs-backup.scm`.  The run
-  records `last-success` and archive counts for the dashboard.
+  ~/var/lib/heks-vps/gfs~ through ~/etc/heks-vps/jobs/gfs-backup.scm~.  The run
+  records ~last-success~ and archive counts for the dashboard.
 
 Plan a retention run without changing anything:
 
@@ -30,71 +30,71 @@ sudo /usr/local/bin/heks-vps gfs --apply
 #+end_src
 
 GFS only deletes regular archives and their sidecars; symlinks and
-unexpected files are left alone.  `verify-backups.scm` runs weekly and checks
+unexpected files are left alone.  ~verify-backups.scm~ runs weekly and checks
 the local archive integrity.  The disk report emits archive counts, byte
 totals, newest timestamps and GFS age metrics to
-`/var/lib/prometheus/node-exporter/heks_vps_disk.prom`.
+~/var/lib/prometheus/node-exporter/heks_vps_disk.prom~.
 
 * Radio (MPD + Icecast)
 
-The radio renders `/etc/mpd.conf` and `/etc/icecast.xml` using the four
-secrets in `/etc/secrets` (`mpd-admin`, `mpd-read`, `icecast-source`,
-`icecast-admin`).  `heks-vps secrets bootstrap` generates them when missing.
+The radio renders ~/etc/mpd.conf~ and ~/etc/icecast.xml~ using the four
+secrets in ~/etc/secrets~ (~mpd-admin~, ~mpd-read~, ~icecast-source~,
+~icecast-admin~).  ~heks-vps secrets bootstrap~ generates them when missing.
 MPD listens on 6600 and Icecast on 6690; the firewall opens both.
 
 Three streams are encoded:
 
-- `radio.opus` (high bitrate Opus)
-- `radio-low.opus` (low bitrate Opus)
-- `radio.mp3` (MP3 via lame)
+- ~radio.opus~ (high bitrate Opus)
+- ~radio-low.opus~ (low bitrate Opus)
+- ~radio.mp3~ (MP3 via lame)
 
-nginx proxies `/radio/` to Icecast on loopback.  The health check script
+nginx proxies ~/radio/~ to Icecast on loopback.  The health check script
 publishes metrics and, after repeated bad checks (Icecast or MPD down, or
-expected sources missing), restarts Icecast with `sv restart icecast` and
+expected sources missing), restarts Icecast with ~sv restart icecast~ and
 queues the library when MPD is stopped with an empty queue.  The library is
-read from `/mnt/wolkenschlosslagerung`.  State lives in
-`/var/lib/heks-vps/radio` (`failures`, `facts`).  Logs are in
-`/var/log/heks-vps/mpd.log` and `/var/log/heks-vps/icecast.log`.
+read from ~/mnt/wolkenschlosslagerung~.  State lives in
+~/var/lib/heks-vps/radio~ (~failures~, ~facts~).  Logs are in
+~/var/log/heks-vps/mpd.log~ and ~/var/log/heks-vps/icecast.log~.
 
 * Maintenance cron
 
-`/etc/cron.d/heks-vps-maintenance` schedules:
+~/etc/cron.d/heks-vps-maintenance~ schedules:
 
 | Job | Schedule | Script |
 |-----+----------+--------|
-| disk report | hourly at minute 7 | `/etc/heks-vps/jobs/disk-report.scm` |
-| XBPS cache/orphan cleanup | Sunday 03:00 | `/etc/heks-vps/jobs/xbps-clean.scm` |
-| Nix GC (optional, skipped when nix is absent) | daily 03:30 | `/etc/heks-vps/jobs/nix-gc.scm` |
-| Guix GC (optional, skipped when guix is absent) | daily 03:40 | `/etc/heks-vps/jobs/guix-gc.scm` |
-| fstrim (discards freed blocks the host still counts) | Sunday 04:30 | `/etc/heks-vps/jobs/fstrim.scm` |
-| verify backups | Sunday 04:00 | `/etc/heks-vps/jobs/verify-backups.scm` |
-| Podman prune | Saturday 04:00 | `/etc/heks-vps/jobs/podman-prune.scm` |
-| user cache cleanup | Saturday 04:30 | `/etc/heks-vps/jobs/cache-clean.scm` |
-| `/tmp` cleanup | daily 04:45 | `/etc/heks-vps/jobs/tmp-clean.scm` |
-| old log rotation | daily 04:15 | `/etc/heks-vps/jobs/log-clean.scm` |
-| build clone prune | Sunday 05:20 | `/etc/heks-vps/jobs/build-clone-prune.scm` |
-| symbanta event retention | daily 03:20 | `/etc/heks-vps/jobs/symbanta-events-retention.scm` |
-| GFS retention | daily 02:45 | `/etc/heks-vps/jobs/gfs-backup.scm` as `backer-upper` |
+| disk report | hourly at minute 7 | ~/etc/heks-vps/jobs/disk-report.scm~ |
+| XBPS cache/orphan cleanup | Sunday 03:00 | ~/etc/heks-vps/jobs/xbps-clean.scm~ |
+| Nix GC (optional, skipped when nix is absent) | daily 03:30 | ~/etc/heks-vps/jobs/nix-gc.scm~ |
+| Guix GC (optional, skipped when guix is absent) | daily 03:40 | ~/etc/heks-vps/jobs/guix-gc.scm~ |
+| fstrim (discards freed blocks the host still counts) | Sunday 04:30 | ~/etc/heks-vps/jobs/fstrim.scm~ |
+| verify backups | Sunday 04:00 | ~/etc/heks-vps/jobs/verify-backups.scm~ |
+| Podman prune | Saturday 04:00 | ~/etc/heks-vps/jobs/podman-prune.scm~ |
+| user cache cleanup | Saturday 04:30 | ~/etc/heks-vps/jobs/cache-clean.scm~ |
+| ~/tmp~ cleanup | daily 04:45 | ~/etc/heks-vps/jobs/tmp-clean.scm~ |
+| old log rotation | daily 04:15 | ~/etc/heks-vps/jobs/log-clean.scm~ |
+| build clone prune | Sunday 05:20 | ~/etc/heks-vps/jobs/build-clone-prune.scm~ |
+| symbanta event retention | daily 03:20 | ~/etc/heks-vps/jobs/symbanta-events-retention.scm~ |
+| GFS retention | daily 02:45 | ~/etc/heks-vps/jobs/gfs-backup.scm~ as ~backer-upper~ |
 
-Output goes to `/var/log/heks-vps/<job>.log`.  Each job is a Guile script
-calling `(heks-vps maintenance-runtime)`.  `xbps-clean.scm` runs
-`xbps-remove -y -O -O`, `xbps-remove -y -o`, and publishes
-`heks_vps_xbps_cache_bytes` and `heks_vps_xbps_clean_timestamp_seconds`.
-The hourly disk report measures `/nix` and `/gnu` beside the backups and the
-caches, so a store that grows shows up in `heks_vps_dir_bytes` before it
+Output goes to ~/var/log/heks-vps/<job>.log~.  Each job is a Guile script
+calling ~(heks-vps maintenance-runtime)~.  ~xbps-clean.scm~ runs
+~xbps-remove -y -O -O~, ~xbps-remove -y -o~, and publishes
+~heks_vps_xbps_cache_bytes~ and ~heks_vps_xbps_clean_timestamp_seconds~.
+The hourly disk report measures ~/nix~ and ~/gnu~ beside the backups and the
+caches, so a store that grows shows up in ~heks_vps_dir_bytes~ before it
 fills the disk.
 
-`nix-gc.scm` and `guix-gc.scm` run every night, not weekly, and ask for
+~nix-gc.scm~ and ~guix-gc.scm~ run every night, not weekly, and ask for
 everything their collectors can give:
 
-- `nix-collect-garbage -d` deletes every generation of every profile except the
-  current one and collects the paths they held; `nix-store --optimise`
+- ~nix-collect-garbage -d~ deletes every generation of every profile except the
+  current one and collects the paths they held; ~nix-store --optimise~
   afterwards hard-links identical files.  Build logs under
-  `/nix/var/log/nix/drvs` older than `default-clean-days` (7) are removed.
-- `guix gc --collect-garbage --delete-generations --optimize` does the same for
+  ~/nix/var/log/nix/drvs~ older than ~default-clean-days~ (7) are removed.
+- ~guix gc --collect-garbage --delete-generations --optimize~ does the same for
   Guix: all generations but the current one, the garbage they held, and
-  deduplicated files by hard link.  Build logs under `/var/log/guix` older than
-  `default-clean-days` are removed.
+  deduplicated files by hard link.  Build logs under ~/var/log/guix~ older than
+  ~default-clean-days~ are removed.
 
 Both are aggressive because neither store is what the server serves from: the
 applications run in their containers' images, which are copies of what they
@@ -102,7 +102,7 @@ need, and the stores are what builds and CI/CD run from.  A generation kept
 "just in case" is only disk.  Both jobs say "not installed, skipped" and exit 0
 on a host that does not carry the store.
 
-`/etc/cron.d/heks-vps` also runs `build-app-images.scm` every hour at minute
+~/etc/cron.d/heks-vps~ also runs ~build-app-images.scm~ every hour at minute
 12: it builds the images of the containerized daemons (see
 [[Application daemons and PostgreSQL][below]]) and does nothing once an image is
 current.
@@ -111,287 +111,288 @@ current.
 
 What keeps a small VPS from filling its disk:
 
-- *The database is on the Storage Box* (`postgresql-data-directory`, see
+- *The database is on the Storage Box* (~postgresql-data-directory~, see
   [[Application daemons and PostgreSQL][above]]): the cluster and its
   write-ahead log are the data that grows with use, and the box is where the
   room is.  The WAL there is a gigabyte with compressed full-page images - the
   size PostgreSQL wants, because the room is not the VPS's.
 - *Retention on the metric store*: Prometheus keeps seven days and at most 2GB
-  (`prometheus-retention`, `prometheus-retention-size`), Loki keeps 168h and
+  (~prometheus-retention~, ~prometheus-retention-size~), Loki keeps 168h and
   Tempo 72h, so the three agree on how far back a graph can look and none of
   them is a disk that fills on its own schedule.
-- *A switch for the toolchain*: `enable-dev-toolchain?` installs gcc,
+- *A switch for the toolchain*: ~enable-dev-toolchain?~ installs gcc,
   rust/cargo, llvm, gradle (which brings a JDK), pandoc, ninja and pkg-config -
   about 1.5 GiB unpacked and nothing the running applications need.  A host
-  that only runs the built services sets it to `#f` and keeps guile, just, gh
+  that only runs the built services sets it to ~#f~ and keeps guile, just, gh
   and the rest.
-- *Daily collection of the stores*: `nix-gc` and `guix-gc` run every night and
+- *Daily collection of the stores*: ~nix-gc~ and ~guix-gc~ run every night and
   delete every generation but the current one, collect the garbage, optimise
   the store by hard links and prune old build logs.  Neither store is what the
   server serves from - the applications run in images - so nothing in them is
-  worth keeping a generation of.  `xbps-clean`, `podman-prune`, `cache-clean`,
-  `tmp-clean`, `log-clean` and `build-clone-prune` stay on their weekly or
+  worth keeping a generation of.  ~xbps-clean~, ~podman-prune~, ~cache-clean~,
+  ~tmp-clean~, ~log-clean~ and ~build-clone-prune~ stay on their weekly or
   daily entries in the maintenance cron above.
 - *Images instead of store paths*: a containerized daemon runs from the
   closure its image carries, so the host's store can be collected while it
-  runs; `build-app-images` is a no-op unless the project's manifest changed.
-- *`fstrim` weekly*: on a VPS the disk is usually a thin volume on the host,
+  runs; ~build-app-images~ is a no-op unless the project's manifest changed.
+- *~fstrim~ weekly*: on a VPS the disk is usually a thin volume on the host,
   and space freed inside the guest is the host's only when the guest discards
   it.
-- *Compressed, rotated logs*: the logrotate files in `/etc/logrotate.d/heks-vps*`
+- *Compressed, rotated logs*: the logrotate files in ~/etc/logrotate.d/heks-vps*~
   rotate at 20MB, keep seven, compress and delay the compression by one file;
-  `log-clean` removes what rotation left behind after seven days.
-- *Locales*: `glibc-locales` generates one archive per enabled locale, so the
-  `locales` list in `config.scm` is itself a size decision - trim it to the
-  languages the applications are used in and `configure-host` reconfigures the
+  ~log-clean~ removes what rotation left behind after seven days.
+- *Locales*: ~glibc-locales~ generates one archive per enabled locale, so the
+  ~locales~ list in ~config.scm~ is itself a size decision - trim it to the
+  languages the applications are used in and ~configure-host~ reconfigures the
   package with what is left.
 
 The hourly disk report measures every directory above that lives on the local
-disk (`heks_vps_dir_bytes`) so growth is visible in Grafana before it is a
+disk (~heks_vps_dir_bytes~) so growth is visible in Grafana before it is a
 full disk.
 
 * Nix and Guix
 
-Two switches in `(heks-vps settings)` decide whether the host carries the
-package stores, and `(heks-vps stores)` renders what Void's packages do not
+Two switches in ~(heks-vps settings)~ decide whether the host carries the
+package stores, and ~(heks-vps stores)~ renders what Void's packages do not
 bring.
 
-Nix (`enable-nix?`, on by default): Void's `nix` package is installed from
+Nix (~enable-nix?~, on by default): Void's ~nix~ package is installed from
 XBPS - and the live medium carries the same package, so a booted medium has
-the command.  It ships `/etc/sv/nix-daemon`, the `nixbld` group and the store
+the command.  It ships ~/etc/sv/nix-daemon~, the ~nixbld~ group and the store
 directories its own install script creates.  This tree adds:
 
-- `/etc/nix/nix.conf`, rendered from the settings: `experimental-features =
-  nix-command flakes`, `build-users-group = nixbld`, `trusted-users` with
-  root, the admin and the runner, the `substituters` list,
-  `auto-optimise-store = true`, and the sandbox setting - false by default,
-  because a VPS kernel does not guarantee unprivileged user namespaces and a
-  daemon that insists on sandboxing where they are refused builds nothing.
-- the `nix-daemon` enable link in `/etc/runit/runsvdir/default`.
-- the `nix-gc` maintenance job, every night: `nix-collect-garbage -d`
-  (falling back to `nix-store --gc`), then `nix-store --optimise` and a prune
+- ~/etc/nix/nix.conf~, rendered from the settings: the
+  ~experimental-features = nix-command flakes~ line,
+  ~build-users-group = nixbld~, ~trusted-users~ with root, the admin and the
+  runner, the ~substituters~ list, ~auto-optimise-store = true~, and the
+  sandbox setting - false by default, because a VPS kernel does not guarantee
+  unprivileged user namespaces and a daemon that insists on sandboxing where
+  they are refused builds nothing.
+- the ~nix-daemon~ enable link in ~/etc/runit/runsvdir/default~.
+- the ~nix-gc~ maintenance job, every night: ~nix-collect-garbage -d~
+  (falling back to ~nix-store --gc~), then ~nix-store --optimise~ and a prune
   of build logs older than seven days.
 
-Guix (`enable-guix?`, off by default, on in this repository's `config.scm`):
-Void's repository carries no guix, so `install-guix.scm` installs Guix's
-binary installation: `guix-binary-<guix-version>.x86_64-linux.tar.xz`,
-unpacked into `/gnu` and `/var/guix`, with the `guixbuild` group, the ten
-`guix-builder<N>` accounts, the substitute servers' signing keys authorised
-and `guix`/`guix-daemon` linked into `/usr/local/bin`.  The archive is
-`/var/cache/heks-vps/guix-binary-<version>.x86_64-linux.tar.xz` when it is
+Guix (~enable-guix?~, off by default, on in this repository's ~config.scm~):
+Void's repository carries no guix, so ~install-guix.scm~ installs Guix's
+binary installation: ~guix-binary-<guix-version>.x86_64-linux.tar.xz~,
+unpacked into ~/gnu~ and ~/var/guix~, with the ~guixbuild~ group, the ten
+~guix-builder<N>~ accounts, the substitute servers' signing keys authorised
+and ~guix~ and ~guix-daemon~ linked into ~/usr/local/bin~.  The archive is
+~/var/cache/heks-vps/guix-binary-<version>.x86_64-linux.tar.xz~ when it is
 there - which is where a medium that carries Guix has the provisioner copy it
 - and a download from ftp.gnu.org when it is not.  Either way it is checked
-against `guix-binary-checksum` before anything is unpacked.
+against ~guix-binary-checksum~ before anything is unpacked.
 
 Guix's binary installation writes a systemd unit and a sysvinit script,
-neither of which Void has, so this tree also renders `/etc/sv/guix-daemon/run`
-and enables it, and `/etc/profile.d/heks-vps-guix.sh` exports `GUIX_LOCPATH`
-from the `/var/lib/heks-vps/guix/profile` profile once the admin has installed
-`glibc-locales` there:
+neither of which Void has, so this tree also renders ~/etc/sv/guix-daemon/run~
+and enables it, and ~/etc/profile.d/heks-vps-guix.sh~ exports ~GUIX_LOCPATH~
+from the ~/var/lib/heks-vps/guix/profile~ profile once the admin has installed
+~glibc-locales~ there:
 
 #+begin_src sh
 guix install --profile=/var/lib/heks-vps/guix/profile glibc-locales
 guix pull
 #+end_src
 
-`guix-gc.scm` collects the store every night
-(`guix gc --collect-garbage --delete-generations --optimize`), prunes build
-logs under `/var/log/guix` older than seven days and says so in its log when
-Guix is not installed.  `/nix/store` and `/gnu/store` are checked by
-`create-accounts.scm` against `root:nixbld` and `root:guixbuild`: a store
+~guix-gc.scm~ collects the store every night
+(~guix gc --collect-garbage --delete-generations --optimize~), prunes build
+logs under ~/var/log/guix~ older than seven days and says so in its log when
+Guix is not installed.  ~/nix/store~ and ~/gnu/store~ are checked by
+~create-accounts.scm~ against ~root:nixbld~ and ~root:guixbuild~: a store
 whose group is wrong is a build that runs as root.
 
 * The collection's own tools
 
 Maak, sift, mutastructura and bewaking are the author's programs and Void's
-repository carries none of them (the `sift` Void does carry is a different
-program with the same name).  `packaging/void/<name>/template` is the xbps-src
-recipe of each and the one place its release is named: `heks-vps apply` reads
-`version`, `distfiles` and `checksum` out of it through
-`(heks-vps packages)` and `install-tools.scm` fetches that archive, verifies
-the digest, copies the Guile modules into `/usr/local/share/guile/site/3.0`
-and the launcher into `/usr/local/bin`, rewriting the launcher's load path
+repository carries none of them (the ~sift~ Void does carry is a different
+program with the same name).  ~packaging/void/<name>/template~ is the xbps-src
+recipe of each and the one place its release is named: ~heks-vps apply~ reads
+~version~, ~distfiles~ and ~checksum~ out of it through
+~(heks-vps packages)~ and ~install-tools.scm~ fetches that archive, verifies
+the digest, copies the Guile modules into ~/usr/local/share/guile/site/3.0~
+and the launcher into ~/usr/local/bin~, rewriting the launcher's load path
 where it looked for its sources beside itself in a checkout.
 
 A Void host that would rather have them as packages copies the template into
-a `void-packages` checkout and builds it with `xbps-src pkg <name>`; the
-`depends` line names what the distribution must provide.  Void carries no
-`guile-dbi`, `guile-gcrypt` or `guile-uuid`, so `mutastructura` and
-`bewaking` install but only run once those libraries are on Guile's load
-path - `maak` and `sift` need nothing beyond guile.
+a ~void-packages~ checkout and builds it with ~xbps-src pkg <name>~; the
+~depends~ line names what the distribution must provide.  Void carries no
+~guile-dbi~, ~guile-gcrypt~ or ~guile-uuid~, so ~mutastructura~ and
+~bewaking~ install but only run once those libraries are on Guile's load
+path - ~maak~ and ~sift~ need nothing beyond guile.
 
-A tool whose launcher is already on `PATH` is left alone: a machine that
+A tool whose launcher is already on ~PATH~ is left alone: a machine that
 already has one from a distribution package or a Guix profile is not a
 machine that needs a second copy.
 
 * Application daemons and PostgreSQL
 
-Seven application runit services live in the checkout under
-`/etc/byggsteg/job-clone/<project>/trunk`:
+Seven application runit services run from the checkouts under
+~/etc/byggsteg/job-clone/<project>/trunk~:
 
-`byggsteg-daemon`, `torikomi-daemon`, `lucidplan-daemon`,
-`symbanta-api-daemon`, `wikimusic-daemon`, `pingwing-daemon`,
-`ggg-daemon`.
+~byggsteg-daemon~, ~torikomi-daemon~, ~lucidplan-daemon~,
+~symbanta-api-daemon~, ~wikimusic-daemon~, ~pingwing-daemon~,
+~ggg-daemon~.
 
-A daemon named in `containerized-apps` (Byggsteg by default) runs in a Podman
-container instead of as `maak production-server` in the checkout; the others
+A daemon named in ~containerized-apps~ (Byggsteg by default) runs in a Podman
+container instead of as ~maak production-server~ in the checkout; the others
 run the command directly.  A containerized daemon's run script is
-`run-app-daemon-container`:
+~run-app-daemon-container~:
 
 - the checkout is bind-mounted at the path it has on the host, and is the
-  container's working directory: a `git pull` is live without rebuilding the
-  image, and the daemon's SQLite database and `env.scm` stay in the checkout;
-- the container runs rootless as the admin account (`--userns=keep-id`), shares
-  the host's network (`--network=host`), so it listens on the same loopback
+  container's working directory: a ~git pull~ is live without rebuilding the
+  image, and the daemon's SQLite database and ~env.scm~ stay in the checkout;
+- the container runs rootless as the admin account (~--userns=keep-id~), shares
+  the host's network (~--network=host~), so it listens on the same loopback
   port nginx proxies to, and it is that account's uid inside as outside;
-- the admin account's Podman API socket (`/run/user/<uid>/podman/podman.sock`)
-  is mounted at the same path, and `DOCKER_HOST` and `CONTAINER_HOST` point at
+- the admin account's Podman API socket (~/run/user/<uid>/podman/podman.sock~)
+  is mounted at the same path, and ~DOCKER_HOST~ and ~CONTAINER_HOST~ point at
   it: Byggsteg starts its builds in containers through that socket.  Because the
   container's user *is* the socket's owner, the Podman client inside the
   container is allowed to speak to it - which is why the daemon's
-  `BYGGSTEG_CONTAINER_USER` is empty inside the container (there is no account
-  to switch to) and `byggsteg-runner` only names the build account for daemons
+  ~BYGGSTEG_CONTAINER_USER~ is empty inside the container (there is no account
+  to switch to) and ~byggsteg-runner~ only names the build account for daemons
   that run on the host;
-- the image is `localhost/heks-vps-<project>:latest`, built by
-  `/etc/heks-vps/jobs/build-app-images.scm` (cron `/etc/cron.d/heks-vps`, hourly
-  at minute 15) from the project's `manifest.scm` and `channels.scm`:
+- the image is ~localhost/heks-vps-<project>:latest~, built by
+  ~/etc/heks-vps/jobs/build-app-images.scm~ (cron ~/etc/cron.d/heks-vps~, hourly
+  at minute 12) from the project's ~manifest.scm~ and ~channels.scm~:
 
-  1. `guix time-machine -C channels.scm -- shell -m manifest.scm PACKAGES -- env`
-     builds the same profile `maak production-server` runs in and prints its
-     environment (`PACKAGES` are the image's extra packages from
-     `core:app-containers`: for Byggsteg `podman`, `git`, `coreutils`,
-     `glibc-locales` - the utilities a `guix shell` inherited from the host and
+  1. ~guix time-machine -C channels.scm -- shell -m manifest.scm PACKAGES -- env~
+     builds the same profile ~maak production-server~ runs in and prints its
+     environment (~PACKAGES~ are the image's extra packages from
+     ~core:app-containers~: for Byggsteg ~podman~, ~git~, ~coreutils~,
+     ~glibc-locales~ - the utilities a ~guix shell~ inherited from the host and
      a container has none of);
-  2. the profile's closure (`guix gc -R`) is tarred out of `/gnu/store` with a
-     `/bin` of symlinks to the profile's programs (Artanis runs `mkdir -p`, and
-     a store closure has no `/bin` at all);
-  3. `podman import` into the admin account's rootless storage, then the
+  2. the profile's closure (~guix gc -R~) is tarred out of ~/gnu/store~ with a
+     ~/bin~ of symlinks to the profile's programs (Artanis runs ~mkdir -p~, and
+     a store closure has no ~/bin~ at all);
+  3. ~podman import~ into the admin account's rootless storage, then the
      tarball is deleted;
   4. the shell's environment is written to
-     `/var/lib/heks-vps/containers/<project>/env` (the `GUILE_*` load paths,
-     `GUIX_LOCPATH` when the image carries `glibc-locales`, and a `HOME` in the
+     ~/var/lib/heks-vps/containers/<project>/env~ (the ~GUILE_*~ load paths,
+     ~GUIX_LOCPATH~ when the image carries ~glibc-locales~, and a ~HOME~ in the
      state directory), and the profile path is recorded as the image's
      version.  An image built from the recorded profile is not rebuilt: a
-     manifest that has not changed costs a `guix shell` evaluation and no
+     manifest that has not changed costs a ~guix shell~ evaluation and no
      copying of gigabytes.
 
-  `guix pack -f docker` cannot build this image: its profile refuses the two
+  ~guix pack -f docker~ cannot build this image: its profile refuses the two
   Guile versions byggsteg's manifest and a channel package propagate, while
-  `guix shell` accepts that same profile (`#:allow-collisions? #t`).  So the
+  ~guix shell~ accepts that same profile (~#:allow-collisions? #t~).  So the
   closure is tarred from the profile the shell built, which is also the only
   environment known to run the server.
 
   The image is a *copy* of the closure, not a reference to the host's store: a
-  nightly `guix gc` may delete the host's profile while the container keeps
+  nightly ~guix gc~ may delete the host's profile while the container keeps
   running from its image.  Until the image exists (a fresh install, before the
   first cron run), the daemon logs what it is waiting for once a minute and
   retries - a runit service that exits would be restarted every second.
 
-The Byggsteg environment sets `BYGGSTEG_CONTAINER_RUNTIME=podman`,
-`BYGGSTEG_CONTAINER_USER=byggsteg-runner`, `CARGO_INCREMENTAL=0`,
-`CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`, with umask 002
-and group `users` (in a container the variables come from
-`core:app-container-environments`, where `BYGGSTEG_CONTAINER_USER` is empty).
-`maak` - with `sift`, `mutastructura` and `bewaking` - is installed from its
-pinned release archive by `/etc/heks-vps/jobs/install-tools.scm` into
-`/usr/local`.
+The Byggsteg environment sets ~BYGGSTEG_CONTAINER_RUNTIME=podman~,
+~BYGGSTEG_CONTAINER_USER=byggsteg-runner~, ~CARGO_INCREMENTAL=0~,
+~CARGO_PROFILE_DEV_DEBUG=0~ and ~CARGO_PROFILE_TEST_DEBUG=0~, with umask 002
+and group ~users~ (in a container the variables come from
+~core:app-container-environments~, where ~BYGGSTEG_CONTAINER_USER~ is empty).
+~maak~ - with ~sift~, ~mutastructura~ and ~bewaking~ - is installed from its
+pinned release archive by ~/etc/heks-vps/jobs/install-tools.scm~ into
+~/usr/local~.
 
-PostgreSQL uses `/etc/postgresql/heks-vps.conf`, `/etc/postgresql/pg_hba.conf`
-and the data directory `postgresql-data-directory` - `/mnt/wolkenschlosslagerung/heks-vps/postgresql`
+PostgreSQL uses ~/etc/postgresql/heks-vps.conf~, ~/etc/postgresql/pg_hba.conf~
+and the data directory ~postgresql-data-directory~ - ~/mnt/wolkenschlosslagerung/heks-vps/postgresql~
 by default, on the Storage Box - initialized on first start with
-`/usr/bin/initdb` and started with `/usr/bin/postgres` by
-`/etc/sv/postgresql/run`.  Only the app database and loopback access are
+~/usr/bin/initdb~ and started with ~/usr/bin/postgres~ by
+~/etc/sv/postgresql/run~.  Only the app database and loopback access are
 exposed; the firewall does not open 5432.
 
 The cluster is on the network mount because the database is the one thing on
 the server whose size the server does not decide.  What that asks of the
 mount:
 
-- The directory must be presented as owned by the `postgres` account.  On
-  CIFS that is the mount's `uid=postgres,gid=postgres`, or a second mount of
+- The directory must be presented as owned by the ~postgres~ account.  On
+  CIFS that is the mount's ~uid=postgres,gid=postgres~, or a second mount of
   the database's own subdirectory; PostgreSQL refuses a data directory that is
   not its own, and the run script checks the same thing first and says which
-  directory and why in `/var/log/heks-vps/postgresql.log`.
+  directory and why in ~/var/log/heks-vps/postgresql.log~.
 - The mount has to be there before the service starts.  Runit starts services
   after the ones they depend on and not after a mount, and an unmounted path is
-  an empty directory on the local disk that `initdb` would fill.  So the run
+  an empty directory on the local disk that ~initdb~ would fill.  So the run
   script waits up to three minutes for the mount and then refuses to start;
   runsv retries, and nothing is initialised on the wrong filesystem.
 - The plan does not stage that directory when it is on the mount: its owner
-  and mode come from the mount's options and `chmod` on a CIFS file is
-  refused.  `create-accounts` still asks for `postgres:postgres` on it and
+  and mode come from the mount's options and ~chmod~ on a CIFS file is
+  refused.  ~create-accounts~ still asks for ~postgres:postgres~ on it and
   ignores the refusal.
 
 This is a deliberate trade: PostgreSQL on CIFS is slower than on a local disk
 and its fsync guarantees are the mount's, not the disk's.  A host that wants
-the cluster local sets `postgresql-data-directory` to a path under
-`/var/lib/postgresql` and gets the directory staged, owned and mode 0700 as
+the cluster local sets ~postgresql-data-directory~ to a path under
+~/var/lib/postgresql~ and gets the directory staged, owned and mode 0700 as
 before.
 
 The write-ahead log lives on the box with the cluster and is sized for
-PostgreSQL rather than for a small local disk: `max_wal_size = 1GB`,
-`min_wal_size = 256MB` and `wal_compression = on`.  A bigger log is fewer
+PostgreSQL rather than for a small local disk: ~max_wal_size = 1GB~,
+~min_wal_size = 256MB~ and ~wal_compression = on~.  A bigger log is fewer
 forced checkpoints and less write amplification, and it is space the VPS is not
-paying for.  The memory settings (`shared_buffers = 1GB`,
-`effective_cache_size = 3GB`, `maintenance_work_mem = 256MB`, `work_mem = 16MB`)
+paying for.  The memory settings (~shared_buffers = 1GB~,
+~effective_cache_size = 3GB~, ~maintenance_work_mem = 256MB~, ~work_mem = 16MB~)
 are sized for a machine that carries this stack's services; each one is a
-setting in `(heks-vps settings)`, so a VPS with more or less RAM changes the
+setting in ~(heks-vps settings)~, so a VPS with more or less RAM changes the
 number rather than the rendered file.
 
-`auto-upgrade.scm` runs from cron as root every Monday at 00:00: it
+~auto-upgrade.scm~ runs from cron as root every Monday at 00:00: it
 fast-forwards the root-owned checkout to the latest commit, updates packages
-with `xbps-install -Suy`, reapplies the plan, and reboots.  `heks-vps` itself
-runs from `/etc/byggsteg/job-clone/heks-vps/trunk` through the wrapper
-`/usr/local/bin/heks-vps`.
+with ~xbps-install -Suy~, reapplies the plan, and reboots.  ~heks-vps~ itself
+runs from ~/etc/byggsteg/job-clone/heks-vps/trunk~ through the wrapper
+~/usr/local/bin/heks-vps~.
 
 The checkout is a fast-forward of the repository even after an unattended
 install from the ISO: the medium's copy has no git history, so the upgrade
 adopts it - initialises the repository, finds the commit the copy was made
-from (recorded in `/heks-vps/commit` and copied to `/etc/heks-vps/iso-commit`,
+from (recorded in ~/heks-vps/commit~ and copied to ~/etc/heks-vps/iso-commit~,
 or failing that a commit whose tree is what is on disk) - and then
-fast-forwards.  `sudo heks-vps upgrade` is the same step by hand, followed by
-`apply`; `--no-apply` fetches only.  A tree that matches no commit and a
+fast-forwards.  ~sudo heks-vps upgrade~ is the same step by hand, followed by
+~apply~; ~--no-apply~ fetches only.  A tree that matches no commit and a
 checkout with local changes are refused with the reason instead of being
-replaced.  `heks-vps-repository` and `heks-vps-branch` name what is fetched.
+replaced.  ~heks-vps-repository~ and ~heks-vps-branch~ name what is fetched.
 
 * Containers
 
-Rootless Podman is configured for `joe` and `byggsteg-runner`:
+Rootless Podman is configured for ~joe~ and ~byggsteg-runner~:
 
-- `/etc/containers/registries.conf`, `storage.conf`, `policy.json`,
-  `containers.conf` are rendered by `(heks-vps containers)`.
-- `/etc/subuid` and `/etc/subgid` give deterministic ranges (`joe` 100000,
-  `byggsteg-runner` 165536, 65536 ids each).
-- `/etc/heks-vps/jobs/secrets-apply.scm` runs every 15 minutes from
-  `/etc/cron.d/heks-vps-secrets`, executing
-  `/usr/local/bin/heks-vps secrets-apply --apply --user joe --user byggsteg-runner`.
-  It derives `docker.io` `auth.json` from `/etc/secrets/dockerhub-token`
-  (registry user `jjba23`).
-- `/etc/sv/podman-api-joe` and `/etc/sv/podman-api-byggsteg-runner` expose
-  the Podman API sockets for their users.  `podman-prune.scm` removes unused
+- ~/etc/containers/registries.conf~, ~storage.conf~, ~policy.json~,
+  ~containers.conf~ are rendered by ~(heks-vps containers)~.
+- ~/etc/subuid~ and ~/etc/subgid~ give deterministic ranges (~joe~ 100000,
+  ~byggsteg-runner~ 165536, 65536 ids each).
+- ~/etc/heks-vps/jobs/secrets-apply.scm~ runs every 15 minutes from
+  ~/etc/cron.d/heks-vps-secrets~, executing
+  ~/usr/local/bin/heks-vps secrets-apply --apply --user joe --user byggsteg-runner~.
+  It derives ~docker.io~ ~auth.json~ from ~/etc/secrets/dockerhub-token~
+  (registry user ~jjba23~).
+- ~/etc/sv/podman-api-joe~ and ~/etc/sv/podman-api-byggsteg-runner~ expose
+  the Podman API sockets for their users.  ~podman-prune.scm~ removes unused
   containers, images, build cache and volumes older than 168 hours.
 
-Secrets directory `/etc/secrets` must stay mode 0700 with files mode 0600.
-The cron derivation logs to `/var/log/heks-vps/secrets-apply.log`.
+Secrets directory ~/etc/secrets~ must stay mode 0700 with files mode 0600.
+The cron derivation logs to ~/var/log/heks-vps/secrets-apply.log~.
 
 * Security audit and CVE checks
 
-`/etc/cron.d/heks-vps-security` runs `/usr/local/bin/heks-vps audit` daily at
+~/etc/cron.d/heks-vps-security~ runs ~/usr/local/bin/heks-vps audit~ daily at
 05:20 as root.  The audit:
 
-1. Fetches the CISA KEV JSON feed with `curl`.
-2. Parses `xbps-query -l` into installed package names (dropping version and
+1. Fetches the CISA KEV JSON feed with ~curl~.
+2. Parses ~xbps-query -l~ into installed package names (dropping version and
    revision) and matches KEV entries added within the recent window against
    package words (case-insensitive whole-word matches).
-3. Checks the effective `sshd -T` configuration for weak settings such as
+3. Checks the effective ~sshd -T~ configuration for weak settings such as
    password authentication, root password login, X11 forwarding and empty
    passwords.
 4. Checks file modes for secrets/SSH configuration.
-5. Reports host age from the mtime of `/var/lib/heks-vps/last-upgrade`.
+5. Reports host age from the mtime of ~/var/lib/heks-vps/last-upgrade~.
 6. Writes the Prometheus textfile
-   `/var/lib/prometheus/node-exporter/heks_vps_security.prom`.
+   ~/var/lib/prometheus/node-exporter/heks_vps_security.prom~.
 
-If the feed is unavailable, the audit writes `heks_vps_cve_feed_up 0` and
+If the feed is unavailable, the audit writes ~heks_vps_cve_feed_up 0~ and
 does not invent matches.  Read the latest result with:
 
 #+begin_src sh
@@ -401,16 +402,16 @@ cat /var/lib/prometheus/node-exporter/heks_vps_security.prom
 
 * Firewall, SSH and kernel hardening
 
-- `/etc/iptables/iptables.rules` and `/etc/iptables/ip6tables.rules` allow
+- ~/etc/iptables/iptables.rules~ and ~/etc/iptables/ip6tables.rules~ allow
   SSH 2323, HTTP 80, HTTPS 443 (tcp and UDP/QUIC), MPD 6600 and Icecast 6690.
   Everything else inbound is dropped; loopback and established flows are
   allowed.
-- `/etc/ssh/sshd_config.d/heks-vps.conf` sets Port 2323,
-  `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
-  `PermitRootLogin prohibit-password`, `PubkeyAuthentication yes`,
-  `X11Forwarding no`, `MaxStartups 12:30:60`, `MaxAuthTries 4`,
-  `LoginGraceTime 20`, `PrintMotd no`, `ClientAliveInterval 120` and
-  `ClientAliveCountMax 3`.
-- `/etc/sysctl.d/heks-vps.conf` enables SYN cookies, harder BPF/kptr
+- ~/etc/ssh/sshd_config.d/heks-vps.conf~ sets Port 2323,
+  ~PasswordAuthentication no~, ~KbdInteractiveAuthentication no~,
+  ~PermitRootLogin prohibit-password~, ~PubkeyAuthentication yes~,
+  ~X11Forwarding no~, ~MaxStartups 12:30:60~, ~MaxAuthTries 4~,
+  ~LoginGraceTime 20~, ~PrintMotd no~, ~ClientAliveInterval 120~ and
+  ~ClientAliveCountMax 3~.
+- ~/etc/sysctl.d/heks-vps.conf~ enables SYN cookies, harder BPF/kptr
   restrictions, backlog tuning and other network hardening from
-  `(heks-vps firewall)`.
+  ~(heks-vps firewall)~.

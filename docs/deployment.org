@@ -5,37 +5,37 @@ plan, obtain certificates and keep the host updateable.
 
 * Host assumptions
 
-- Void Linux with runit: services live under `/etc/sv/<name>` and enable links
-  under `/etc/runit/runsvdir/default/<name>` (normally `/var/service`).
-- Guile 3 is available (the package list includes `guile`).
+- Void Linux with runit: services live under ~/etc/sv/<name>~ and enable links
+  under ~/etc/runit/runsvdir/default/<name>~ (normally ~/var/service~).
+- Guile 3 is available (the package list includes ~guile~).
 - A fresh VPS can instead be provisioned unattended from the ISO; see
 [[file:iso.org][docs/iso.org]].  The checkout is at
-`/etc/byggsteg/job-clone/heks-vps/trunk` unless `checkout-directory` is
-changed in `config.scm`.
-- Root can run `xbps-install`, create users, write `/etc` and restart services.
-- The Storage Box alias `wolkenschlosslagerung` is configured in
-  `/root/.ssh/config` and `/home/backer-upper/.ssh/config`, and the CIFS
-  mount `/mnt/wolkenschlosslagerung` is present for the radio library and
+~/etc/byggsteg/job-clone/heks-vps/trunk~ unless ~checkout-directory~ is
+changed in ~config.scm~.
+- Root can run ~xbps-install~, create users, write ~/etc~ and restart services.
+- The Storage Box alias ~wolkenschlosslagerung~ is configured in
+  ~/root/.ssh/config~ and ~/home/backer-upper/.ssh/config~, and the CIFS
+  mount ~/mnt/wolkenschlosslagerung~ is present for the radio library and
   backup uploads.
 
 * Operator-owned files
 
-`heks-vps apply` creates configuration, scripts and service definitions.  It
+~heks-vps apply~ creates configuration, scripts and service definitions.  It
 does not fabricate credentials that belong to the operator.  Provide these
 before or after the first apply:
 
 | Path | Purpose |
 |------+---------|
-| `/root/.backup-password` | Passphrase used by the encrypted backup and restore jobs. |
-| `/root/.ssh/config`, `/root/.ssh/id_*` | Root SSH access, including the `wolkenschlosslagerung` alias. |
-| `/home/backer-upper/.ssh/` | The `backer-upper` account's key and `config` for the Storage Box upload. |
-| `/etc/secrets/dockerhub-token` | Token for registry user `jjba23`; consumed by `secrets-apply`. |
-| `/etc/secrets/grafana-smtp` | SMTP credential for Grafana alert notifications. |
-| `/etc/secrets/mpd-admin`, `mpd-read`, `icecast-source`, `icecast-admin` | Radio passwords; `heks-vps secrets bootstrap` generates them if absent. |
-| `/srv/.htpasswd` | Basic-auth credentials for the admin vhosts (`prometheus`, `exporter`, `torikomi`, `pingwing`); readable by the nginx worker. |
-| `/mnt/wolkenschlosslagerung` | CIFS mount of the Storage Box music and backup storage, and the PostgreSQL cluster under `heks-vps/postgresql`.  Mount it with `uid=postgres,gid=postgres` (or mount the database's subdirectory on its own mount with those options) - PostgreSQL refuses a data directory owned by any other account, and the run script checks and says so in `/var/log/heks-vps/postgresql.log`. |
+| ~/root/.backup-password~ | Passphrase used by the encrypted backup and restore jobs. |
+| ~/root/.ssh/config~, ~/root/.ssh/id_*~ | Root SSH access, including the ~wolkenschlosslagerung~ alias. |
+| ~/home/backer-upper/.ssh/~ | The ~backer-upper~ account's key and ~config~ for the Storage Box upload. |
+| ~/etc/secrets/dockerhub-token~ | Token for registry user ~jjba23~; consumed by ~secrets-apply~. |
+| ~/etc/secrets/grafana-smtp~ | SMTP credential for Grafana alert notifications. |
+| ~/etc/secrets/mpd-admin~, ~mpd-read~, ~icecast-source~, ~icecast-admin~ | Radio passwords; ~heks-vps secrets bootstrap~ generates them if absent. |
+| ~/srv/.htpasswd~ | Basic-auth credentials for the admin vhosts (~prometheus~, ~exporter~, ~torikomi~, ~pingwing~); readable by the nginx worker. |
+| ~/mnt/wolkenschlosslagerung~ | CIFS mount of the Storage Box music and backup storage, and the PostgreSQL cluster under ~heks-vps/postgresql~.  Mount it with ~uid=postgres,gid=postgres~ (or mount the database's subdirectory on its own mount with those options) - PostgreSQL refuses a data directory owned by any other account, and the run script checks and says so in ~/var/log/heks-vps/postgresql.log~. |
 
-Keep `/etc/secrets` mode 0700 and its files mode 0600.
+Keep ~/etc/secrets~ mode 0700 and its files mode 0600.
 
 * Applying the configuration
 
@@ -47,8 +47,8 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
    #+end_src
 
    The staged tree is a complete view of the files, symlinks and directories
-   that will be written under `/`.  Commands are listed by `render` but never
-   run by `stage`.
+   that will be written under ~/~.  Commands are listed by ~render~ but never
+   run by ~stage~.
 
 2. Bootstrap the generated secrets:
 
@@ -57,8 +57,8 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
    #+end_src
 
    This creates the secrets directory with mode 0700 when needed, generates
-   the four radio passwords, and calls `secrets-apply` to write container
-   `auth.json` files for `joe` and `byggsteg-runner`.  If the registry token
+   the four radio passwords, and calls ~secrets-apply~ to write container
+   ~auth.json~ files for ~joe~ and ~byggsteg-runner~.  If the registry token
    is not present yet, the radio passwords are still generated and the error
    is reported without failing the command.
 
@@ -69,72 +69,72 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
    sudo ./bin/heks-vps apply
    #+end_src
 
-   `apply` writes every file, directory and symlink entry atomically under
-   `/` (temporary file, mode/ownership, rename), then runs the command entries
+   ~apply~ writes every file, directory and symlink entry atomically under
+   ~/~ (temporary file, mode/ownership, rename), then runs the command entries
    in order:
 
-   - `create-accounts.scm` creates the groups and users (`joe`,
-     `byggsteg-runner`, `backer-upper`, service accounts) and fixes directory
+   - ~create-accounts.scm~ creates the groups and users (~joe~,
+     ~byggsteg-runner~, ~backer-upper~, service accounts) and fixes directory
      ownership: the checkout stays owned by root, and the GFS marker
-     directory is handed to `backer-upper`.
-   - `xbps-install -S --yes <packages>` installs the Void package list: the
-     server packages, the console tools (`bat`, `btop`, `direnv`, `fd`, `fzf`,
-     `less`, `mg`, `yq`, `github-cli`, `nftables`, ...) and the development
-     toolchain (`gcc`, `cargo`, `rust`, `llvm`, `ninja`, `pandoc`,
-     `pkg-config`, `guile`, and `nix` when `enable-nix?`).
-   - `install-tools.scm` installs the collection's own tools - `maak`, `sift`,
-     `mutastructura` and `bewaking` - into `/usr/local` from the release
-     archives their `packaging/void/<name>/template` names, verified against
+     directory is handed to ~backer-upper~.
+   - ~xbps-install -S --yes <packages>~ installs the Void package list: the
+     server packages, the console tools (~bat~, ~btop~, ~direnv~, ~fd~, ~fzf~,
+     ~less~, ~mg~, ~yq~, ~github-cli~, ~nftables~, ...) and the development
+     toolchain (~gcc~, ~cargo~, ~rust~, ~llvm~, ~ninja~, ~pandoc~,
+     ~pkg-config~, ~guile~, and ~nix~ when ~enable-nix?~).
+   - ~install-tools.scm~ installs the collection's own tools - ~maak~, ~sift~,
+     ~mutastructura~ and ~bewaking~ - into ~/usr/local~ from the release
+     archives their ~packaging/void/<name>/template~ names, verified against
      the checksum in that template.
-   - `install-guix.scm` (only when `enable-guix?` is true) unpacks Guix's
-     binary installation into `/gnu` and `/var/guix`, creates the `guixbuild`
+   - ~install-guix.scm~ (only when ~enable-guix?~ is true) unpacks Guix's
+     binary installation into ~/gnu~ and ~/var/guix~, creates the ~guixbuild~
      accounts and authorises the substitute keys.  The archive it unpacks is
-     the one the medium carried into `/var/cache/heks-vps/` when there is one,
+     the one the medium carried into ~/var/cache/heks-vps/~ when there is one,
      and a download of the pinned release when there is not; the digest is
-     checked either way.  The `guix-daemon` service this tree renders is what
+     checked either way.  The ~guix-daemon~ service this tree renders is what
      starts the daemon.
-   - `install-monitoring.scm` (when monitoring and tarball installation are
+   - ~install-monitoring.scm~ (when monitoring and tarball installation are
      enabled) installs pinned Prometheus, Loki, Grafana, Alloy and Tempo
-     binaries with SHA-256 checks, and installs `node_exporter` from XBPS.
-   - `enable-sshd-include.scm` adds `Include /etc/ssh/sshd_config.d/*.conf` to
-     `/etc/ssh/sshd_config` when missing (non-fatal).
-   - `configure-host.scm` applies hostname, timezone, locale and hosts entries
+     binaries with SHA-256 checks, and installs ~node_exporter~ from XBPS.
+   - ~enable-sshd-include.scm~ adds ~Include /etc/ssh/sshd_config.d/*.conf~ to
+     ~/etc/ssh/sshd_config~ when missing (non-fatal).
+   - ~configure-host.scm~ applies hostname, timezone, locale and hosts entries
      and activates the configured locales (non-fatal).
-   - `clone-applications.scm` clones missing application repositories into
-     `/etc/byggsteg/job-clone/<name>/trunk`, gives each project directory to
-     the admin account's `users` group, and points existing checkouts at
+   - ~clone-applications.scm~ clones missing application repositories into
+     ~/etc/byggsteg/job-clone/<name>/trunk~, gives each project directory to
+     the admin account's ~users~ group, and points existing checkouts at
      their configured remote (non-fatal).
-   - `secrets-apply.scm` writes the container login files (non-fatal).
-   - `activate-nginx-config.scm` selects the full TLS config when every
+   - ~secrets-apply.scm~ writes the container login files (non-fatal).
+   - ~activate-nginx-config.scm~ selects the full TLS config when every
      certificate exists, or the HTTP-only bootstrap config while certificates
      are pending, and validates it (non-fatal).
-   - `nginx -t` validates the active configuration (non-fatal).
-   - `restart-all.scm` restarts every custom runit service and the package
+   - ~nginx -t~ validates the active configuration (non-fatal).
+   - ~restart-all.scm~ restarts every custom runit service and the package
      services (non-fatal).
-   - `certbot-initial.scm` starts or reloads nginx, requests the configured
+   - ~certbot-initial.scm~ starts or reloads nginx, requests the configured
      certificates and activates the full TLS config when they are ready
-     (non-fatal; controlled by `certbot-auto-initial?`).
+     (non-fatal; controlled by ~certbot-auto-initial?~).
 
    The jobs, runit run scripts and helpers are Guile Scheme programs that call
-   the runtime library installed at `/etc/heks-vps/lib/heks-vps/`.
+   the runtime library installed at ~/etc/heks-vps/lib/heks-vps/~.
 
    Some steps are non-fatal on purpose: for example DNS or certificates may
    not be ready on the very first boot, and the operator can rerun
-   `heks-vps apply` once prerequisites exist.
+   ~heks-vps apply~ once prerequisites exist.
 
 4. Check and request certificates:
 
-   The first `apply` already requests the initial certificates unless
-   `certbot-auto-initial?` is `#f`.  The certificate list is derived from
-   `nginx-sites` (including `www.` aliases where `:www` is configured).
+   The first ~apply~ already requests the initial certificates unless
+   ~certbot-auto-initial?~ is ~#f~.  The certificate list is derived from
+   ~nginx-sites~ (including ~www.~ aliases where ~:www~ is configured).
    Check the result:
 
    #+begin_src sh
    sudo /usr/local/bin/heks-vps certbot status
    #+end_src
 
-   If DNS was not ready during `apply`, request the certificates again.  Use
-   `--staging` while testing and `--dry-run` to test without keeping a
+   If DNS was not ready during ~apply~, request the certificates again.  Use
+   ~--staging~ while testing and ~--dry-run~ to test without keeping a
    certificate:
 
    #+begin_src sh
@@ -143,18 +143,18 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
    sudo /usr/local/bin/heks-vps certbot request --cert jointhefreeworld.org
    #+end_src
 
-   A request limited with `--cert` can leave the bootstrap active until every
+   A request limited with ~--cert~ can leave the bootstrap active until every
    configured certificate exists.  Run a full request or request the
    remaining names.  Staging is refused when a production certificate already
-   exists unless `--dry-run` is also set.
+   exists unless ~--dry-run~ is also set.
 
    Until every certificate exists, nginx serves the HTTP-only bootstrap
-   config from `/etc/heks-vps/nginx-bootstrap.conf`.  It answers ACME
+   config from ~/etc/heks-vps/nginx-bootstrap.conf~.  It answers ACME
    challenges and returns a clear 503 for other requests.  The activation
-   hook switches to `/etc/heks-vps/nginx-full.conf` and reloads nginx when
+   hook switches to ~/etc/heks-vps/nginx-full.conf~ and reloads nginx when
    the certificates are ready.  Renewal is handled by
-   `/etc/cron.d/heks-vps-certbot` and the deploy hook
-   `/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm`.  Test renewal
+   ~/etc/cron.d/heks-vps-certbot~ and the deploy hook
+   ~/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.scm~.  Test renewal
    without changing certificates with:
 
    #+begin_src sh
@@ -162,33 +162,33 @@ Keep `/etc/secrets` mode 0700 and its files mode 0600.
    #+end_src
 
    Certificate and activation logs are in
-   `/var/log/heks-vps/certbot.log` and
-   `/var/log/heks-vps/activate-nginx-config.log`.
+   ~/var/log/heks-vps/certbot.log~ and
+   ~/var/log/heks-vps/activate-nginx-config.log~.
 
 * HTTPS troubleshooting
 
-If HTTPS does not come up after `apply`:
+If HTTPS does not come up after ~apply~:
 
-1. Run `sudo /usr/local/bin/heks-vps certbot status`.  `missing` means the
-   certificate was not issued yet; `expired` means renewal did not run.
-2. Check that every name in `nginx-sites` resolves to this host and that
+1. Run ~sudo /usr/local/bin/heks-vps certbot status~.  ~missing~ means the
+   certificate was not issued yet; ~expired~ means renewal did not run.
+2. Check that every name in ~nginx-sites~ resolves to this host and that
    port 80 is reachable from the internet.
-3. Read `/var/log/heks-vps/certbot.log` and
-   `/var/log/heks-vps/activate-nginx-config.log`.
-4. Run `sudo /usr/local/bin/heks-vps certbot request` again after DNS is
-   ready.  A staging test (`--staging`) avoids production rate limits.
-5. Confirm the active config with `nginx -t` and `sudo sv status nginx`.
+3. Read ~/var/log/heks-vps/certbot.log~ and
+   ~/var/log/heks-vps/activate-nginx-config.log~.
+4. Run ~sudo /usr/local/bin/heks-vps certbot request~ again after DNS is
+   ready.  A staging test (~--staging~) avoids production rate limits.
+5. Confirm the active config with ~nginx -t~ and ~sudo sv status nginx~.
 
 * Runit and logs
 
-Enable links are placed in `/etc/runit/runsvdir/default`.  Custom services
-have a `run` script under `/etc/sv/<name>/run`; package services (`sshd`,
-`crond`, `socklog-unix`, `nanoklogd`, `openntpd`, `dbus`, `elogind`, `dhcpcd`) get
-enable links to their package-provided `/etc/sv` directories.
+Enable links are placed in ~/etc/runit/runsvdir/default~.  Custom services
+have a ~run~ script under ~/etc/sv/<name>/run~; package services (~sshd~,
+~crond~, ~socklog-unix~, ~nanoklogd~, ~openntpd~, ~dbus~, ~elogind~, ~dhcpcd~) get
+enable links to their package-provided ~/etc/sv~ directories.
 
-Service logs are flat files under `/var/log/heks-vps/<service>.log`.  System
-logs are written by `socklog-void` under `/var/log/socklog/<facility>/current`.
-Logrotate configuration is `/etc/logrotate.d/heks-vps*`.
+Service logs are flat files under ~/var/log/heks-vps/<service>.log~.  System
+logs are written by ~socklog-void~ under ~/var/log/socklog/<facility>/current~.
+Logrotate configuration is ~/etc/logrotate.d/heks-vps*~.
 
 Useful checks:
 
@@ -203,7 +203,7 @@ tail -n 100 /var/log/heks-vps/nginx.log
 * Upgrading
 
 An unattended install leaves the checkout a *copy* of the medium: the files
-are there, the history is not.  `heks-vps upgrade` is the one command that
+are there, the history is not.  ~heks-vps upgrade~ is the one command that
 turns it into a checkout of the repository and brings it to the latest commit:
 
 #+begin_src sh
@@ -213,14 +213,14 @@ sudo heks-vps upgrade
 What it does:
 
 1. Adopts the copy: initialises a git repository in
-   `/etc/byggsteg/job-clone/heks-vps/trunk`, adds the origin from
-   `heks-vps-repository`, fetches `heks-vps-branch` and finds the commit the
-   copy was made from - the one the medium recorded in `/heks-vps/commit`
-   (copied to `/etc/heks-vps/iso-commit`), or failing that a commit whose
+   ~/etc/byggsteg/job-clone/heks-vps/trunk~, adds the origin from
+   ~heks-vps-repository~, fetches ~heks-vps-branch~ and finds the commit the
+   copy was made from - the one the medium recorded in ~/heks-vps/commit~
+   (copied to ~/etc/heks-vps/iso-commit~), or failing that a commit whose
    tree is exactly what is on disk.
 2. Fast-forwards to the latest commit of the branch.  A checkout that is
    already a repository is just fetched and fast-forwarded.
-3. Runs the *new* checkout's `bin/heks-vps apply`, so what is applied is what
+3. Runs the *new* checkout's ~bin/heks-vps apply~, so what is applied is what
    was fetched.
 
 A tree that matches no commit - a file edited after the copy, an ISO built
@@ -228,12 +228,12 @@ from a checkout with uncommitted changes - and a checkout whose local changes
 would be overwritten are refused with the reason: commit or discard first, or
 the upgrade would replace your edits.
 
-`auto-upgrade.scm` runs the same step from cron as root every Monday at 00:00
-(and `xbps-install -Suy` before it, and a reboot after), so an unattended
+~auto-upgrade.scm~ runs the same step from cron as root every Monday at 00:00
+(and ~xbps-install -Suy~ before it, and a reboot after), so an unattended
 machine follows the repository without anyone logging in.  Because the
 checkout is owned by root, the admin account cannot change the code the root
-cron job executes.  The wrapper installed at `/usr/local/bin/heks-vps` always
-runs the CLI from `/etc/byggsteg/job-clone/heks-vps/trunk`.
+cron job executes.  The wrapper installed at ~/usr/local/bin/heks-vps~ always
+runs the CLI from ~/etc/byggsteg/job-clone/heks-vps/trunk~.
 
 To see what a newer tree would change before applying it, fetch it and read
 the log and the rendered plan first:
@@ -248,8 +248,8 @@ sudo ./bin/heks-vps apply
 
 * Rollback and review
 
-`heks-vps` does not keep a separate copy of every replaced file.  Keep a
-host backup or snapshot before major changes, and use `stage --root DIR` with
-`diff -ru` to compare a staged tree with the current `/etc` before applying.
+~heks-vps~ does not keep a separate copy of every replaced file.  Keep a
+host backup or snapshot before major changes, and use ~stage --root DIR~ with
+~diff -ru~ to compare a staged tree with the current ~/etc~ before applying.
 Because stage writes files atomically, a failed write leaves the previous
 file in place.

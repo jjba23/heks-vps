@@ -1,8 +1,8 @@
 #+TITLE: Testing and verification
 
-The project is pure Guile Scheme; every module loads with `guile
---no-auto-compile -L src`.  The unit tests use Veritas from
-`/usr/share/guile/site/3.0` on the development host.
+The project is pure Guile Scheme; every module loads with
+~guile --no-auto-compile -L src~.  The unit tests use Veritas from
+~/usr/share/guile/site/3.0~ on the development host.
 
 * Running the unit tests
 
@@ -13,8 +13,8 @@ maak test
 maak check       # suites, module loads/parse, render smoke test, ISO include render, version-check
 #+end_src
 
-`maak test` finds Veritas in `/usr/share/guile/site/3.0`, in `/tmp/veritas/src`
-or in `$VERITAS_SOURCE`, and runs each spec in its own Guile process.  To run
+~maak test~ finds Veritas in ~/usr/share/guile/site/3.0~, in ~/tmp/veritas/src~
+or in ~$VERITAS_SOURCE~, and runs each spec in its own Guile process.  To run
 a suite by hand:
 
 #+begin_src sh
@@ -27,44 +27,44 @@ done
 
 Each run prints the Veritas report and exits 0 when all assertions pass.
 On CI Veritas is checked out at the pinned commit in
-`.github/workflows/ci.yml` and passed with `-L /tmp/veritas/src` instead of
-`/usr/share/guile/site/3.0`.
+~.github/workflows/ci.yml~ and passed with ~-L /tmp/veritas/src~ instead of
+~/usr/share/guile/site/3.0~.
 
 * Continuous integration
 
-`.github/workflows/ci.yml` runs on pushes to `main`, on `v*` tags, on pull
-requests and by hand.  It installs Guile, `guile-json` and `guile-fibers`
+~.github/workflows/ci.yml~ runs on pushes to ~main~, on ~v*~ tags, on pull
+requests and by hand.  It installs Guile, ~guile-json~ and ~guile-fibers~
 (needed by Veritas) and Python YAML, checks out the pinned Veritas commit,
 loads every module,
-parses `config.scm`, `maak.scm` and `bin/heks-vps`, runs the five Veritas
+parses ~config.scm~, ~maak.scm~ and ~bin/heks-vps~, runs the five Veritas
 specs, validates the monitoring JSON/YAML assets, stages with fixture
-secrets, renders the ISO include tree, checks for `.sh` files and shell
-shebangs, rejects `minecraft`/`25565` in the staged tree, parses every
-staged `.scm` file, and checks that the CLI version matches
-`CHANGELOG.org`.
+secrets, renders the ISO include tree, checks for ~.sh~ files and shell
+shebangs, rejects ~minecraft~ and ~25565~ in the staged tree, parses every
+staged ~.scm~ file, and checks that the CLI version matches
+~CHANGELOG.org~.
 
-The release task (`maak release [VERSION [NOTES]]`) requires a clean
+The release task (~maak release [VERSION [NOTES]]~) requires a clean
 git worktree.  Before changing files it checks that the local and remote
-tags do not exist and that `gh` is installed and authenticated.  It updates
-`src/heks-vps/prelude.scm` and `CHANGELOG.org`, runs the full `maak check`,
-commits, creates an annotated `vX.Y.Z` tag, pushes the branch and tag, and
-publishes the GitHub release with `gh release create --verify-tag`.
-`maak version-check` checks that `prelude.scm` and `CHANGELOG.org` agree
+tags do not exist and that ~gh~ is installed and authenticated.  It updates
+~src/heks-vps/prelude.scm~ and ~CHANGELOG.org~, runs the full ~maak check~,
+commits, creates an annotated ~vX.Y.Z~ tag, pushes the branch and tag, and
+publishes the GitHub release with ~gh release create --verify-tag~.
+~maak version-check~ checks that ~prelude.scm~ and ~CHANGELOG.org~ agree
 without changing anything.
-The ISO is not built in CI because `void-mklive` needs root and a
-root-capable Void build host; build it with `sudo maak iso-build`.
+The ISO is not built in CI because ~void-mklive~ needs root and a
+root-capable Void build host; build it with ~sudo maak iso-build~.
 
 * What the suites cover
 
 | Spec | Coverage |
 |------+----------|
-| `test/veritas/unit/cve-security-spec.scm` | Minimal RFC 8259 JSON reader (objects, arrays, numbers, booleans, null, string escapes, strict rejection of trailing data, invalid numbers and control characters), XBPS package-name parsing, KEV matching by package word and date window, and the `heks_vps_*` security textfile contract, including empty-password SSH settings. |
-| `test/veritas/unit/render-spec.scm` | nginx vhosts, security headers, radio proxy, TLS/HTTP2/HTTP3, minimal mode, `:www` aliases and redirects and configured web-root; the HTTP-only ACME bootstrap config, full/bootstrap plan entries, certbot request flags, staging/dry-run, activation hook and generated certificate jobs; certbot CLI root checks, `--cert` selection, unknown certificate names, status output and renewal flags; firewall v4/v6 ports and sysctl hardening; radio config, escaped MPD passwords and Guile runtime jobs; config-driven backup and prune jobs with strict project names, PostgreSQL dump job, root-owned auto-upgrade script, cron files, maintenance jobs, GFS marker writing; base64, `auth.json`, GFS retention planning, SSH drop-in; host identity, application checkouts with owner, ISO include tree and the ISO artefact version taken from `git describe`, provision helpers, runtime helpers, shared core helpers, verification of a valid encrypted backup archive, loading the rendered ISO runtime library without the checkout, the collection's Void templates and tool specs, the install-tools job, the console and development package lists, the live medium's package list, the rendered `/etc/nix/nix.conf`, the Guix service, installer and `GUIX_LOCPATH` snippet, and the store jobs in the maintenance cron, the live medium's package list (including `nix`), the Guix archive the include tree carries with `--guix-archive`, the commit the medium records for the upgrade to adopt, PostgreSQL on the Storage Box (the run script's `required-mount`, the staged directory, the bounded WAL), the metric store's retention flags, the development toolchain switch and the weekly `fstrim`. |
-| `test/veritas/unit/install-spec.scm` | Full install plan stages into a temporary root (no host writes), every expected service has a `run` script and enable symlink, package services are enabled, every generated Guile script parses, no `.sh` file is staged, staged files contain no forbidden old names or ports, secrets/monitoring wiring is present, account and clone ownership arguments are passed, nginx activation and certificate jobs run in order, automatic initial certificates can be disabled, the collection tool installer and `/etc/nix/nix.conf` are staged with the `nix-daemon` link, a host with `enable-guix?` stages the Guix installer, service and profile snippet, and the installed CLI wrapper points at the checkout. |
-| `test/veritas/unit/root-paths-spec.scm` | Root-only paths without root: ownership walking skips symlinks, account ownership specs and their application cover the first-apply directories and modes, service directories are created and owned, clone ownership is handed off on clone and refresh with a local bare repository, auto-upgrade command order and failure stops are checked with a fake runner, ISO work-dir/option/root/failure-retention behavior uses a fake runner, target disk canonicalization and initramfs kernel discovery/dracut arguments use temporary roots, certificate readiness/state, bootstrap/full nginx activation, initial certbot requests and renewal use temporary certificate trees and fake runners, the ISO build's Guix archive handling is covered with a local archive, a mismatched digest and a stubbed download, the mount wait a network data directory needs is exercised against a temporary `/proc/mounts`, adopting a checkout from a snapshot, fast-forwarding it and refusing local changes are exercised against local bare repositories, the collection tool installer is exercised against a local release archive: the digest check, the rewritten launcher, the library and resource under the prefix, the skip of an already-installed tool and the refusal of an archive whose digest does not match. |
-| `test/veritas/unit/provision-spec.scm` | The live installer without root or a boot: the provisioning wait retries and gives up, the partition listing returns device paths only (never the `#<unspecified>` a `unless` in a `filter-map` hands back for `.` and `..`, which reached `blkid` and died in `string-join`), and a full UEFI and BIOS install runs end to end against `sfdisk`, `mkfs.*`, `mount`, `blkid`, `xbps-install` and `chroot` stubs placed first in `PATH`, checking the recorded argv lists (partition script on stdin, repository packages, chroot steps with a clean environment, dracut, GRUB), the copied checkout, the installed SSH keys and their modes, `/etc/fstab` UUIDs, the installed marker and the unmounts, the Guix archive the medium carries being copied into the target's cache, plus cleanup after a failing chroot step. |
+| ~test/veritas/unit/cve-security-spec.scm~ | Minimal RFC 8259 JSON reader (objects, arrays, numbers, booleans, null, string escapes, strict rejection of trailing data, invalid numbers and control characters), XBPS package-name parsing, KEV matching by package word and date window, and the ~heks_vps_*~ security textfile contract, including empty-password SSH settings. |
+| ~test/veritas/unit/render-spec.scm~ | nginx vhosts, security headers, radio proxy, TLS/HTTP2/HTTP3, minimal mode, ~:www~ aliases and redirects and configured web-root; the HTTP-only ACME bootstrap config, full/bootstrap plan entries, certbot request flags, staging/dry-run, activation hook and generated certificate jobs; certbot CLI root checks, ~--cert~ selection, unknown certificate names, status output and renewal flags; firewall v4/v6 ports and sysctl hardening; radio config, escaped MPD passwords and Guile runtime jobs; config-driven backup and prune jobs with strict project names, PostgreSQL dump job, root-owned auto-upgrade script, cron files, maintenance jobs, GFS marker writing; base64, ~auth.json~, GFS retention planning, SSH drop-in; host identity, application checkouts with owner, ISO include tree and the ISO artefact version taken from ~git describe~, provision helpers, runtime helpers, shared core helpers, verification of a valid encrypted backup archive, loading the rendered ISO runtime library without the checkout, the collection's Void templates and tool specs, the install-tools job, the console and development package lists, the live medium's package list, the rendered ~/etc/nix/nix.conf~, the Guix service, installer and ~GUIX_LOCPATH~ snippet, and the store jobs in the maintenance cron, the live medium's package list (including ~nix~), the Guix archive the include tree carries with ~--guix-archive~, the commit the medium records for the upgrade to adopt, PostgreSQL on the Storage Box (the run script's ~required-mount~, the staged directory, the bounded WAL), the metric store's retention flags, the development toolchain switch and the weekly ~fstrim~. |
+| ~test/veritas/unit/install-spec.scm~ | Full install plan stages into a temporary root (no host writes), every expected service has a ~run~ script and enable symlink, package services are enabled, every generated Guile script parses, no ~.sh~ file is staged, staged files contain no forbidden old names or ports, secrets/monitoring wiring is present, account and clone ownership arguments are passed, nginx activation and certificate jobs run in order, automatic initial certificates can be disabled, the collection tool installer and ~/etc/nix/nix.conf~ are staged with the ~nix-daemon~ link, a host with ~enable-guix?~ stages the Guix installer, service and profile snippet, and the installed CLI wrapper points at the checkout. |
+| ~test/veritas/unit/root-paths-spec.scm~ | Root-only paths without root: ownership walking skips symlinks, account ownership specs and their application cover the first-apply directories and modes, service directories are created and owned, clone ownership is handed off on clone and refresh with a local bare repository, auto-upgrade command order and failure stops are checked with a fake runner, ISO work-dir/option/root/failure-retention behavior uses a fake runner, target disk canonicalization and initramfs kernel discovery/dracut arguments use temporary roots, certificate readiness/state, bootstrap/full nginx activation, initial certbot requests and renewal use temporary certificate trees and fake runners, the ISO build's Guix archive handling is covered with a local archive, a mismatched digest and a stubbed download, the mount wait a network data directory needs is exercised against a temporary ~/proc/mounts~, adopting a checkout from a snapshot, fast-forwarding it and refusing local changes are exercised against local bare repositories, the collection tool installer is exercised against a local release archive: the digest check, the rewritten launcher, the library and resource under the prefix, the skip of an already-installed tool and the refusal of an archive whose digest does not match. |
+| ~test/veritas/unit/provision-spec.scm~ | The live installer without root or a boot: the provisioning wait retries and gives up, the partition listing returns device paths only (never the ~#<unspecified>~ a ~unless~ in a ~filter-map~ hands back for ~.~ and ~..~, which reached ~blkid~ and died in ~string-join~), and a full UEFI and BIOS install runs end to end against ~sfdisk~, ~mkfs.*~, ~mount~, ~blkid~, ~xbps-install~ and ~chroot~ stubs placed first in ~PATH~, checking the recorded argv lists (partition script on stdin, repository packages, chroot steps with a clean environment, dracut, GRUB), the copied checkout, the installed SSH keys and their modes, ~/etc/fstab~ UUIDs, the installed marker and the unmounts, the Guix archive the medium carries being copied into the target's cache, plus cleanup after a failing chroot step. |
 
-All suites run with `#:concurrent? #f` and `#:shuffle? #f` where state or
+All suites run with ~#:concurrent? #f~ and ~#:shuffle? #f~ where state or
 ordering matters (the install spec stages once and then inspects the tree).
 
 * Staging and rendering checks
@@ -76,10 +76,10 @@ find /tmp/heks-vps-stage -type f | wc -l
 find /tmp/heks-vps-stage -type l | wc -l
 #+end_src
 
-Without a populated secrets directory, `render` prints a warning and uses
-`REPLACE-ME-*` placeholders for the radio passwords.  `stage` and `apply`
-still require real secrets (or a fixture directory in `HEKS_VPS_SECRETS`);
-`maak stage` creates temporary fixture secrets when none are configured.
+Without a populated secrets directory, ~render~ prints a warning and uses
+~REPLACE-ME-*~ placeholders for the radio passwords.  ~stage~ and ~apply~
+still require real secrets (or a fixture directory in ~HEKS_VPS_SECRETS~);
+~maak stage~ creates temporary fixture secrets when none are configured.
 
 Use a temporary secrets directory when testing outside the server:
 
@@ -95,8 +95,8 @@ HEKS_VPS_SECRETS=/tmp/heks-vps-secrets ./bin/heks-vps stage --root /tmp/heks-vps
 
 * Monitoring asset validation
 
-The JSON dashboards and YAML files under `src/heks-vps/monitoring/` are
-checked with Python's standard `json` and `yaml` modules:
+The JSON dashboards and YAML files under ~src/heks-vps/monitoring/~ are
+checked with Python's standard ~json~ and ~yaml~ modules:
 
 #+begin_src sh
 python3 - <<'PY'
@@ -114,7 +114,7 @@ PY
 * Guile script parsing
 
 Every generated runit run script, job, hook, wrapper and runtime file starts
-with `#!` and is read with Guile's reader by the install spec.  To check
+with ~#!~ and is read with Guile's reader by the install spec.  To check
 manually after staging:
 
 #+begin_src sh
@@ -128,16 +128,16 @@ find /tmp/heks-vps-stage -name '*.sh' | wc -l
 The ISO include tree is rendered without root and checked for the live
 provision service, runit link, provision configuration, SSH keys, the tree
 version the medium carries, checkout copy and Guile library.
-`heks-vps iso render DIR` creates the same tree.
+~heks-vps iso render DIR~ creates the same tree.
 
 * Not covered by automated tests
 
-Building the ISO with `heks-vps iso build` and booting it under QEMU require
+Building the ISO with ~heks-vps iso build~ and booting it under QEMU require
 root and were not run on the development host.  Applying the plan to a real
-Void host, running `xbps-install`, starting the
+Void host, running ~xbps-install~, starting the
 runit services, downloading/verifying the monitoring release archives,
-running `nginx -t` against a real nginx tree, exercising the radio streams,
+running ~nginx -t~ against a real nginx tree, exercising the radio streams,
 Grafana dashboards, Loki ingestion, backup uploads and Certbot against live
 DNS/ACME all require a real Void Linux server and network access.  Test those
-on the target host after `apply`, following [[file:deployment.org][deployment]]
+on the target host after ~apply~, following [[file:deployment.org][deployment]]
 and [[file:monitoring.org][monitoring]].

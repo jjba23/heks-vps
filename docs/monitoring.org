@@ -3,46 +3,46 @@
 heks-vps installs a self-hosted monitoring stack on loopback and exposes the
 selected dashboards through nginx.  The Prometheus, Loki, Grafana, Alloy and
 Tempo binaries are pinned release archives installed by
-`/etc/heks-vps/jobs/install-monitoring.scm`; `node_exporter` comes from XBPS.
-Set `(enable-monitoring? #f)` to omit the stack from the plan, or
-`(install-monitoring-tarballs? #f)` to keep the configuration but install
+~/etc/heks-vps/jobs/install-monitoring.scm~; ~node_exporter~ comes from XBPS.
+Set ~(enable-monitoring? #f)~ to omit the stack from the plan, or
+~(install-monitoring-tarballs? #f)~ to keep the configuration but install
 binaries yourself.
 
 * Ports and services
 
 | Service | Listen address | Runit service |
 |---------+----------------+---------------|
-| Prometheus | `127.0.0.1:59090` | `prometheus` |
-| Loki | `127.0.0.1:53100` | `loki` |
-| Grafana | `127.0.0.1:53000` | `grafana` |
-| Tempo | `127.0.0.1:53200` HTTP, `127.0.0.1:53201` gRPC, OTLP 14317/14318 | `tempo` |
-| Alloy | `127.0.0.1:12345` debug UI, OTLP 4317/4318 | `alloy` |
-| node_exporter | `127.0.0.1:9100` | `heks-vps-node-exporter` |
-| nginx status | port 81 on loopback (from metrics vhost) | `nginx` |
+| Prometheus | ~127.0.0.1:59090~ | ~prometheus~ |
+| Loki | ~127.0.0.1:53100~ | ~loki~ |
+| Grafana | ~127.0.0.1:53000~ | ~grafana~ |
+| Tempo | ~127.0.0.1:53200~ HTTP, ~127.0.0.1:53201~ gRPC, OTLP 14317/14318 | ~tempo~ |
+| Alloy | ~127.0.0.1:12345~ debug UI, OTLP 4317/4318 | ~alloy~ |
+| node_exporter | ~127.0.0.1:9100~ | ~heks-vps-node-exporter~ |
+| nginx status | port 81 on loopback (from metrics vhost) | ~nginx~ |
 
-All services are enabled under `/etc/runit/runsvdir/default` and write flat
-logs to `/var/log/heks-vps/<name>.log`.  Data lives under `/var/lib/loki`,
-`/var/lib/tempo`, `/var/lib/alloy`, `/var/lib/grafana` and
-`/var/lib/prometheus`.
+All services are enabled under ~/etc/runit/runsvdir/default~ and write flat
+logs to ~/var/log/heks-vps/<name>.log~.  Data lives under ~/var/lib/loki~,
+~/var/lib/tempo~, ~/var/lib/alloy~, ~/var/lib/grafana~ and
+~/var/lib/prometheus~.
 
-* Files in `/etc/heks-vps`
+* Files in ~/etc/heks-vps~
 
-The assets under `src/heks-vps/monitoring/` are copied by `apply`:
+The assets under ~src/heks-vps/monitoring/~ are copied by ~apply~:
 
 | Installed path | Source asset |
 |----------------+--------------|
-| `/etc/heks-vps/monitoring/prometheus.yml` | `monitoring/prometheus.yml` |
-| `/etc/heks-vps/monitoring/loki.yml` | `monitoring/loki.yml` |
-| `/etc/heks-vps/monitoring/tempo.yml` | `monitoring/tempo.yml` |
-| `/etc/heks-vps/monitoring/alloy.alloy` | `monitoring/alloy.alloy` |
-| `/etc/heks-vps/monitoring/datasources.yml` | `monitoring/datasources.yml` |
-| `/etc/heks-vps/monitoring/alerting/*.yml` | alert rules, contact points, notification policies, security rules |
-| `/etc/heks-vps/monitoring/dashboards/*.json` | host CPU/memory, network/HTTP, radio, runit health, runit logs, storage/retention |
-| `/etc/heks-vps/grafana/provisioning/...` | Grafana provisioning (datasources, dashboards, alerting) |
-| `/etc/heks-vps/grafana/grafana.ini` | Grafana main configuration |
+| ~/etc/heks-vps/monitoring/prometheus.yml~ | ~monitoring/prometheus.yml~ |
+| ~/etc/heks-vps/monitoring/loki.yml~ | ~monitoring/loki.yml~ |
+| ~/etc/heks-vps/monitoring/tempo.yml~ | ~monitoring/tempo.yml~ |
+| ~/etc/heks-vps/monitoring/alloy.alloy~ | ~monitoring/alloy.alloy~ |
+| ~/etc/heks-vps/monitoring/datasources.yml~ | ~monitoring/datasources.yml~ |
+| ~/etc/heks-vps/monitoring/alerting/*.yml~ | alert rules, contact points, notification policies, security rules |
+| ~/etc/heks-vps/monitoring/dashboards/*.json~ | host CPU/memory, network/HTTP, radio, runit health, runit logs, storage/retention |
+| ~/etc/heks-vps/grafana/provisioning/...~ | Grafana provisioning (datasources, dashboards, alerting) |
+| ~/etc/heks-vps/grafana/grafana.ini~ | Grafana main configuration |
 
-Grafana provisioning points at `prometheus`, `loki` and `tempo` datasources.
-The SMTP password is read from `/etc/secrets/grafana-smtp`; contact points
+Grafana provisioning points at ~prometheus~, ~loki~ and ~tempo~ datasources.
+The SMTP password is read from ~/etc/secrets/grafana-smtp~; contact points
 and notification policies live with the other alerting assets.
 
 * Metrics
@@ -50,48 +50,48 @@ and notification policies live with the other alerting assets.
 The stack collects:
 
 - Host CPU, memory, filesystem, network and TCP metrics from node_exporter.
-- nginx stub status on port 81 (`/nginx_status` on loopback).
-- Service health from `(heks-vps runit)` probes and textfile metrics.
-- Radio metrics from `heks_vps_radio.prom`: Icecast up, MPD up, library
+- nginx stub status on port 81 (~/nginx_status~ on loopback).
+- Service health from ~(heks-vps runit)~ probes and textfile metrics.
+- Radio metrics from ~heks_vps_radio.prom~: Icecast up, MPD up, library
   mount flag, per-mount source connectivity, listeners, listener peak,
   bitrate, MPD playing/songs and check timestamp.
-- Disk/backup metrics from `heks_vps_disk.prom`: archive counts and bytes per
+- Disk/backup metrics from ~heks_vps_disk.prom~: archive counts and bytes per
   project, newest archive timestamp, directory sizes, GFS last-success stamp,
   archive backup counts, XBPS cache size and cleanup timestamp.
-- Security metrics from `heks_vps_security.prom`: CVE feed health, KEV
+- Security metrics from ~heks_vps_security.prom~: CVE feed health, KEV
   match count, per-CVE/package matches and weak sshd setting counts.
 
 The node_exporter textfile collector reads
-`/var/lib/prometheus/node-exporter/*.prom`.  Metric names use the `heks_vps_`
+~/var/lib/prometheus/node-exporter/*.prom~.  Metric names use the ~heks_vps_~
 prefix.
 
 * Logs and Alloy
 
-System logs from `socklog-void` are at `/var/log/socklog/<facility>/current`.
-Alloy tails `/var/log/socklog/*/current` and maps facilities for Loki:
-`secure` becomes `auth`, `kernel` becomes `kern`, and other facilities keep
-their directory name.  Flat service logs at `/var/log/heks-vps/*.log` are
-rotated by `/etc/logrotate.d/heks-vps`; Grafana logs at
-`/var/log/grafana/*.log` are in the same rotation file.  nginx and radio have
-their own logrotate files (`/etc/logrotate.d/heks-vps-nginx` and
-`/etc/logrotate.d/heks-vps-radio`).
+System logs from ~socklog-void~ are at ~/var/log/socklog/<facility>/current~.
+Alloy tails ~/var/log/socklog/*/current~ and maps facilities for Loki:
+~secure~ becomes ~auth~, ~kernel~ becomes ~kern~, and other facilities keep
+their directory name.  Flat service logs at ~/var/log/heks-vps/*.log~ are
+rotated by ~/etc/logrotate.d/heks-vps~; Grafana logs at
+~/var/log/grafana/*.log~ are in the same rotation file.  nginx and radio have
+their own logrotate files (~/etc/logrotate.d/heks-vps-nginx~ and
+~/etc/logrotate.d/heks-vps-radio~).
 
 * Alerts and dashboards
 
 Alert rules include host/resource alerts, service/runit health, radio health
-and security rules.  The dashboards under `monitoring/dashboards/` are
+and security rules.  The dashboards under ~monitoring/dashboards/~ are
 provisioned into Grafana and cover:
 
-- `host-cpu-memory.json` — host CPU, memory and load.
-- `network-http.json` — network traffic, nginx status and HTTP activity.
-- `radio.json` — radio connectivity, listeners, bitrate and MPD state.
-- `runit-daemons-health.json` — service run-state and restart visibility.
-- `runit-daemons-logs.json` — recent service logs from Loki.
-- `storage-retention.json` — disk usage, backup archive counts, XBPS cache
+- ~host-cpu-memory.json~ — host CPU, memory and load.
+- ~network-http.json~ — network traffic, nginx status and HTTP activity.
+- ~radio.json~ — radio connectivity, listeners, bitrate and MPD state.
+- ~runit-daemons-health.json~ — service run-state and restart visibility.
+- ~runit-daemons-logs.json~ — recent service logs from Loki.
+- ~storage-retention.json~ — disk usage, backup archive counts, XBPS cache
   size and GFS markers/retention.
 
 All JSON dashboards and YAML assets are validated in development with the
-standard `json` and `yaml` Python modules; see [[file:testing.org][testing]].
+standard ~json~ and ~yaml~ Python modules; see [[file:testing.org][testing]].
 
 * Checking the stack
 
@@ -104,6 +104,6 @@ cat /var/lib/prometheus/node-exporter/heks_vps_security.prom
 journalctl -u grafana 2>/dev/null || tail -n 100 /var/log/heks-vps/grafana.log
 #+end_src
 
-The public monitoring hostnames (`prometheus`, `prometheus-exporter`, `grafana`
+The public monitoring hostnames (~prometheus~, ~prometheus-exporter~, ~grafana~
 under the primary domain) are reverse-proxied by nginx with admin lockdown
-and HTTP basic auth where configured in `(heks-vps nginx)`.
+and HTTP basic auth where configured in ~(heks-vps nginx)~.

@@ -16,19 +16,19 @@ rootless Podman containers, the Prometheus/Loki/Grafana/Alloy/Tempo monitoring
 stack, and the CVE/security audit.  It does not include a game server.
 
 Every generated run script, cron job, hook and helper is Guile Scheme that
-calls the installed runtime modules under `/etc/heks-vps/lib/heks-vps/`.
+calls the installed runtime modules under ~/etc/heks-vps/lib/heks-vps/~.
 Host commands use argv lists, not shell scripts in strings.  The project also
-renders and builds an unattended provisioning ISO with `void-mklive`.
+renders and builds an unattended provisioning ISO with ~void-mklive~.
 
 * Requirements
 
-- Void Linux with runit (`/etc/runit/runsvdir/default` and `/etc/sv`).
+- Void Linux with runit (~/etc/runit/runsvdir/default~ and ~/etc/sv~).
 - Guile 3.0 or newer.
 - Root when applying; staging and rendering need no privileges.
-- Network access on first apply for `xbps-install` and the pinned monitoring
+- Network access on first apply for ~xbps-install~ and the pinned monitoring
   release archives.
-- A Storage Box reachable by SSH alias `wolkenschlosslagerung` and mounted at
-  `/mnt/wolkenschlosslagerung` for the music library and off-site backups.
+- A Storage Box reachable by SSH alias ~wolkenschlosslagerung~ and mounted at
+  ~/mnt/wolkenschlosslagerung~ for the music library and off-site backups.
 
 * Quick start
 
@@ -41,14 +41,14 @@ sudo ./bin/heks-vps iso build --ssh-key ~/.ssh/id_ed25519.pub  # dist/heks-vps-<
 ./bin/heks-vps version
 #+end_src
 
-On an installed server, `sudo heks-vps upgrade` fetches the latest heks-vps
+On an installed server, ~sudo heks-vps upgrade~ fetches the latest heks-vps
 and applies it - the checkout an unattended install leaves behind is adopted
-into git history first, so the update is a fast-forward.  `--no-apply` fetches
-without applying.  The weekly `auto-upgrade` cron job does the same unattended,
+into git history first, so the update is a fast-forward.  ~--no-apply~ fetches
+without applying.  The weekly ~auto-upgrade~ cron job does the same unattended,
 with a package update and a reboot.
 
-`render` and `stage` load `config.scm` from the checkout root.  `stage` writes
-the complete machine under `--root` without touching the host.  Review the
+~render~ and ~stage~ load ~config.scm~ from the checkout root.  ~stage~ writes
+the complete machine under ~--root~ without touching the host.  Review the
 staged tree, then apply it on the server as root:
 
 #+begin_src sh
@@ -57,35 +57,35 @@ sudo ./bin/heks-vps apply
 
 * First deployment
 
-1. Clone the repository where `config.scm` expects it:
-   `/etc/byggsteg/job-clone/heks-vps/trunk` (or change `checkout-directory`).
+1. Clone the repository where ~config.scm~ expects it:
+   ~/etc/byggsteg/job-clone/heks-vps/trunk~ (or change ~checkout-directory~).
 2. Provide the operator-owned inputs before applying:
-   - SSH keys and `/root/.ssh/config` with the `wolkenschlosslagerung` alias,
-     plus the `backer-upper` account's key for uploads.
-   - `/root/.backup-password` (the backup encryption passphrase).
-   - `/etc/secrets/dockerhub-token` (registry token for user `jjba23`).
-   - `/etc/secrets/grafana-smtp` if Grafana alerts should send mail.
-   - The Storage Box CIFS mount at `/mnt/wolkenschlosslagerung`.
+   - SSH keys and ~/root/.ssh/config~ with the ~wolkenschlosslagerung~ alias,
+     plus the ~backer-upper~ account's key for uploads.
+   - ~/root/.backup-password~ (the backup encryption passphrase).
+   - ~/etc/secrets/dockerhub-token~ (registry token for user ~jjba23~).
+   - ~/etc/secrets/grafana-smtp~ if Grafana alerts should send mail.
+   - The Storage Box CIFS mount at ~/mnt/wolkenschlosslagerung~.
 3. Generate the radio passwords and derive the container login files:
 
    #+begin_src sh
    sudo ./bin/heks-vps secrets bootstrap
    #+end_src
 
-   This creates `/etc/secrets/{mpd-admin,mpd-read,icecast-source,icecast-admin}`
-   with mode 0600 if missing, then applies the derived `auth.json` files to
-   `joe` and `byggsteg-runner`.
-4. Preview with `stage`, then run `sudo ./bin/heks-vps apply`.
-5. The first `apply` installs an HTTP-only nginx bootstrap, starts nginx and
+   This creates ~/etc/secrets/{mpd-admin,mpd-read,icecast-source,icecast-admin}~
+   with mode 0600 if missing, then applies the derived ~auth.json~ files to
+   ~joe~ and ~byggsteg-runner~.
+4. Preview with ~stage~, then run ~sudo ./bin/heks-vps apply~.
+5. The first ~apply~ installs an HTTP-only nginx bootstrap, starts nginx and
    requests the initial certificates non-fatally (unless
-   `certbot-auto-initial?` is `#f`).  Check them:
+   ~certbot-auto-initial?~ is ~#f~).  Check them:
 
    #+begin_src sh
    sudo /usr/local/bin/heks-vps certbot status
    #+end_src
 
-   If DNS was not ready during `apply`, rerun the request.  Use `--staging`
-   while testing and `--dry-run` to test without keeping a certificate:
+   If DNS was not ready during ~apply~, rerun the request.  Use ~--staging~
+   while testing and ~--dry-run~ to test without keeping a certificate:
 
    #+begin_src sh
    sudo /usr/local/bin/heks-vps certbot request
@@ -94,18 +94,18 @@ sudo ./bin/heks-vps apply
 
    When every certificate exists, the activation hook switches nginx from the
    bootstrap config to the full TLS config and reloads it.  Renewal runs twice
-   a day from `/etc/cron.d/heks-vps-certbot`.
+   a day from ~/etc/cron.d/heks-vps-certbot~.
 
-6. Check the stack with `sv status /etc/sv/*`, open the monitoring endpoints
+6. Check the stack with ~sv status /etc/sv/*~, open the monitoring endpoints
    (see [[file:docs/monitoring.org][monitoring]]) and run
-   `sudo /usr/local/bin/heks-vps audit`.
+   ~sudo /usr/local/bin/heks-vps audit~.
 
-To provision a fresh VPS from the ISO, boot it with `heks.auto=1` (the ISO
+To provision a fresh VPS from the ISO, boot it with ~heks.auto=1~ (the ISO
 adds this kernel argument).  The live provisioning service partitions the
 target disk, installs Void, applies this configuration and installs GRUB.
 See [[file:docs/iso.org][docs/iso.org]].
 
-The full deployment notes, including the exact files `apply` writes and the
+The full deployment notes, including the exact files ~apply~ writes and the
 commands it runs, are in [[file:docs/deployment.org][docs/deployment.org]].
 
 * Development and releases
@@ -128,82 +128,82 @@ maak release 3.0.0 "notes"  # tests, commit, tag, push and GitHub release
 #+end_src
 
 GitHub Actions runs the same tests, module loads, monitoring asset checks
-and staged-tree checks on pushes to `main`, tags and pull requests; see
+and staged-tree checks on pushes to ~main~, tags and pull requests; see
 [[file:.github/workflows/ci.yml][.github/workflows/ci.yml]] and
-[[file:docs/testing.org][docs/testing.org]].  Releases are tagged `vX.Y.Z`
+[[file:docs/testing.org][docs/testing.org]].  Releases are tagged ~vX.Y.Z~
 and recorded in [[file:CHANGELOG.org][CHANGELOG.org]].  The ISO is not built by
-CI: `void-mklive` needs root and a root-capable Void build host.
+CI: ~void-mklive~ needs root and a root-capable Void build host.
 
 * What gets configured
 
 | Area          | Delivered files and services |
 |---------------+------------------------------|
-| nginx         | `/etc/nginx/nginx.conf` with HTTP/2, HTTP/3/QUIC, TLS, gzip, security headers, rate/connection limits, all configured vhosts, radio proxy and monitoring upstreams.  An HTTP-only bootstrap config serves ACME challenges until every certificate exists.  Static roots are created. |
-| Certbot       | Automatic initial request on apply, `heks-vps certbot status`, `request` and `renew`, staging and dry-run support, `/etc/cron.d/heks-vps-certbot`, a directory deploy hook that activates the full TLS config, and the initial certificate list derived from `nginx-sites`. |
-| Firewall      | `/etc/iptables/iptables.rules` and `ip6tables.rules`; open ports are SSH 2323, HTTP 80, HTTPS 443 tcp/udp, MPD 6600, Icecast 6690.  sysctl hardening in `/etc/sysctl.d/heks-vps.conf`. |
-| SSH           | `/etc/ssh/sshd_config.d/heks-vps.conf` on port 2323 with password login and X11 forwarding disabled; a helper adds the include line to `/etc/ssh/sshd_config`. |
-| Accounts      | `/etc/heks-vps/jobs/create-accounts.scm` creates `joe`, `byggsteg-runner`, `backer-upper`, the service accounts, groups and directory ownership. |
-| Packages      | `xbps-install -S --yes` for the Void package list: the server, nginx, certbot, radio, PostgreSQL, Podman, monitoring dependencies, logging, crypto, the console tools (`bat`, `btop`, `direnv`, `fd`, `fzf`, `less`, `mg`, `yq`, `github-cli`, `nftables`, ...), the development toolchain (`gcc`, `cargo`, `rust`, `llvm`, `ninja`, `pandoc`, `pkg-config`, `guile`, `nix`) and the collection's own tools. |
-| Tools         | `maak`, `sift`, `mutastructura` and `bewaking` installed into `/usr/local` from the release archives their `packaging/void/<name>/template` pins (SHA-256 verified).  The same templates are xbps-src recipes for a Void host that builds them. |
-| Stores        | Nix (`enable-nix?`, on) and Guix (`enable-guix?`, off by default, on in `config.scm`): `/etc/nix/nix.conf`, the `nix-daemon` enable link, and - with Guix - the binary installation in `/gnu` and `/var/guix`, a rendered `guix-daemon` service and `GUIX_LOCPATH` for login shells.  The live medium carries Void's `nix` package and the pinned Guix archive, so a machine provisioned from it gets both stores unattended and without the network. |
-| Runit         | `/etc/sv/<name>/run` and enable links for the custom services and package services (`nginx`, `icecast`, `mpd`, `postgresql`, application daemons, Prometheus/Loki/Grafana/Tempo/Alloy, Podman API, `sshd`, `crond`, `socklog-unix`, `nanoklogd`, `openntpd`, `dbus`, `elogind`, `dhcpcd`, `nix-daemon`; `guix-daemon` when `enable-guix?`). |
-| Apps          | Byggsteg in a rootless Podman container (`localhost/heks-vps-byggsteg:latest`, built from its `manifest.scm` by `build-app-images.scm`), and `maak production-server` daemons for Torikomi, Lucidplan, Symbanta API, WikiMusic, Pingwing and GGG, each from `/etc/byggsteg/job-clone/<project>/trunk`. |
-| PostgreSQL    | `/etc/postgresql/heks-vps.conf` (sized from the settings: 1GB of shared buffers, 1GB write-ahead log), `/etc/postgresql/pg_hba.conf`, the cluster on the Storage Box at `/mnt/wolkenschlosslagerung/heks-vps/postgresql` (`postgresql-data-directory`; the run script waits for the mount before it touches the path), and `/etc/sv/postgresql/run`. |
-| Radio         | `/etc/mpd.conf`, `/etc/icecast.xml`, three streams (`radio.opus`, `radio-low.opus`, `radio.mp3`), health/metrics script and scan job. |
-| Backups       | Encrypted `pg_dumpall` and per-project archives, upload to the Storage Box, local/remote GFS retention, verification and the hourly upload cron. |
-| Maintenance   | `/etc/cron.d/heks-vps-maintenance` with disk report, XBPS cleanup, optional Nix and Guix GC, Podman prune, cache/tmp/log cleanup, build-clone prune, symbanta retention, `fstrim` and backup verification. |
-| Disk space    | The cluster on the Storage Box with a bounded write-ahead log, seven days and 2GB of metrics (`prometheus-retention`, `prometheus-retention-size`), `enable-dev-toolchain?` to drop ~1.5 GiB of compilers, a nightly Nix and Guix collection that keeps no generation but the current one, weekly `fstrim`, and compressed rotated logs.  See [[file:docs/operations.org][operations]]. |
-| Containers    | `/etc/containers/*`, `/etc/subuid`/`/etc/subgid`, rootless Podman setup and `/etc/sv/podman-api-{joe,byggsteg-runner}`. |
-| Monitoring    | `/etc/heks-vps/monitoring/*`, `/etc/heks-vps/grafana/*`, pinned binaries, `node_exporter` on 9100, Prometheus, Loki, Grafana, Tempo, Alloy and alert rules/dashboards. |
-| Security      | `/etc/cron.d/heks-vps-security`, `/etc/heks-vps/jobs/security-audit.scm`, and a textfile metric contract for the CISA KEV and sshd checks. |
-| Host and apps | `/etc/hostname`, `/etc/hosts`, `/etc/localtime`, `/etc/locale.conf` with locale activation, plus the wolk application repository list for `heks-vps apps clone`. |
-| ISO           | `heks-vps iso render|build` renders and builds a Void live ISO with an unattended Guile provisioning service; the medium carries `guile`, `nix`, the console tools and - with `enable-guix?` - the Guix binary archive, which the provisioner copies into the new system. |
-| Logs          | Flat logs `/var/log/heks-vps/<service>.log`, `socklog-void` system logs and logrotate files `/etc/logrotate.d/heks-vps*`. |
+| nginx         | ~/etc/nginx/nginx.conf~ with HTTP/2, HTTP/3/QUIC, TLS, gzip, security headers, rate/connection limits, all configured vhosts, radio proxy and monitoring upstreams.  An HTTP-only bootstrap config serves ACME challenges until every certificate exists.  Static roots are created. |
+| Certbot       | Automatic initial request on apply, ~heks-vps certbot status~, ~request~ and ~renew~, staging and dry-run support, ~/etc/cron.d/heks-vps-certbot~, a directory deploy hook that activates the full TLS config, and the initial certificate list derived from ~nginx-sites~. |
+| Firewall      | ~/etc/iptables/iptables.rules~ and ~ip6tables.rules~; open ports are SSH 2323, HTTP 80, HTTPS 443 tcp/udp, MPD 6600, Icecast 6690.  sysctl hardening in ~/etc/sysctl.d/heks-vps.conf~. |
+| SSH           | ~/etc/ssh/sshd_config.d/heks-vps.conf~ on port 2323 with password login and X11 forwarding disabled; a helper adds the include line to ~/etc/ssh/sshd_config~. |
+| Accounts      | ~/etc/heks-vps/jobs/create-accounts.scm~ creates ~joe~, ~byggsteg-runner~, ~backer-upper~, the service accounts, groups and directory ownership. |
+| Packages      | ~xbps-install -S --yes~ for the Void package list: the server, nginx, certbot, radio, PostgreSQL, Podman, monitoring dependencies, logging, crypto, the console tools (~bat~, ~btop~, ~direnv~, ~fd~, ~fzf~, ~less~, ~mg~, ~yq~, ~github-cli~, ~nftables~, ...), the development toolchain (~gcc~, ~cargo~, ~rust~, ~llvm~, ~ninja~, ~pandoc~, ~pkg-config~, ~guile~, ~nix~) and the collection's own tools. |
+| Tools         | ~maak~, ~sift~, ~mutastructura~ and ~bewaking~ installed into ~/usr/local~ from the release archives their ~packaging/void/<name>/template~ pins (SHA-256 verified).  The same templates are xbps-src recipes for a Void host that builds them. |
+| Stores        | Nix (~enable-nix?~, on) and Guix (~enable-guix?~, off by default, on in ~config.scm~): ~/etc/nix/nix.conf~, the ~nix-daemon~ enable link, and - with Guix - the binary installation in ~/gnu~ and ~/var/guix~, a rendered ~guix-daemon~ service and ~GUIX_LOCPATH~ for login shells.  The live medium carries Void's ~nix~ package and the pinned Guix archive, so a machine provisioned from it gets both stores unattended and without the network. |
+| Runit         | ~/etc/sv/<name>/run~ and enable links for the custom services and package services (~nginx~, ~icecast~, ~mpd~, ~postgresql~, application daemons, Prometheus/Loki/Grafana/Tempo/Alloy, Podman API, ~sshd~, ~crond~, ~socklog-unix~, ~nanoklogd~, ~openntpd~, ~dbus~, ~elogind~, ~dhcpcd~, ~nix-daemon~; ~guix-daemon~ when ~enable-guix?~). |
+| Apps          | Byggsteg in a rootless Podman container (~localhost/heks-vps-byggsteg:latest~, built from its ~manifest.scm~ by ~build-app-images.scm~), and ~maak production-server~ daemons for Torikomi, Lucidplan, Symbanta API, WikiMusic, Pingwing and GGG, each from ~/etc/byggsteg/job-clone/<project>/trunk~. |
+| PostgreSQL    | ~/etc/postgresql/heks-vps.conf~ (sized from the settings: 1GB of shared buffers, 1GB write-ahead log), ~/etc/postgresql/pg_hba.conf~, the cluster on the Storage Box at ~/mnt/wolkenschlosslagerung/heks-vps/postgresql~ (~postgresql-data-directory~; the run script waits for the mount before it touches the path), and ~/etc/sv/postgresql/run~. |
+| Radio         | ~/etc/mpd.conf~, ~/etc/icecast.xml~, three streams (~radio.opus~, ~radio-low.opus~, ~radio.mp3~), health/metrics script and scan job. |
+| Backups       | Encrypted ~pg_dumpall~ and per-project archives, upload to the Storage Box, local/remote GFS retention, verification and the hourly upload cron. |
+| Maintenance   | ~/etc/cron.d/heks-vps-maintenance~ with disk report, XBPS cleanup, optional Nix and Guix GC, Podman prune, cache/tmp/log cleanup, build-clone prune, symbanta retention, ~fstrim~ and backup verification. |
+| Disk space    | The cluster on the Storage Box with a bounded write-ahead log, seven days and 2GB of metrics (~prometheus-retention~, ~prometheus-retention-size~), ~enable-dev-toolchain?~ to drop about 1.5 GiB of compilers, a nightly Nix and Guix collection that keeps no generation but the current one, weekly ~fstrim~, and compressed rotated logs.  See [[file:docs/operations.org][operations]]. |
+| Containers    | ~/etc/containers/*~, ~/etc/subuid~ and ~/etc/subgid~, rootless Podman setup and ~/etc/sv/podman-api-{joe,byggsteg-runner}~. |
+| Monitoring    | ~/etc/heks-vps/monitoring/*~, ~/etc/heks-vps/grafana/*~, pinned binaries, ~node_exporter~ on 9100, Prometheus, Loki, Grafana, Tempo, Alloy and alert rules/dashboards. |
+| Security      | ~/etc/cron.d/heks-vps-security~, ~/etc/heks-vps/jobs/security-audit.scm~, and a textfile metric contract for the CISA KEV and sshd checks. |
+| Host and apps | ~/etc/hostname~, ~/etc/hosts~, ~/etc/localtime~, ~/etc/locale.conf~ with locale activation, plus the wolk application repository list for ~heks-vps apps clone~. |
+| ISO           | ~heks-vps iso render~ and ~heks-vps iso build~ render and build a Void live ISO with an unattended Guile provisioning service; the medium carries ~guile~, ~nix~, the console tools and - with ~enable-guix?~ - the Guix binary archive, which the provisioner copies into the new system. |
+| Logs          | Flat logs ~/var/log/heks-vps/<service>.log~, ~socklog-void~ system logs and logrotate files ~/etc/logrotate.d/heks-vps*~. |
 
-The implementation is split into small modules under `src/heks-vps/`:
+The implementation is split into small modules under ~src/heks-vps/~:
 
 | Module         | Responsibility |
 |----------------+----------------|
-| `settings.scm` | SRFI-39 parameters for host, paths, domains, users and feature switches. |
-| `plan.scm`     | Plan entry types, staging under a root, applying and running commands. |
-| `prelude.scm`  | Shared text, path, Guile-script and atomic-write helpers. |
-| `core.scm`     | Installed shared helpers: file operations, host file text and paths, application daemon data, service paths and maintenance defaults. |
-| `runtime.scm`  | Installed runtime for runit scripts, jobs, services and host actions; re-exports the shared file helpers. |
-| `maintenance-runtime.scm` | Installed runtime for disk reports and maintenance jobs, built on `core.scm` and `runtime.scm`. |
-| `host.scm`     | Host plan entries and configure-host job; text and paths come from `core.scm`. |
-| `apps.scm`     | Wolk application repository list and checkout clone job. |
-| `provision.scm` | Live ISO unattended disk install, bootstrap and bootloader setup. |
-| `iso.scm`      | ISO include-tree renderer and `void-mklive` build command. |
-| `nginx.scm`    | Complete nginx text renderer, static roots, upstreams and certificates. |
-| `certbot.scm`  | Certificate list, initial request and activation jobs, renewal hook and cron entry. |
-| `firewall.scm` | iptables v4/v6 rules and sysctl hardening. |
-| `packages.scm` | Void package lists (server, console and development tools), the collection tool specs read from `packaging/void`, and the pinned monitoring binaries. |
-| `stores.scm`   | Nix and Guix: `/etc/nix/nix.conf`, the `guix-daemon` run script, the Guix installer job and `GUIX_LOCPATH`. |
-| `secrets.scm`  | Radio secret bootstrap, registry `auth.json` derivation and `secrets-apply`. |
-| `radio.scm`    | MPD/Icecast configuration, stream definitions, health and scan scripts. |
-| `gfs.scm`      | Backup retention planning and Storage Box upload logic. |
-| `jobs.scm`     | Backup, prune, upload, restart and auto-upgrade scripts/cron. |
-| `maintenance.scm` | Disk report and maintenance scripts/cron. |
-| `containers.scm` | Rootless Podman configuration, API services and secrets cron. |
-| `monitoring.scm` | Monitoring stack configuration, asset copying, run scripts and binary installer. |
-| `security.scm` | Security audit runner and Prometheus textfile output. |
-| `cve.scm`      | JSON reader, XBPS package parsing and KEV matching. |
-| `services.scm` | Application and service run scripts, PostgreSQL, SSH drop-in and enable links. |
-| `install.scm`  | Top-level install plan, accounts/bootstrap scripts and apply commands. |
-| `cli.scm`      | Command line interface and config loading. |
+| ~settings.scm~ | SRFI-39 parameters for host, paths, domains, users and feature switches. |
+| ~plan.scm~     | Plan entry types, staging under a root, applying and running commands. |
+| ~prelude.scm~  | Shared text, path, Guile-script and atomic-write helpers. |
+| ~core.scm~     | Installed shared helpers: file operations, host file text and paths, application daemon data, service paths and maintenance defaults. |
+| ~runtime.scm~  | Installed runtime for runit scripts, jobs, services and host actions; re-exports the shared file helpers. |
+| ~maintenance-runtime.scm~ | Installed runtime for disk reports and maintenance jobs, built on ~core.scm~ and ~runtime.scm~. |
+| ~host.scm~     | Host plan entries and configure-host job; text and paths come from ~core.scm~. |
+| ~apps.scm~     | Wolk application repository list and checkout clone job. |
+| ~provision.scm~ | Live ISO unattended disk install, bootstrap and bootloader setup. |
+| ~iso.scm~      | ISO include-tree renderer and ~void-mklive~ build command. |
+| ~nginx.scm~    | Complete nginx text renderer, static roots, upstreams and certificates. |
+| ~certbot.scm~  | Certificate list, initial request and activation jobs, renewal hook and cron entry. |
+| ~firewall.scm~ | iptables v4/v6 rules and sysctl hardening. |
+| ~packages.scm~ | Void package lists (server, console and development tools), the collection tool specs read from ~packaging/void~, and the pinned monitoring binaries. |
+| ~stores.scm~   | Nix and Guix: ~/etc/nix/nix.conf~, the ~guix-daemon~ run script, the Guix installer job and ~GUIX_LOCPATH~. |
+| ~secrets.scm~  | Radio secret bootstrap, registry ~auth.json~ derivation and ~secrets-apply~. |
+| ~radio.scm~    | MPD/Icecast configuration, stream definitions, health and scan scripts. |
+| ~gfs.scm~      | Backup retention planning and Storage Box upload logic. |
+| ~jobs.scm~     | Backup, prune, upload, restart and auto-upgrade scripts/cron. |
+| ~maintenance.scm~ | Disk report and maintenance scripts/cron. |
+| ~containers.scm~ | Rootless Podman configuration, API services and secrets cron. |
+| ~monitoring.scm~ | Monitoring stack configuration, asset copying, run scripts and binary installer. |
+| ~security.scm~ | Security audit runner and Prometheus textfile output. |
+| ~cve.scm~      | JSON reader, XBPS package parsing and KEV matching. |
+| ~services.scm~ | Application and service run scripts, PostgreSQL, SSH drop-in and enable links. |
+| ~install.scm~  | Top-level install plan, accounts/bootstrap scripts and apply commands. |
+| ~cli.scm~      | Command line interface and config loading. |
 
 | Directory     | What it holds |
 |---------------+---------------|
-| `packaging/void/<name>/template` | The xbps-src recipe of each of the collection's tools - maak, sift, mutastructura and bewaking.  It names the release (`version`, `distfiles`, `checksum`), which is what `apply` installs and what `xbps-src pkg` builds. |
+| ~packaging/void/<name>/template~ | The xbps-src recipe of each of the collection's tools - maak, sift, mutastructura and bewaking.  It names the release (~version~, ~distfiles~, ~checksum~), which is what ~apply~ installs and what ~xbps-src pkg~ builds. |
 
 * Configuration
 
-Edit `config.scm` in the checkout root.  It sets the parameters from
-`(heks-vps settings)` and is loaded before every command.  The most important
-settings are `nginx-sites`, `backup-projects`, the three usernames, the two
-domains, `ssh-port`, `minimal-nginx?`, `enable-monitoring?`,
-`install-monitoring-tarballs?` and the two store switches `enable-nix?` and
-`enable-guix?`.  See [[file:docs/configuration.org][docs/configuration.org]]
+Edit ~config.scm~ in the checkout root.  It sets the parameters from
+~(heks-vps settings)~ and is loaded before every command.  The most important
+settings are ~nginx-sites~, ~backup-projects~, the three usernames, the two
+domains, ~ssh-port~, ~minimal-nginx?~, ~enable-monitoring?~,
+~install-monitoring-tarballs?~ and the two store switches ~enable-nix?~ and
+~enable-guix?~.  See [[file:docs/configuration.org][docs/configuration.org]]
 for every setting, the CLI reference and environment variables.
 
 * Testing
