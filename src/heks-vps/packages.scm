@@ -54,7 +54,7 @@
     "dbus"
     "dhcpcd"
     "elogind"
-    "emacs-nox"
+    "emacs"
     "findutils"
     "fuse-overlayfs"
     "git"
