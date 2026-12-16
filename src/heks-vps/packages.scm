@@ -31,6 +31,7 @@
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
   #:export (system-packages
+            proprietary-package-list
             core-utility-packages
             dev-utility-packages
             live-packages
@@ -39,7 +40,8 @@
             install-packages-argv
             xbps-package-name?
             collection-tool-names
-            collection-tool-specs))
+            collection-tool-specs
+            collection-tool-archive-entries))
 
 ;; Base system and server packages.  Every name is used by a service or
 ;; job in this tree.
@@ -189,6 +191,21 @@ Void packages nix with its own runit service and the nixbld accounts; a host
 that set `enable-nix?' to #f is a host that asked for XBPS alone."
   (if (set:enable-nix?) '("nix") '()))
 
+(define (proprietary-package-list)
+  "Return the nonfree packages this host installs, with their repository.
+
+`proprietary-packages' is the list of packages from Void's nonfree repository
+(`nvidia', `broadcom-wl-dkms', `linux-firmware-nvidia', ...); a list that is
+not empty also names `void-repo-nonfree', the package that adds that
+repository to the machine's xbps.d - so the packages it carries stay
+updatable, and an offline medium knows to resolve their closure with the
+nonfree repository beside the main one.  An empty list is the XBPS main
+repository alone."
+  (let ((packages (set:proprietary-packages)))
+    (if (null? packages)
+        '()
+        (append '("void-repo-nonfree") packages))))
+
 (define (xbps-package-name? name)
   (and (string? name)
        (> (string-length name) 0)
@@ -207,14 +224,27 @@ that set `enable-nix?' to #f is a host that asked for XBPS alone."
                  dev-utility-packages
                  (dev-toolchain-list)
                  extra-packages
-                 (nix-package-list))
+                 (nix-package-list)
+                 (proprietary-package-list))
          string=?)
         string<?))
 
 (define (install-packages-argv)
-  "Return the argv that installs the system package list with xbps."
-  (append (list "xbps-install" "-S" "--yes")
-          (system-packages)))
+  "Return the argv that installs the system package list with xbps.
+
+When HEKS_VPS_XBPS_REPOSITORY names a local repository directory - the offline
+medium's, which the provisioner copied into the target's cache - the install
+reads that repository only: `-R DIR' puts it first and `-i' ignores the
+repository files in xbps.d, so no remote mirror is contacted and a machine
+without a network is installed from the medium.  The target's own xbps.d still
+names the configured remote repository, which is what its later upgrades use.
+Without the variable the argv is the same as it has always been."
+  (let ((local (getenv "HEKS_VPS_XBPS_REPOSITORY")))
+    (append (list "xbps-install" "-S" "--yes")
+            (if (and (string? local) (positive? (string-length local)))
+                (list "-i" "-R" local)
+                '())
+            (system-packages))))
 
 (define (live-packages)
   "Return the Void packages the live medium carries.
@@ -454,5 +484,21 @@ tree installs without a second list to update."
 (define (monitoring-package-specs)
   "Return monitoring-binaries, as a public accessor."
   monitoring-binaries)
+
+(define (collection-tool-archive-entries)
+  "Return (NAME FILENAME URL SHA256) for each tool's pinned release archive.
+
+An offline medium carries these four archives and the install job uses them
+instead of downloading; the filename is the one the installer unpacks under
+<cache>/tools/, and the digest is the template's own."
+  (map (lambda (spec)
+         (let ((field (lambda (key)
+                        (let ((entry (assoc key spec)))
+                          (and entry (cdr entry))))))
+           (list (field 'name)
+                 (string-append (field 'name) ".tar.gz")
+                 (field 'url)
+                 (field 'checksum))))
+       (collection-tool-specs)))
 
 ;;; packages.scm ends here

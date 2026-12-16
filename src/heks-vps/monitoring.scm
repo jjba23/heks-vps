@@ -38,6 +38,7 @@
             grafana-provider-text
             monitoring-logrotate-text
             monitoring-service-scripts
+            monitoring-archive-entries
             monitoring-binary-install-script
             monitoring-entries))
 
@@ -213,21 +214,44 @@
 
 ;;; ====== Installing the upstream binaries ======
 
+;; The SHA-256 of each pinned monitoring release archive, by name.
+(define monitoring-checksums
+  '((prometheus . "2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0")
+    (loki . "62aea42c9cba52cd1642b3666ab37019a0ce4c24ab50b07e85dccc8d812f7d61")
+    (grafana . "c48765988fd88572607e4ea670251af8a8e64ab3e360d0f3cf67a6f3587b92ab")
+    (alloy . "2348c2342ab09dd865c33135aa28347618c41faf964149649e66b553eb4cbab3")
+    (tempo . "9604ab46348270a42954801bba91cd65335e16568ef886bdf71b988fdcb7ac4e")))
+
+(define (monitoring-archive-entries)
+  "Return (NAME FILENAME URL SHA256) for each pinned monitoring archive.
+
+FILENAME is what the installer looks for under <cache>/monitoring/ (the name
+and the archive's extension, as `install-monitoring-binaries' writes it in its
+scratch directory)."
+  (filter-map
+   (lambda (spec)
+     (let ((name (car spec)))
+       (and (assoc name monitoring-checksums)
+            (let* ((field (lambda (key)
+                            (let ((entry (assoc key (cdr spec))))
+                              (and entry (cdr entry)))))
+                   (url (field 'url))
+                   (archive (field 'archive)))
+              (list name
+                    (format #f "~a.~a" (symbol->string name) archive)
+                    url
+                    (cdr (assoc name monitoring-checksums)))))))
+   (monitoring-package-specs)))
+
 (define (monitoring-binary-install-script)
   "Return a Guile Scheme script that downloads the pinned monitoring
 archives when they are not already installed, verifying each SHA-256."
-  (let* ((checksums
-          '((prometheus . "2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0")
-            (loki . "62aea42c9cba52cd1642b3666ab37019a0ce4c24ab50b07e85dccc8d812f7d61")
-            (grafana . "c48765988fd88572607e4ea670251af8a8e64ab3e360d0f3cf67a6f3587b92ab")
-            (alloy . "2348c2342ab09dd865c33135aa28347618c41faf964149649e66b553eb4cbab3")
-            (tempo . "9604ab46348270a42954801bba91cd65335e16568ef886bdf71b988fdcb7ac4e")))
-         (specs (filter-map
-                 (lambda (spec)
-                   (let ((name (car spec)))
-                     (and (assoc name checksums)
-                          (cons spec (cdr (assoc name checksums))))))
-                 (monitoring-package-specs))))
+  (let ((specs (filter-map
+                (lambda (spec)
+                  (let ((name (car spec)))
+                    (and (assoc name monitoring-checksums)
+                         (cons spec (cdr (assoc name monitoring-checksums))))))
+                (monitoring-package-specs))))
     (scheme-script
      (format #f "(use-modules (heks-vps runtime))
 (exit (install-monitoring-binaries #:log-file ~s

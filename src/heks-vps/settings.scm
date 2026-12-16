@@ -37,6 +37,9 @@
             iso-target-disk
             iso-after-action
             iso-ssh-key-files
+            iso-offline?
+            kernel-package
+            proprietary-packages
             secrets-directory
             config-directory
             state-directory
@@ -165,6 +168,37 @@
   (make-parameter "https://repo-default.voidlinux.org/current"))
 (define iso-target-disk (make-parameter "auto"))
 (define iso-after-action (make-parameter 'reboot))
+
+;; Whether the medium carries everything the install needs, so a machine with
+;; no network is provisioned to the end: a local XBPS repository with the
+;; target's whole package closure, the collection tool and monitoring release
+;; archives, and tarballs of the application checkouts.  The Guix binary
+;; archive is carried regardless (when `enable-guix?') because it is what the
+;; install would otherwise download.  It is the difference between a medium
+;; that installs on a network-less machine and one that only finishes if the
+;; target can reach the internet - at the cost of a medium of several
+;; gigabytes and a build that downloads all of that first.
+(define iso-offline? (make-parameter #f))
+
+;; The kernel installed on the target.  Void's kernel packages carry their
+;; version - `linux6.18' is a package, not an alias - so `linux' is the
+;; metapackage pointed at the stable series (6.18) and `linux-mainline' the
+;; metapackage void-packages keeps pointed at the newest mainline kernel
+;; (7.3); one word here and the target follows the repositories for either.
+;; Any kernel package can be named (`linux6.12', `linux-lts' when Void ships
+;; one); the base install pulls its firmware and dependencies with it.
+(define kernel-package (make-parameter "linux"))
+
+;; Packages from Void's nonfree repository installed on the target: the
+;; firmware and the proprietary drivers whose licence keeps them out of main
+;; (`nvidia' for the NVIDIA driver, `broadcom-wl-dkms' for the oldest Broadcom
+;; wireless cards, `linux-firmware-nvidia' for the GPU microcode).  When the
+;; list is not empty `void-repo-nonfree' is installed with them - it is the
+;; package that adds the nonfree repository to the target's xbps.d, so the
+;; packages are not just an offline unburdening but stay updatable - and an
+;; offline medium's repository closure is resolved with the nonfree repository
+;; beside the main one.
+(define proprietary-packages (make-parameter '()))
 
 (define secrets-directory
   (make-parameter (or (getenv "HEKS_VPS_SECRETS") "/etc/secrets")))

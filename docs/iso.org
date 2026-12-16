@@ -123,6 +123,60 @@ that file rather than downloading it - so a machine installed from a medium
 that carries Guix has the store without the network, and a host installed any
 other way still downloads the pinned release.
 
+* The target's kernel and nonfree packages
+
+Two settings decide what the target is installed with:
+
+- ~kernel-package~ (default ~linux~) names the kernel package the base install
+  pulls in.  Void's kernel packages carry their versions - ~linux6.18~ is a
+  package, not an alias - so ~linux~ is the meta package pointed at the stable
+  series (6.18) and ~linux-mainline~ the one that follows the newest mainline
+  kernel (7.3); this repository's ~config.scm~ sets ~linux-mainline~.  Its
+  firmware and dependencies (~linux-base~, the ~linux-firmware-*~ split,
+  dracut) come with it, and dracut generates the initramfs for whichever
+  kernel is in the target's ~/lib/modules~.
+- ~proprietary-packages~ (default ~'()~) lists packages from Void's nonfree
+  repository for the target - ~nvidia~ for the NVIDIA driver (its DKMS module,
+  firmware and libraries come with it), ~broadcom-wl-dkms~ for the oldest
+  Broadcom cards, ~linux-firmware-nvidia~ for the GPU microcode.  A non-empty
+  list also installs ~void-repo-nonfree~, the package that adds the nonfree
+  repository to the target's xbps.d, so the packages stay updatable.  This
+  repository's ~config.scm~ asks for ~nvidia~.
+
+* The medium that needs no network
+
+With ~iso-offline?~ (off in ~(heks-vps settings)~, on in this repository's
+~config.scm~) the medium carries everything the install would otherwise
+download, so a machine with no network is provisioned to the end:
+
+- ~/heks-vps/xbps/~ is a local XBPS repository: the closure of the base install
+  (~base-system~, ~kernel-package~, ~dracut~, ~grub~, ~guile~ and the UEFI
+  GRUB) and of ~system-packages~ (~apply~'s list, with ~nix~, the toolchain and
+  the nonfree packages), resolved with ~xbps-install -D -r <empty root>~ on the
+  build host and indexed with ~xbps-rindex~.  With ~proprietary-packages~ set,
+  the nonfree repository is asked beside the configured one.
+- ~/heks-vps/tools/~ and ~/heks-vps/monitoring/~ are the pinned release archives
+  of the collection's tools and of Prometheus, Loki, Grafana, Alloy and Tempo,
+  each verified against its SHA-256 at build time (and again by the install
+  job).
+- ~/heks-vps/apps/~ is a tarball of each application checkout: a shallow clone
+  with its ~.git~, which the target's ~apps clone~ unpacks instead of cloning.
+  A checkout that could not be fetched is reported and skipped.
+- The Guix binary archive, when ~enable-guix?~ is on (carried either way).
+
+The provisioner copies those directories into the target's
+~/var/cache/heks-vps/~ and points the chroot's ~apply~ at the local repository
+(~HEKS_VPS_XBPS_REPOSITORY~, which makes ~xbps-install~ run with ~-i -R~).
+The base install reads ~/heks-vps/xbps~ itself and does not wait for a network
+route; ~/etc/xbps.d/00-repository-main.conf~ in the target still names the
+remote repository, which is what its later upgrades use.
+
+What still wants a network after the install is the network's own business:
+~certbot-initial~ (non-fatal, it has always been), ~heks-vps upgrade~ and the
+weekly ~auto-upgrade~, and the first ~build-app-images~ run for a
+containerized daemon, whose ~guix time-machine~ fetches the application's
+channel.  A host that never gets a network installs and boots without them.
+
 * Which tree the ISO came from
 
 An ISO is named and stamped after the checkout that built it, the way the
@@ -199,7 +253,9 @@ is given; it is always kept when the build fails.
 
 * What the live service does
 
-1. Waits for a default network route (DHCP is enabled on the live image).
+1. Waits for a default network route (DHCP is enabled on the live image) -
+   unless the medium carries the offline payload (~offline=1~ in
+   ~provision.conf~), in which case no route is waited for or needed.
 2. Picks the target disk or uses the configured device.  If the disk already
    has ~/etc/heks-vps/installed~, it does not erase it; it logs a message and
    powers off.  Set ~HEKS_VPS_FORCE=1~ in the live environment to reinstall
@@ -209,19 +265,24 @@ is given; it is always kept when the build fails.
    partition for UEFI boot.
 4. Formats the partitions with ~mkfs.ext4~ and ~mkfs.vfat~, mounts them and
    bind-mounts ~/dev~, ~/proc~, ~/sys~ and ~/run~ into the new root.
-5. Installs ~base-system~, ~linux~, ~dracut~, ~grub~, ~guile~ and, on UEFI,
-   ~grub-x86_64-efi~ with ~xbps-install -r TARGET~.
+5. Installs ~base-system~, the chosen ~kernel-package~ (~linux~ by default,
+   ~linux-mainline~ in this repository), ~dracut~, ~grub~, ~guile~ and, on
+   UEFI, ~grub-x86_64-efi~ with ~xbps-install -r TARGET~ - from the carried
+   repository on an offline medium, from the configured mirror otherwise.
 6. Copies the checkout to ~/etc/byggsteg/job-clone/heks-vps/trunk~, and the
    Guix archive the medium carries (when it carries one) into the new
    system's ~/var/cache/heks-vps/~.
 7. Runs ~bin/heks-vps secrets bootstrap~ and ~bin/heks-vps apply~ inside the
    new root with ~chroot~ and argv lists only.  ~apply~ installs packages
-   (including Void's ~nix~ when ~enable-nix?~), the collection's own tools,
-   Guix from the carried archive when there is one and from the GNU mirrors
-   otherwise, accounts, services, monitoring binaries and the rest of the
-   configuration.
-8. Runs ~secrets-apply~, clones the application checkouts and installs the
-   included SSH keys for root and the admin user.
+   (including Void's ~nix~ when ~enable-nix?~ and the ~proprietary-packages~),
+   the collection's own tools, Guix from the carried archive when there is one
+   and from the GNU mirrors otherwise, accounts, services, monitoring
+   binaries and the rest of the configuration.  On an offline medium the
+   tools, monitoring archives and local XBPS repository the medium carried are
+   used instead of downloading.
+8. Runs ~secrets-apply~, clones the application checkouts (unpacking the
+   carried tarballs on an offline medium) and installs the included SSH keys
+   for root and the admin user.
 9. Writes ~/etc/fstab~, generates the initramfs with ~dracut --no-hostonly~,
    writes the boot theme (~/boot/grub/themes/heks/theme.txt~, its picture and
    ~/etc/default/grub~) and installs GRUB for BIOS or UEFI with

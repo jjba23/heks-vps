@@ -46,6 +46,27 @@
 ;; working on a machine (CI, a fresh checkout) that does not have the key.
 (iso-ssh-key-files '("/home/joe/.ssh/wolk_id.pub"))
 
+;; The target's kernel and the nonfree packages installed with it.  Void's
+;; kernel packages carry their versions, so `linux' is the stable-series
+;; metapackage (6.18) and `linux-mainline' the one that follows the newest
+;; mainline kernel (7.3) - the latest kernel, without a version written here.
+;; The nonfree list enables Void's nonfree repository on the target
+;; (`void-repo-nonfree' is installed with it) and names the proprietary
+;; drivers: `nvidia' is the NVIDIA driver (its DKMS module, firmware and
+;; libraries come with it); add `broadcom-wl-dkms' or `linux-firmware-nvidia'
+;; if a machine needs those.
+(kernel-package "linux-mainline")
+(proprietary-packages '("nvidia"))
+
+;; The medium carries everything the install needs - a local XBPS repository
+;; with the target's full package closure (including the kernel, `nix', and
+;; the nonfree packages above), the collection tool and monitoring release
+;; archives, and tarballs of the application checkouts - so a machine with no
+;; network is provisioned to the end.  The Guix binary archive is carried
+;; either way when `enable-guix?' is on.  Expect a medium of several gigabytes
+;; and an ISO build that downloads all of it first.
+(iso-offline? #t)
+
 ;; Paths.  The checkout root is also where auto-upgrade runs `git pull'
 ;; before applying the new configuration.
 (secrets-directory "/etc/secrets")

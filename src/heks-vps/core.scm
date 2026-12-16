@@ -63,6 +63,7 @@
             sshd-dropin-dir
             guix-archive-directory
             guix-archive-cache-directory
+            offline-cache-directory
             guix-archive-filename
             guix-archive-mirrors
             guix-archive-urls
@@ -411,6 +412,13 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 ;; the install job are three programs that must agree on them.
 (define guix-archive-directory "/heks-vps/guix")
 (define guix-archive-cache-directory "/var/cache/heks-vps")
+
+;; The directory the offline medium's payload is copied into on the target,
+;; beside the Guix archive that already lands there: `xbps' (the local
+;; repository), `tools', `monitoring' and `apps' (the release archives and
+;; checkout tarballs).  The install jobs look in these directories first and
+;; only download what is not carried.
+(define offline-cache-directory "/var/cache/heks-vps")
 
 (define (guix-archive-filename version)
   "Return the file name Guix publishes its binary installation under."

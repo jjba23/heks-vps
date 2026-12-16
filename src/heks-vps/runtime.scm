@@ -309,7 +309,7 @@ the file changed."
                      hostname timezone (normalize-locale-name locale))
              0))))))
 
-(define (git-clone-argv url destination)
+(define* (git-clone-argv url destination #:key (depth #f))
   "Return the argv that clones URL into DESTINATION.
 
 The two `-c' settings are the stall guard.  A clone whose remote stops
@@ -318,11 +318,17 @@ install has nobody to notice: one run sat on a repository for half an hour
 with the disk untouched.  After a minute below a kilobyte a second git gives
 up, the job logs the failure and the next repository is tried, because a
 checkout that did not arrive is a non-fatal step and a checkout that blocks
-is the whole install."
-  (list "git"
-        "-c" "http.lowSpeedLimit=1000"
-        "-c" "http.lowSpeedTime=60"
-        "clone" url destination))
+is the whole install.
+
+DEPTH is a `--depth' for a shallow clone: an offline medium carries each
+application checkout as one, so it needs the files and the commit, not the
+history."
+  (append (list "git"
+                "-c" "http.lowSpeedLimit=1000"
+                "-c" "http.lowSpeedTime=60"
+                "clone")
+          (if depth (list "--depth" (number->string depth)) '())
+          (list url destination)))
 
 (define* (clone-applications #:key
                              (clone-root "/etc/byggsteg/job-clone")
@@ -330,9 +336,15 @@ is the whole install."
                              (owner #f)
                              (owner-group "users")
                              (chown-project chown-recursive)
-                             (log-file #f))
+                             (log-file #f)
+                             (cache-directory offline-cache-directory))
   "Clone each (NAME . URL) into CLONE-ROOT/NAME/trunk when missing.
-When OWNER is set, give each project directory to OWNER:OWNER-GROUP."
+When OWNER is set, give each project directory to OWNER:OWNER-GROUP.
+
+An offline medium carries a tarball of each checkout at
+<cache-directory>/apps/<name>.tar.gz - a shallow clone with its `.git', made
+when the medium was built - and that is unpacked instead of a clone: the same
+directory, with the same origin, that a clone would have left."
   (run-job
    log-file
    (lambda ()
@@ -369,17 +381,36 @@ When OWNER is set, give each project directory to OWNER:OWNER-GROUP."
                  (loop (cdr rest) (+ failures 1)))
                 (else
                  (mkdir-p project-directory)
-                 (let ((status (run-command (git-clone-argv url destination))))
-                   (if (zero? status)
+                 (let ((carried (and cache-directory
+                                     (string-append cache-directory "/apps/"
+                                                    name ".tar.gz"))))
+                   (if (and carried (file-exists? carried))
                        (begin
-                         (give-project project-directory)
-                         (format #t "clone-applications: cloned ~a~%" name)
-                         (loop (cdr rest) failures))
-                       (begin
-                         (format (current-error-port)
-                                 "clone-applications: git clone failed for ~a (exit ~a)~%"
-                                 name status)
-                         (loop (cdr rest) (+ failures 1))))))))))))))
+                         (mkdir-p destination)
+                         (let ((status (run-command
+                                        (list "tar" "-xzf" carried "-C" destination))))
+                           (if (zero? status)
+                               (begin
+                                 (give-project project-directory)
+                                 (format #t "clone-applications: ~a unpacked from the carried archive~%"
+                                         name)
+                                 (loop (cdr rest) failures))
+                               (begin
+                                 (format (current-error-port)
+                                         "clone-applications: could not unpack the carried archive for ~a (exit ~a)~%"
+                                         name status)
+                                 (loop (cdr rest) (+ failures 1))))))
+                       (let ((status (run-command (git-clone-argv url destination))))
+                         (if (zero? status)
+                             (begin
+                               (give-project project-directory)
+                               (format #t "clone-applications: cloned ~a~%" name)
+                               (loop (cdr rest) failures))
+                             (begin
+                               (format (current-error-port)
+                                       "clone-applications: git clone failed for ~a (exit ~a)~%"
+                                       name status)
+                               (loop (cdr rest) (+ failures 1))))))))))))))))
 
 ;;; ====== runit service runners ======
 
@@ -1989,7 +2020,8 @@ Return an exit status.  When RELOAD? is true, reload or start nginx."
   (let ((entry (assq key spec)))
     (and entry (cdr entry))))
 
-(define (install-tool! spec work prefix)
+(define* (install-tool! spec work prefix #:key
+                        (cache-directory offline-cache-directory))
   "Install one collection tool from its pinned release archive.
 
 SPEC is the alist `(heks-vps packages)' renders into the job script: the
@@ -1998,6 +2030,10 @@ own archive.  WORK is a scratch directory and PREFIX is where the launcher and
 the library land; `@PREFIX@' in one of the spec's rewrites is that prefix, so a
 launcher that has to be told where its library went is told the right path
 wherever the tool is installed.
+
+An offline medium carries the archive at <cache-directory>/tools/<name>.tar.gz
+and it is used instead of downloading; whichever file is used, the checksum
+from the template is the one it must match.
 
 A tool whose launcher is already on PATH, or already in PREFIX, is left alone:
 a machine that has one from somewhere else - a distribution package, a Guix
@@ -2018,14 +2054,21 @@ task runner has always been installed under."
           (format #t "~a is already installed~%" name)
           #t)
         (let* ((tarball (string-append work "/" name ".tar.gz"))
+               (carried (and cache-directory
+                             (string-append cache-directory "/tools/"
+                                            name ".tar.gz")))
                (extract (string-append work "/" name))
                ;; GitHub packs a tag without its leading v, which is the
                ;; directory `${pkgname}-${version}' names.
                (source (string-append extract "/" name "-" version)))
           (mkdir-p extract #o755)
-          (let ((status (run-command (list "curl" "-fsSL" url "-o" tarball))))
-            (unless (zero? status)
-              (error "tool download failed" name status)))
+          (if (and carried (file-exists? carried))
+              (begin
+                (format #t "~a: using the carried archive ~a~%" name carried)
+                (copy-file-mode carried tarball #o600))
+              (let ((status (run-command (list "curl" "-fsSL" url "-o" tarball))))
+                (unless (zero? status)
+                  (error "tool download failed" name status))))
           (let ((actual (sha256-of-file tarball)))
             (unless (equal? actual (string-downcase checksum))
               (error "tool checksum mismatch" name actual checksum)))
@@ -2068,7 +2111,8 @@ task runner has always been installed under."
 (define* (install-collection-tools #:key
                                    (log-file #f)
                                    (tools '())
-                                   (prefix "/usr/local"))
+                                   (prefix "/usr/local")
+                                   (cache-directory offline-cache-directory))
   "Install the collection's Guile tools from their pinned release archives.
 
 Each tool in TOOLS is a spec from `(heks-vps packages)', which read the release
@@ -2093,7 +2137,8 @@ its own, so a failure names the tool it was working on."
              (lambda () #t)
              (lambda ()
                (for-each (lambda (spec)
-                           (install-tool! spec work prefix))
+                           (install-tool! spec work prefix
+                                          #:cache-directory cache-directory))
                          tools)
                (format #t "collection tools are installed~%")
                0)
@@ -2247,9 +2292,15 @@ re-applied when its settings change."
                0)
              (lambda () (rm-rf work))))))))
 
-(define* (install-monitoring-binaries #:key (log-file #f) specs)
+(define* (install-monitoring-binaries #:key (log-file #f) specs
+                                      (cache-directory offline-cache-directory))
   "Install the pinned monitoring release archives in SPECS.  Each spec
-with a checksum is a (name . alist) pair in a list."
+with a checksum is a (name . alist) pair in a list.
+
+An offline medium carries the archives at
+<cache-directory>/monitoring/<name>.<zip|tar.gz>; one that is there is used
+instead of downloading, and the pinned checksum is still the one it must
+match."
   (define (spec-field spec key)
     (let ((pair (assoc key (cdr spec))))
       (and pair (cdr pair))))
@@ -2289,10 +2340,24 @@ with a checksum is a (name . alist) pair in a list."
                                             (if (equal? archive "zip") "zip" "tar.gz"))))
                      (extract-dir (string-append work "/" (symbol->string name))))
                 (unless (and installed (file-executable? installed))
-                  (format #t "monitoring: downloading ~a~%" name)
-                  (let ((status (run-command (list "curl" "-fsSL" url "-o" archive-path))))
-                    (unless (zero? status)
-                      (error "monitoring download failed" name status)))
+                  (let ((carried (and cache-directory
+                                      (string-append
+                                       cache-directory "/monitoring/"
+                                       (symbol->string name)
+                                       (if (equal? archive "zip")
+                                           ".zip"
+                                           ".tar.gz")))))
+                    (if (and carried (file-exists? carried))
+                        (begin
+                          (format #t "monitoring: using the carried archive ~a~%"
+                                  carried)
+                          (copy-file-mode carried archive-path #o600))
+                        (begin
+                          (format #t "monitoring: downloading ~a~%" name)
+                          (let ((status (run-command
+                                         (list "curl" "-fsSL" url "-o" archive-path))))
+                            (unless (zero? status)
+                              (error "monitoring download failed" name status))))))
                   (let ((actual (sha256-of-file archive-path)))
                     (unless (equal? actual (string-downcase checksum))
                       (error "monitoring checksum mismatch" name actual checksum)))

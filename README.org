@@ -26,7 +26,9 @@ renders and builds an unattended provisioning ISO with ~void-mklive~.
 - Guile 3.0 or newer.
 - Root when applying; staging and rendering need no privileges.
 - Network access on first apply for ~xbps-install~ and the pinned monitoring
-  release archives.
+  release archives - unless the machine is installed from an offline medium
+  (~iso-offline?~, on in ~config.scm~), which carries them; then only the ISO
+  build itself needs the network.
 - A Storage Box reachable by SSH alias ~wolkenschlosslagerung~ and mounted at
   ~/mnt/wolkenschlosslagerung~ for the music library and off-site backups.
 
@@ -162,7 +164,7 @@ CI: ~void-mklive~ needs root and a root-capable Void build host.
 | Monitoring    | ~/etc/heks-vps/monitoring/*~, ~/etc/heks-vps/grafana/*~, pinned binaries, ~node_exporter~ on 9100, Prometheus, Loki, Grafana, Tempo, Alloy and alert rules/dashboards. |
 | Security      | ~/etc/cron.d/heks-vps-security~, ~/etc/heks-vps/jobs/security-audit.scm~, and a textfile metric contract for the CISA KEV and sshd checks. |
 | Host and apps | ~/etc/hostname~, ~/etc/hosts~, ~/etc/localtime~, ~/etc/locale.conf~ with locale activation, plus the wolk application repository list for ~heks-vps apps clone~. |
-| ISO           | ~heks-vps iso render~ and ~heks-vps iso build~ render and build a Void live ISO with an unattended Guile provisioning service; the medium carries ~guile~, ~nix~, the console tools and - with ~enable-guix?~ - the Guix binary archive, which the provisioner copies into the new system. |
+| ISO           | ~heks-vps iso render~ and ~heks-vps iso build~ render and build a Void live ISO with an unattended Guile provisioning service; the medium carries ~guile~, ~nix~, the console tools and - with ~enable-guix?~ - the Guix binary archive, which the provisioner copies into the new system.  With ~iso-offline?~ it also carries a local XBPS repository of the target's package closure, the tool and monitoring release archives and tarballs of the application checkouts, so the install needs no network; the target is installed with ~kernel-package~ (~linux-mainline~ in ~config.scm~) and the nonfree ~proprietary-packages~ (Void's nonfree repository enabled with ~void-repo-nonfree~). |
 | Logs          | Flat logs ~/var/log/heks-vps/<service>.log~, ~socklog-void~ system logs and logrotate files ~/etc/logrotate.d/heks-vps*~. |
 
 The implementation is split into small modules under ~src/heks-vps/~:
@@ -209,7 +211,8 @@ Edit ~config.scm~ in the checkout root.  It sets the parameters from
 settings are ~nginx-sites~, ~backup-projects~, the three usernames, the two
 domains, ~ssh-port~, ~minimal-nginx?~, ~enable-monitoring?~,
 ~install-monitoring-tarballs?~, the two store switches ~enable-nix?~ and
-~enable-guix?~ and the daemons that run in containers (~containerized-apps~).
+~enable-guix?~, the daemons that run in containers (~containerized-apps~),
+the installer's ~iso-offline?~, ~kernel-package~ and ~proprietary-packages~.
 See [[file:docs/configuration.org][docs/configuration.org]]
 for every setting, the CLI reference and environment variables.
 

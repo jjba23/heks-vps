@@ -1989,6 +1989,213 @@ prefix - is then tested over a local file: URL, with no network."
                 #:name "The mounted path is found once it appears")))
           (lambda () (remove-directory-tree base)))))))
 
+(define (offline-suite)
+  (suite "Offline medium"
+    #:concurrent? #f #:shuffle? #f
+    (test "A Carried Application Tarball Is Unpacked Instead of Cloned"
+      (let* ((directory (make-temporary-directory "heks-vps-app-tarball"))
+             (clone-root (string-append directory "/clone"))
+             (cache (string-append directory "/cache"))
+             (apps (string-append cache "/apps"))
+             (source (string-append directory "/source"))
+             (tarball (string-append apps "/demo.tar.gz")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p (string-append source "/.git"))
+            (core:write-file-atomic (string-append source "/README") "demo\n")
+            (core:mkdir-p apps)
+            (assert-equal #:expect 0
+              #:got (rt:run-command (list "tar" "-czf" tarball "-C" source "."))
+              #:name "The carried tarball is built")
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:clone-applications
+                       #:clone-root clone-root
+                       #:repositories
+                       (list (cons "demo" "https://invalid.example/demo.git"))
+                       #:log-file #f
+                       #:cache-directory cache))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The carried archive installs the checkout without a clone")
+              (assert-true
+               (file-exists? (string-append clone-root "/demo/trunk/README"))
+               #:name "The checkout is unpacked at the usual path")
+              (assert-true
+               (core:directory? (string-append clone-root "/demo/trunk/.git"))
+               #:name "With the .git the tarball carried")))
+          (lambda () (remove-directory-tree directory)))))
+    (test "Carried Downloads Are Verified Before They Are Renamed"
+      (let* ((base (make-temporary-directory "heks-vps-iso-downloads"))
+             (dest (string-append base "/tools"))
+             (content "archive bytes\n")
+             (digest (begin
+                       (core:mkdir-p base)
+                       (core:write-file-atomic (string-append base "/probe") content)
+                       (rt:sha256-of-file (string-append base "/probe"))))
+             (calls '())
+             (runner (lambda (argv)
+                       (set! calls (cons argv calls))
+                       (cond
+                        ((string=? (car argv) "curl")
+                         (core:write-file-atomic
+                          (cadr (member "--output" argv))
+                          content)
+                         0)
+                        (else 0))))
+             (entries (list (list "demo" "demo.tar.gz"
+                                  "https://example.org/demo.tar.gz" digest))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (parameterize ((current-output-port (open-output-string)))
+              (assert-equal #:expect 1
+                #:got (carry-verified-downloads! entries dest
+                                                #:command-runner runner)
+                #:name "The entry is carried"))
+            (assert-equal #:expect content
+              #:got (call-with-input-file (string-append dest "/demo.tar.gz")
+                      get-string-all)
+              #:name "The archive lands under its file name")
+            (set! calls '())
+            (parameterize ((current-output-port (open-output-string)))
+              (carry-verified-downloads! entries dest #:command-runner runner))
+            (assert-equal #:expect '() #:got calls
+              #:name "An archive already there with the right digest is not fetched again")
+            (let ((caught
+                   (catch #t
+                     (lambda ()
+                       (parameterize ((current-output-port (open-output-string)))
+                         (carry-verified-downloads!
+                          (list (list "bad" "bad.tar.gz"
+                                      "https://example.org/bad"
+                                      (make-string 64 #\0)))
+                          dest #:command-runner runner))
+                       #f)
+                     (lambda args args))))
+              (assert-true
+               (if (and caught
+                        (error-mentions? caught "does not match the pinned digest"))
+                   #t #f)
+               #:name "A download whose digest does not match is refused")
+              (assert-equal #:expect #f
+                #:got (file-exists? (string-append dest "/bad.tar.gz.part"))
+                #:name "And the bad partial file is deleted")))
+          (lambda () (remove-directory-tree base)))))
+    (test "The Offline XBPS Repository Is Built From a Fresh Root Closure"
+      (let* ((base (make-temporary-directory "heks-vps-iso-xbps-repo"))
+             (work (string-append base "/work"))
+             (dest (string-append base "/repo"))
+             (keys (string-append base "/keys"))
+             (calls '())
+             (runner (lambda (argv)
+                       (set! calls (cons argv calls))
+                       (cond
+                        ((string=? (basename (car argv)) "xbps-install")
+                         (let ((cache (cadr (member "-c" argv))))
+                           (core:mkdir-p cache)
+                           (core:write-file-atomic
+                            (string-append cache "/demo-1_1.x86_64.xbps")
+                            "pkg\n"))
+                         0)
+                        ((string=? (basename (car argv)) "xbps-rindex")
+                         (core:write-file-atomic
+                          (string-append (dirname (list-ref argv 2))
+                                         "/x86_64-repodata")
+                          "index\n")
+                         0)
+                        (else 0)))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p keys)
+            (core:write-file-atomic (string-append keys "/void.pub") "key\n")
+            (parameterize ((current-output-port (open-output-string))
+                           (current-error-port (open-output-string))
+                           (set:proprietary-packages '("nvidia")))
+              (assert-equal #:expect 1
+                #:got (carry-xbps-repository!
+                       #:destination dest #:work work
+                       #:repository "https://repo.example/current"
+                       #:kernel-package "linux-mainline"
+                       #:keys-directory keys
+                       #:command-runner runner)
+                #:name "The package closure is carried and indexed"))
+            (let ((install (find (lambda (argv)
+                                   (string=? (basename (car argv)) "xbps-install"))
+                                 calls)))
+              (assert-true
+               (if (and install (member "-D" install) (member "-i" install))
+                   #t #f)
+               #:name "The closure is resolved for an empty root, without installing")
+              (assert-true
+               (if (member "linux-mainline" install) #t #f)
+               #:name "The chosen kernel is in the closure")
+              (assert-true
+               (if (and (member "void-repo-nonfree" install)
+                        (member "nvidia" install))
+                   #t #f)
+               #:name "So are the nonfree packages and their repository package")
+              (let ((nonfree?
+                     (let loop ((rest install))
+                       (cond
+                        ((or (null? rest) (null? (cdr rest))) #f)
+                        ((and (string=? (car rest) "-R")
+                              (string=? (cadr rest)
+                                        "https://repo.example/current/nonfree"))
+                         #t)
+                        (else (loop (cdr rest)))))))
+                (assert-true (if nonfree? #t #f)
+                  #:name "The nonfree repository is asked beside the configured one"))
+              (assert-true
+               (if (member "base-system" install) #t #f)
+               #:name "The base system is part of it")
+              (assert-true (file-exists? (string-append dest "/x86_64-repodata"))
+                #:name "The directory is indexed as a local repository")))
+          (lambda () (remove-directory-tree base)))))
+    (test "Application Checkouts Are Carried as Shallow Tarballs"
+      (let* ((base (make-temporary-directory "heks-vps-iso-apps"))
+             (dest (string-append base "/apps"))
+             (work (string-append base "/work"))
+             (calls '())
+             (runner (lambda (argv)
+                       (set! calls (cons argv calls))
+                       (cond
+                        ((string=? (car argv) "git")
+                         (let ((destination (last argv)))
+                           (if (string-contains destination "two")
+                               1
+                               (begin
+                                 (core:mkdir-p destination)
+                                 (core:write-file-atomic
+                                  (string-append destination "/README") "one\n")
+                                 0))))
+                        ((string=? (car argv) "tar") (rt:run-command argv))
+                        (else 0)))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (parameterize ((current-output-port (open-output-string))
+                           (current-error-port (open-output-string)))
+              (assert-equal #:expect 1
+                #:got (carry-app-checkouts!
+                       (list (cons "one" "https://example.org/one.git")
+                             (cons "two" "https://example.org/two.git"))
+                       dest #:work work #:command-runner runner)
+                #:name "The checkout that clones is carried, the one that fails is skipped"))
+            (assert-true (file-exists? (string-append dest "/one.tar.gz"))
+              #:name "A tarball is written for the checkout")
+            (assert-equal #:expect #f
+              #:got (file-exists? (string-append dest "/two.tar.gz"))
+              #:name "A failed clone leaves no tarball")
+            (let ((clone (find (lambda (argv) (string=? (car argv) "git")) calls)))
+              (assert-true (if (member "--depth" clone) #t #f)
+                #:name "The carried clone is shallow")))
+          (lambda () (remove-directory-tree base)))))))
+
 (define (spec)
   (veritas-run #:concurrent? #f #:shuffle? #f
     (ownership-suite)
@@ -1997,6 +2204,7 @@ prefix - is then tested over a local file: URL, with no network."
     (iso-suite)
     (certbot-suite)
     (tools-suite)
-    (mount-suite)))
+    (mount-suite)
+    (offline-suite)))
 
 ;;; root-paths-spec.scm ends here

@@ -22,6 +22,9 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~application-repositories~ | the 28 wolk repositories | The ~(name . url)~ list ~heks-vps apps clone~ clones into ~<clone-root>/<name>/trunk~.  Each project is cloned from GitHub (~https://github.com/jjba23/<name>.git~); the five not mirrored there (~codeberg-only-projects~) stay on Codeberg. |
 | ~ssh-authorized-keys~ | ~'()~ | Public SSH keys installed for root and the admin account by the ISO. |
 | ~iso-ssh-key-files~ | ~'()~ | Files holding public keys the ISO installs for root and the admin account.  ~iso render~ and ~iso build~ read them, so ~sudo maak iso-build~ needs no ~--ssh-key~; a missing file is reported and skipped. |
+| ~iso-offline?~ | ~#f~ | When true, ~iso build~ carries everything the install needs - a local XBPS repository of the target's package closure, the collection tool and monitoring release archives, and tarballs of the application checkouts - so a machine with no network is provisioned to the end.  The medium is several gigabytes larger and the build downloads all of it first. |
+| ~kernel-package~ | ~linux~ | The kernel installed on the target.  ~linux~ is Void's stable-series metapackage (6.18); ~linux-mainline~ is the metapackage that follows the newest mainline kernel (7.3). |
+| ~proprietary-packages~ | ~'()~ | Packages from Void's nonfree repository installed on the target (for example ~nvidia~, ~broadcom-wl-dkms~, ~linux-firmware-nvidia~).  A non-empty list also installs ~void-repo-nonfree~, which enables the nonfree repository in the target's xbps.d for later upgrades, and resolves the offline repository's closure with that repository. |
 | ~iso-repository~ | ~https://repo-default.voidlinux.org/current~ | XBPS repository used by the ISO build and target install.  Void's CDN and regional mirrors are usually faster from a VPS: ~https://repo-fastly.voidlinux.org/current~, ~https://repo-de.voidlinux.org/current~, ~https://repo-fi.voidlinux.org/current~; ~--repository URL~ overrides it for one build. |
 | ~iso-target-disk~ | ~auto~ | Target disk for the ISO provisioning, or a device path such as ~/dev/sda~. |
 | ~iso-after-action~ | ~reboot~ | ISO action after install: ~reboot~, ~poweroff~ or ~none~. |
@@ -110,6 +113,7 @@ backup/prune jobs, and the list drives the GFS retention run.
 | ~HEKS_VPS_GFS_ROOT~ | Overrides the GFS root directory for ~heks-vps gfs~. |
 | ~HEKS_VPS_STORAGE_BOX~ | Overrides the Storage Box SSH alias for GFS runs. |
 | ~HEKS_VPS_GFS_MARKER_DIRECTORY~ | Overrides where the GFS marker/last-success stamp is written. |
+| ~HEKS_VPS_XBPS_REPOSITORY~ | Set by the provisioner inside the target's chroot when the medium carries an offline repository (~/var/cache/heks-vps/xbps~): ~install-packages-argv~ then runs ~xbps-install -i -R DIR~, reading only the carried repository.  Unset on a normal host, where xbps.d names the remote repository. |
 
 * CLI reference
 

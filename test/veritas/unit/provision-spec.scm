@@ -501,6 +501,88 @@ BODY is extra shell text run after the argv is recorded."
                 #:got (file-exists?
                        (string-append root "/etc/heks-vps/installed"))
                 #:name "A failed install does not write the installed marker")))
+          (lambda () (remove-directory-tree base)))))
+    (test "The Provision Config Carries Kernel and Offline Mode"
+      (let ((config (parse-provision-conf
+                     (let ((path (string-append
+                                  (make-temporary-directory "heks-vps-provision-conf")
+                                  "/provision.conf")))
+                       (core:write-file-atomic
+                        path
+                        (provision-config-text #:target-disk "auto"
+                                               #:after-action 'reboot
+                                               #:admin-user "joe"
+                                               #:repository "https://repo.example/current"
+                                               #:kernel-package "linux-mainline"
+                                               #:offline? #t))
+                       path))))
+        (assert-equal #:expect "linux-mainline"
+          #:got (cdr (assoc "kernel" config))
+          #:name "The kernel package is recorded")
+        (assert-equal #:expect "1"
+          #:got (cdr (assoc "offline" config))
+          #:name "Offline mode is recorded")))
+    (test "The Target Kernel and the Offline Repository Reach xbps-install"
+      (let* ((base (make-temporary-directory "heks-vps-provision-offline"))
+             (bin (string-append base "/bin"))
+             (target (string-append base "/target"))
+             (repo (string-append base "/repo"))
+             (log (string-append base "/log")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p bin)
+            (core:mkdir-p repo)
+            (core:write-file-atomic log "")
+            (write-stub! bin "xbps-install" "")
+            (let ((config (list (cons "repository" "https://repo.example/current")
+                                (cons "kernel" "linux-mainline")
+                                (cons "offline" "1"))))
+              (with-live-environment bin log
+                (lambda ()
+                  ((@@ (heks-vps provision) install-target-system!)
+                   target config #f (string-append base "/disk")
+                   #:xbps-install (string-append bin "/xbps-install")
+                   #:local-repository repo))))
+            (let ((calls (read-text log)))
+              (assert-true
+               (contains? calls
+                          (format #f "-r ~a -R ~a -i base-system linux-mainline dracut grub guile"
+                                  target repo))
+               #:name "The offline install reads the carried repository, ignores xbps.d and installs the chosen kernel")
+              (assert-equal #:expect #f
+                #:got (contains? calls "grub-x86_64-efi")
+                #:name "A BIOS target does not install the UEFI GRUB")
+              (assert-equal #:expect "repository=https://repo.example/current\n"
+                #:got (read-text (string-append target "/etc/xbps.d/00-repository-main.conf"))
+                #:name "The target still names the remote repository for its upgrades")))
+          (lambda () (remove-directory-tree base)))))
+    (test "Carried Directories Are Copied Into the Target Cache"
+      (let* ((base (make-temporary-directory "heks-vps-provision-carried"))
+             (source (string-append base "/live"))
+             (target (string-append base "/target")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p (string-append source "/xbps"))
+            (core:write-file-atomic
+             (string-append source "/xbps/x86_64-repodata") "index\n")
+            (core:mkdir-p (string-append source "/tools"))
+            (core:write-file-atomic
+             (string-append source "/tools/maak.tar.gz") "tool\n")
+            (copy-carried-directories! target #:source-root source)
+            (assert-true
+             (file-exists?
+              (string-append target "/var/cache/heks-vps/xbps/x86_64-repodata"))
+             #:name "The local repository lands in the target's cache")
+            (assert-true
+             (file-exists?
+              (string-append target "/var/cache/heks-vps/tools/maak.tar.gz"))
+             #:name "The tool archives land in the target's cache")
+            (assert-equal #:expect #f
+              #:got (file-exists?
+                     (string-append target "/var/cache/heks-vps/apps"))
+              #:name "A directory the medium did not carry is not invented"))
           (lambda () (remove-directory-tree base)))))))
 
 (define (spec)

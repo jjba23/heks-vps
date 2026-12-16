@@ -604,7 +604,11 @@
                             (string-append root "/heks-vps/provision.conf")
                             get-string-all)))
                 (assert-true (contains? conf "after_action=poweroff")
-                  #:name "The after action is rendered into the ISO"))
+                  #:name "The after action is rendered into the ISO")
+                (assert-true (contains? conf "kernel=linux")
+                  #:name "The kernel is rendered into the ISO")
+                (assert-equal #:expect #f #:got (contains? conf "offline=1")
+                  #:name "Offline mode is off unless the setting asks for it"))
               (let ((keys (call-with-input-file
                             (string-append root "/heks-vps/authorized_keys")
                             get-string-all)))
@@ -718,6 +722,22 @@
            (canonicalize-path (string-append (iso-source-directory) "/../.."))
            "/" (grub-background-source)))
          #:name "The checkout carries the picture the theme and the medium draw")))
+    (test "The ISO Carries the Chosen Kernel and Offline Mode"
+      (let ((root (make-temporary-directory "heks-vps-iso-offline-conf")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (parameterize ((set:kernel-package "linux-mainline")
+                           (set:iso-offline? #t))
+              (render-iso root #:target-disk "auto" #:after-action 'reboot)
+              (let ((conf (call-with-input-file
+                              (string-append root "/heks-vps/provision.conf")
+                            get-string-all)))
+                (assert-true (contains? conf "kernel=linux-mainline")
+                  #:name "The chosen kernel is written for the provisioner")
+                (assert-true (contains? conf "offline=1")
+                  #:name "Offline mode is written for the provisioner"))))
+          (lambda () (remove-directory-tree root)))))
     (test "Configured SSH Key Files Reach the Medium"
       (let* ((directory (make-temporary-directory "heks-vps-iso-keys"))
              (key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIConfiguredKey wolk@example")
@@ -1181,6 +1201,32 @@
           #:name "and does not carry it when `enable-nix?' is off")
         (assert-equal #:expect #f #:got (if (member "gcc" live) #t #f)
           #:name "The live medium does not carry the development toolchain")))
+    (test "The Nonfree Packages Carry Their Repository and the Local One Wins"
+      (assert-equal #:expect '() #:got (proprietary-package-list)
+        #:name "With no nonfree packages asked for, the list is empty")
+      (parameterize ((set:proprietary-packages '("nvidia")))
+        (let ((packages (system-packages)))
+          (assert-true (if (member "void-repo-nonfree" packages) #t #f)
+            #:name "A nonfree package brings void-repo-nonfree with it")
+          (assert-true (if (member "nvidia" packages) #t #f)
+            #:name "And the package itself is in the system list")))
+      (let ((old (getenv "HEKS_VPS_XBPS_REPOSITORY")))
+        (dynamic-wind
+          (lambda () (unsetenv "HEKS_VPS_XBPS_REPOSITORY"))
+          (lambda ()
+            (assert-equal #:expect '("xbps-install" "-S" "--yes")
+              #:got (list-head (install-packages-argv) 3)
+              #:name "Without a carried repository the argv is unchanged")
+            (setenv "HEKS_VPS_XBPS_REPOSITORY" "/var/cache/heks-vps/xbps")
+            (assert-equal
+              #:expect '("xbps-install" "-S" "--yes" "-i" "-R"
+                         "/var/cache/heks-vps/xbps")
+              #:got (list-head (install-packages-argv) 6)
+              #:name "With one, xbps reads only it and ignores xbps.d"))
+          (lambda ()
+            (if old
+                (setenv "HEKS_VPS_XBPS_REPOSITORY" old)
+                (unsetenv "HEKS_VPS_XBPS_REPOSITORY"))))))
     (test "The Live Medium Carries the Guix Archive"
       (let* ((directory (make-temporary-directory "heks-vps-guix-archive"))
              (archive (string-append directory "/downloaded.tar.xz")))
