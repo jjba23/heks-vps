@@ -4,6 +4,18 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.6.0 — 2026-12-16
+- Everything here was found by building the ISO and running the unattended install in a VM for the first time.
+
+- **The unattended install reached a real machine, and its bugs are fixed.**  A Void live VM built the ISO with `void-mklive` (1.45 GB, carrying `nix` and the Guix archive), and a second VM booted it and provisioned a 30 GB disk.  The run stopped in three places, each a fix here:
+  - `xbps-install` in the target failed with `Package 'emacs-nox' not found in repository pool` - Void ships `emacs` (the terminal build) and `emacs-x11`, and `emacs-nox` was never in the repository.  First time anything had asked a real repository for the list; every other name in it is checked now.
+  - `git clone` in `clone-applications` had no stall guard and sat on one repository for half an hour.  It now passes `-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60`: a transfer that stops answering fails after a minute and the install moves to the next repository.
+  - `install-guix` ran `guix archive --authorize` with Guile's auto-compilation on, so the store's Guile sources were compiled book by book - twenty minutes of warnings for four lines of work.  The job sets `GUILE_AUTO_COMPILE=0`.
+- **What the run proved.**  The target got the base system, `apply` installed the whole package list (329 packages), `install-tools` installed maak 1.6.11, sift 1.46.5, mutastructura 0.9.28 and bewaking 3.0.1, `install-guix` unpacked the archive the medium carried (`/var/cache/heks-vps/guix-binary-1.5.0.x86_64-linux.tar.xz`), `/gnu/store` and `/var/guix/db/db.sqlite` appeared with `guix`/`guix-daemon` linked into `/usr/local/bin`, `/etc/profile.d/heks-vps-guix.sh` was written, Nix's store and `/etc/nix/nix.conf` were in place, and `guix-daemon`, `nix-daemon`, `sshd`, `nginx` and the rest were enabled in `/etc/runit/runsvdir/default`.
+- **A serial console on the live medium.**  The medium booted with the VGA console alone, so on the machines it is for - a VPS with no screen - a failed install said nothing anyone could see.  The kernel command line is now `console=tty0 console=ttyS0,115200 heks.auto=1`; that is how the run above was watched.
+- **The repository the install is given is the repository the install uses.**  `provision.conf`'s `repository` was used for the chroot's base install and then forgotten: `apply` ran `xbps-install` inside the new system, which reads `/etc/xbps.d` and so reached for the distribution's default mirror.  `install-target-system!` writes `/etc/xbps.d/00-repository-main.conf` in the target now.
+- **Build failures read as sentences.**  `iso build` with `enable-guix?` and no `curl` on the build host ended in a Guile backtrace; it now says what is missing, and the CLI reports a build failure as one line.  The ISO documentation lists the host tools a build needs.
+
 * v3.5.1 — 2026-12-15
 - This release supersedes v3.5.0, which was cut and withdrawn within minutes: its CI failed on the staging check, because with `enable-guix?` on in `config.scm` the Guix `/etc/profile.d` snippet entered the install plan as a `.sh` file. Void's `/etc/profile` sources `/etc/profile.d/*.sh` and nothing else, so the file cannot be named out of the way - the installer job writes it on the host now, from the same text `(heks-vps stores)` renders into the job. The staged tree is Guile again, and the snippet is re-applied on every apply.
 
