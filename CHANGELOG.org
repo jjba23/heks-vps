@@ -4,6 +4,17 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.10.1 — 2026-12-16
+- *The documentation is proper Org mode now.*  The README, the changelog and the pages under docs/ were written in markdown idioms that an Org parser renders as literal characters or misreads.  They are Org's own markup now:
+  - inline code and paths use Org's delimiters (a tilde, or an equals sign where the text itself holds a tilde) instead of markdown backticks, which Org exported as visible backticks - 1552 spans across the nine files;
+  - bold is a single asterisk around a phrase rather than markdown's double one, which Org nested into a bold inside a bold (and which org-lint flagged as a possibly misplaced heading);
+  - the README's ISO row no longer holds a raw vertical bar inside a table cell - it split the row into three columns and broke the table - so every README table now has the same cell count on every row;
+  - the slash-joined code spans (DOCKER_HOST/CONTAINER_HOST, guix/guix-daemon, /etc/subuid and /etc/subgid, postmaster/joe, minecraft/25565) read as prose, because Org does not close an emphasis span before a slash;
+  - three code spans that wrapped across lines (the provisioning log line in docs/iso.org, the experimental-features line in docs/operations.org, the guile command in docs/testing.org) were reflowed onto one line: Org does not parse an emphasis span across a newline;
+  - the two phrases where a tilde meant "about" are written out (about 1.5 GiB), so the tilde is only ever a code delimiter;
+  - docs/operations.org says the image job runs hourly at minute 12 in both places (one still said 15), and the application daemons sentence is tidied.
+- *Verified with Emacs' own Org.*  org-lint reports nothing on all nine files, each one exports to HTML with ox-html, every file: and internal link points at something that exists, and no exported page has a literal tilde, equals sign or backtick left in its text.
+
 * v3.10.0 — 2026-12-16
 - *Nix and Guix are collected every night, and collected completely.*  The two stores are what builds and CI/CD run from - nothing this server serves is started out of ~/nix~ or ~/gnu~ - so a generation kept "just in case" is only disk:
   - ~nix-gc~ runs daily at 03:30: ~nix-collect-garbage -d~ deletes every generation of every profile except the current one and collects the paths they held, ~nix-store --optimise~ hard-links identical files, and build logs under ~/nix/var/log/nix/drvs~ older than ~default-clean-days~ (7) are removed.
