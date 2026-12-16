@@ -39,14 +39,24 @@ serial console is for the machine this medium is for: a VPS answers on a
 serial port and nothing else, and without one the first thing a failed install
 has to say - why it failed - is a line nobody can see.
 
-Both consoles get the log, and each line once.  The kernel prints to every
-console it was given, but it hands ~/dev/console~ to the *last* of them - here
-~ttyS0~ - and that is where the runit service's own output goes, so a medium
-booted on a machine with a screen showed the plain Void login prompt and
-nothing of the install.  The provisioning service therefore writes every line
-it logs to each console the command line names: the VGA screen of a machine
-that has one, and the serial port of the VPS (see ~console-devices~ in
-~(heks-vps provision)~).
+Both consoles get the log, and each line once, and so does everything the
+commands the install runs print.  The kernel prints to every console it was
+given, but it hands ~/dev/console~ to the *last* of them - here ~ttyS0~ - and
+the service's own standard error reaches no console at all: Void's
+~/etc/runit/2~ hands runsvdir the readproctitle log (~log: ...~), and runit
+gives the services runsvdir's standard error, so everything the provisioning
+service wrote to stderr - its own log lines and each failing command's reason
+with them - went into a few hundred bytes runsvdir keeps in a process title
+for ~ps~.  A medium on a VM with a screen showed the install, and when the
+base ~xbps-install~ exited 1 the sentence that said why was in that process
+title and not on the screen.  The provisioning service therefore writes every
+line it logs to each console the command line names - the VGA screen of a
+machine that has one and the serial port of the VPS (see ~console-devices~ in
+~(heks-vps provision)~) - and runs each command with its standard output and
+standard error on a pipe it reads and logs: what a command says is shown and
+saved like the log itself (see ~run-command-with-output~).  A console that
+standard error already is is left out of the list, so a person running the
+service by hand on a serial login reads every line once.
 
 * The boot menu
 
@@ -253,9 +263,13 @@ is given; it is always kept when the build fails.
 
 * What the live service does
 
-1. Waits for a default network route (DHCP is enabled on the live image) -
-   unless the medium carries the offline payload (~offline=1~ in
-   ~provision.conf~), in which case no route is waited for or needed.
+1. Waits for a default network route (DHCP is enabled on the live image) and
+   for the repository's host name to resolve: the live image has no
+   ~/etc/resolv.conf~ of its own until dhcpcd writes one, which can be after
+   the route appears, so a name asked for the instant the route is there can
+   fail with no resolver yet - unless the medium carries the offline payload
+   (~offline=1~ in ~provision.conf~), in which case neither is waited for or
+   needed.
 2. Picks the target disk or uses the configured device.  If the disk already
    has ~/etc/heks-vps/installed~, it does not erase it; it logs a message and
    powers off.  Set ~HEKS_VPS_FORCE=1~ in the live environment to reinstall
@@ -289,9 +303,10 @@ is given; it is always kept when the build fails.
    ~grub-mkconfig~ (with a removable EFI fallback).
 10. Writes ~/etc/heks-vps/installed~ and reboots or powers off.
 
-If a step fails, the log is written to ~/var/log/heks-vps-provision.log~ and
-to every console the kernel command line names; the live system stays up for
-inspection.
+If a step fails, the log - with what the failing command printed - is written
+to ~/var/log/heks-vps-provision.log~ and to every console the kernel command
+line names, and the failure line is the error's own sentence; the live system
+stays up for inspection.
 
 * Notes and limits
 

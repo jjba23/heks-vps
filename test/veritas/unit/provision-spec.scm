@@ -207,32 +207,143 @@ BODY is extra shell text run after the argv is recorded."
           (lambda () #t)
           (lambda ()
             (let* ((cmdline (string-append base "/cmdline"))
-                   (devices (lambda (text)
-                              (core:write-file-atomic cmdline text #:mode #o644)
-                              ((@@ (heks-vps provision) console-devices)
-                               #:cmdline-file cmdline))))
+                   ;; A regular file is no console, so nothing is left out for
+                   ;; being what standard error is.
+                   (stderr-file (string-append base "/stderr"))
+                   (devices
+                    (lambda (text . error-device)
+                      (core:write-file-atomic cmdline text #:mode #o644)
+                      (apply (@@ (heks-vps provision) console-devices)
+                             #:cmdline-file cmdline
+                             (if (null? error-device)
+                                 (list #:error-device stderr-file)
+                                 error-device)))))
+              (core:write-file-atomic stderr-file "" #:mode #o644)
               (assert-equal
-                #:expect '("/dev/tty0")
+                #:expect '("/dev/tty0" "/dev/ttyS0")
                 #:got (devices (string-append
                                 "BOOT_IMAGE=/boot/vmlinuz ro "
                                 "console=tty0 console=ttyS0,115200 heks.auto=1\n"))
-                #:name "The VGA console is written to beside the serial /dev/console is")
-              (assert-equal #:expect '()
+                #:name "Both the VGA console and the serial one are written to")
+              (assert-equal #:expect '("/dev/ttyS0")
                 #:got (devices "ro console=ttyS0,115200 heks.auto=1\n")
-                #:name "A single console is /dev/console already and gets no second line")
+                #:name "A single console is written to explicitly")
               (assert-equal #:expect '()
                 #:got (devices "heks.auto=1\n")
-                #:name "A command line with no console keeps /dev/console alone")
-              (assert-equal #:expect '()
+                #:name "A command line with no console has none to write to")
+              (assert-equal #:expect '("/dev/ttyS0")
                 #:got (devices "console=ttyS0,115200 console=ttyS0,9600\n")
                 #:name "The same console named twice is written to once")
-              (assert-equal #:expect '("/dev/ttyS0")
+              (assert-equal #:expect '("/dev/ttyS0" "/dev/tty0")
                 #:got (devices "console=ttyS0 console=tty0\n")
-                #:name "Whichever console is last is the one /dev/console is")
+                #:name "Every console is kept, in the order the kernel was given them")
               (assert-equal #:expect '("/dev/ttyS1")
-                #:got (devices "console=/dev/ttyS1 console=tty0\n")
+                #:got (devices "console=tty0 console=/dev/ttyS1\n"
+                               #:error-device "/dev/tty0")
+                #:name "The console standard error already is is left out")
+              (assert-equal #:expect '()
+                #:got (devices "console=null\n" #:error-device "/dev/null")
+                #:name "A console whose device is standard error's gets no second line")
+              (assert-equal #:expect '("/dev/ttyS1")
+                #:got (devices "console=/dev/ttyS1\n")
                 #:name "A console named by its path is used as it is")))
           (lambda () (remove-directory-tree base)))))
+    (test "A Command's Output Reaches the Log and Its Exit Status Comes Back"
+      (let* ((module (resolve-module '(heks-vps provision)))
+             (original (module-ref module 'log-line))
+             (lines '()))
+        (dynamic-wind
+          (lambda ()
+            (module-set! module 'log-line
+                         (lambda (template . args)
+                           (set! lines (cons (apply format #f template args)
+                                             lines)))))
+          (lambda ()
+            (let ((run (@@ (heks-vps provision) run-command-with-output))
+                  (base (make-temporary-directory "heks-vps-command-output")))
+              (dynamic-wind
+                (lambda () #t)
+                (lambda ()
+                  (let ((status (run (list "echo" "out-line"))))
+                    (assert-equal #:expect 0 #:got status
+                      #:name "A command that succeeds returns 0")
+                    (assert-true (if (member "out-line" lines) #t #f)
+                      #:name "Its standard output goes through the log"))
+                  (set! lines '())
+                  (let ((status (run (list "ls" "/heks-vps-no-such-file"))))
+                    (assert-true (> status 0)
+                      #:name "A command that fails returns its exit status")
+                    (assert-true
+                     (if (any (lambda (line)
+                                (string-contains line "heks-vps-no-such-file"))
+                              lines)
+                         #t
+                         #f)
+                     #:name "Its standard error, where the reason is written, is logged too"))
+                  (set! lines '())
+                  (let ((status (run (list "cat") #:script "script-line\n")))
+                    (assert-equal #:expect 0 #:got status
+                      #:name "A script reaches the command on a pipe")
+                    (assert-true (if (member "script-line" lines) #t #f)
+                      #:name "What the command read from its script is logged"))
+                  (set! lines '())
+                  (let ((input (string-append base "/input")))
+                    (core:write-file-atomic input "file-line\n" #:mode #o644)
+                    (let ((status (run (list "cat") #:input input)))
+                      (assert-equal #:expect 0 #:got status
+                        #:name "An input file reaches the command's standard input")
+                      (assert-true (if (member "file-line" lines) #t #f)
+                        #:name "What the command read from the file is logged")))
+                  (set! lines '())
+                  (let ((status (run (list "seq" "1" "20000"))))
+                    (assert-equal #:expect 0 #:got status
+                      #:name "More output than a pipe holds does not deadlock")
+                    (assert-equal #:expect 20000 #:got (length lines)
+                      #:name "Every line of the long output is logged")))
+                (lambda () (remove-directory-tree base)))))
+          (lambda ()
+            (module-set! module 'log-line original)))))
+    (test "A Failure Is Logged As a Sentence, Not As an Error Object"
+      (let ((describe (@@ (heks-vps provision) describe-failure)))
+        (assert-equal
+          #:expect "provision: command failed (exit 1): /usr/bin/xbps-install"
+          #:got (describe 'misc-error
+                          (list #f "~A"
+                                '("provision: command failed (exit 1): /usr/bin/xbps-install")
+                                #f))
+          #:name "A message raised with error is formatted as its own text")
+        (assert-equal
+          #:expect "provision: xbps exited 1"
+          #:got (describe 'misc-error
+                          (list #f "~A ~S" '("provision: xbps exited" 1) #f))
+          #:name "A message raised with arguments keeps its arguments")
+        (assert-true
+         (string? (describe 'wrong-type-arg (list "x")))
+         #:name "Another kind of failure still prints something readable")))
+    (test "The Repository Host Is Read From Its URL"
+      (let ((host (@@ (heks-vps provision) repository-host)))
+        (assert-equal #:expect "repo-default.voidlinux.org"
+          #:got (host "https://repo-default.voidlinux.org/current")
+          #:name "The host of a repository URL stands before the path")
+        (assert-equal #:expect "repo.example"
+          #:got (host "http://repo.example:8080/current")
+          #:name "A port is not part of the host")
+        (assert-equal #:expect "repo.example"
+          #:got (host "https://repo.example")
+          #:name "A URL with no path still has a host")
+        (assert-equal #:expect "::1"
+          #:got (host "https://[::1]:8080/current")
+          #:name "A bracketed IPv6 address is the host without its brackets")
+        (assert-equal #:expect #f
+          #:got (host "/heks-vps/xbps")
+          #:name "A directory path has no host to resolve")))
+    (test "A Repository Name Is Resolved Before xbps Asks For It"
+      (let ((resolves (@@ (heks-vps provision) host-resolves?)))
+        (assert-true (resolves "localhost")
+          #:name "A name the system knows resolves")
+        (assert-equal #:expect #f
+          #:got (resolves "heks-vps-no-such-host.invalid")
+          #:name "A name nothing knows does not resolve")))
     (test "An Unthemed GRUB Is What a Checkout Without the Picture Gets"
       (let ((base (make-temporary-directory "heks-vps-grub-theme")))
         (dynamic-wind

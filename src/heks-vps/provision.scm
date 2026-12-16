@@ -26,6 +26,7 @@
   #:use-module (ice-9 format)
   #:use-module (ice-9 ftw)
   #:use-module (ice-9 optargs)
+  #:use-module (ice-9 rdelim)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-11)
   #:use-module (srfi srfi-13)
@@ -60,41 +61,67 @@ before it; a value that is already a path is kept as it is."
      ((string-prefix? "/" device) device)
      (else (string-append "/dev/" device)))))
 
-(define* (console-devices #:key (cmdline-file "/proc/cmdline"))
+(define (char-device-rdev path)
+  "Return PATH's device number when it is a character device, else #f.
+
+The number is what says two paths are the same console: `/dev/ttyS0' and a
+standard error opened on that port compare equal however each was opened,
+and a pipe or a regular file - which no console ever is - has none."
+  (catch #t
+    (lambda ()
+      (let ((info (stat path)))
+        (and (eq? (stat:type info) 'char-special)
+             (stat:rdev info))))
+    (lambda args #f)))
+
+(define* (console-devices #:key (cmdline-file "/proc/cmdline")
+                          (error-device "/proc/self/fd/2"))
   "Return the consoles the provisioning log is written to, beside stderr.
 
-The kernel gives `/dev/console' to the *last* `console=' on its command
-line and to nothing else, and the runit service that provisions the machine
-writes to `/dev/console' through its standard error.  The live medium boots
-with `console=tty0 console=ttyS0,115200 heks.auto=1' - the VGA console for a
-machine with a screen, the serial port for the VPS - so every line the
-install said went to ttyS0: on a VM with a screen the install was invisible
-and the boot looked like a plain Void login prompt.
+The live medium boots with `console=tty0 console=ttyS0,115200 heks.auto=1': the
+VGA console of a machine with a screen and the serial port of the VPS this
+medium is for.  Every console the kernel command line names gets the log, and
+stderr gets it beside them - except a console that stderr already is, so a
+person running the service by hand on a serial login reads every line once.
 
-So the log goes to every console the command line names, and this is the
-list of them that standard error does not already write to: every one but
-the last, which is `/dev/console'.  Each console gets each line once - the
-screen of a machine with one, and the serial port of the VPS it is for -
-and a system started with one `console=' or none has nothing to add.
+This is deliberately not the set the kernel gives `/dev/console' to, which is
+only the last of them, and it is not the set stderr reaches either.  On the
+medium /etc/runit/2 hands runsvdir the readproctitle log (`log: ...'), and
+runit gives the services runsvdir's standard error: everything the
+provisioning service wrote to stderr - its own log lines and every command's
+error messages, the base install's xbps-install failure among them - went
+into the few hundred bytes runsvdir keeps in a process title for ps(1), and
+reached no console at all.  That is why the running install showed the
+command that failed and never why.  So every console is written to
+explicitly.  ERROR-DEVICE is where stderr is read from (`/proc/self/fd/2'), so
+a spec can hand over a path of its own; a console whose device number is
+stderr's own is left out of the list.
 
 The command line is read from CMDLINE-FILE, which is the kernel's own on a
 booted system and a file a spec can hand over."
   (let* ((named (filter-map
-                 (lambda (word)
-                   (and (string-prefix? "console=" word)
-                        (console-device (substring word (string-length "console=")))))
+                 (lambda (raw)
+                   ;; The kernel command line is a file ending in a newline;
+                   ;; the last word carries it until it is trimmed off.
+                   (let ((word (string-trim-both raw)))
+                     (and (string-prefix? "console=" word)
+                          (console-device
+                           (substring word (string-length "console="))))))
                  (string-split (or (rt:read-file-safe cmdline-file) "") #\space)))
-         (preferred (and (pair? named) (last named))))
-    (delete preferred (delete-duplicates named))))
+         (stderr-rdev (char-device-rdev error-device)))
+    (delete-duplicates
+     (filter (lambda (device)
+               (not (and stderr-rdev
+                         (equal? (char-device-rdev device) stderr-rdev))))
+             named))))
 
 (define (log-line template . args)
-  "Write one line of the provisioning log to the file and every console.
+  "Write one line of the provisioning log to the file, stderr and every console.
 
 The file is what a machine left running for inspection is read from; the
-consoles are what a person watching the boot sees.  Standard error already
-reaches /dev/console - the kernel's preferred console, and where a person
-running the service by hand reads it - which is the one `console-devices'
-leaves out, so no console gets a line twice."
+consoles are what a person watching the boot sees.  Standard error is written
+to as well - a job's log, a person running the service by hand - and is not
+where a console is expected to get its lines: see `console-devices'."
   (let ((text (string-append (apply format #f template args) "\n")))
     (display text (current-error-port))
     (force-output (current-error-port))
@@ -210,6 +237,103 @@ offline=~a
 
 ;;; ====== Running commands ======
 
+(define (read-output-piece port)
+  "Read one line of a command's output, ending at a newline or a carriage return.
+
+Progress meters - xbps's, curl's - redraw the line they are on with a
+carriage return instead of ending it, so a reader that waited for a newline
+would show nothing of a long download until it was done.  A carriage return
+ends a piece here too, and the empty pieces an update leaves behind - the
+newline after the last redraw - are dropped."
+  (let loop ((chars '()))
+    (let ((c (read-char port)))
+      (cond
+       ((eof-object? c)
+        (if (null? chars) c (list->string (reverse chars))))
+       ((memv c '(#\newline #\return))
+        (if (null? chars) (loop chars) (list->string (reverse chars))))
+       (else (loop (cons c chars)))))))
+
+(define (emit-output! port)
+  "Write every line PORT yields through `log-line'."
+  (let loop ()
+    (let ((piece (read-output-piece port)))
+      (unless (eof-object? piece)
+        (when (> (string-length piece) 0)
+          (log-line "~a" piece))
+        (loop)))))
+
+(define* (run-command-with-output argv #:key input script)
+  "Run ARGV with its standard output and standard error going through the log.
+
+The child's standard output and standard error both go to a pipe this process
+reads and writes through `log-line' - the log file and every console the
+kernel was given.  Nothing of what a command says is left on the service's
+standard error, which on the medium is runsvdir's readproctitle log and not a
+console: that is where the base install's xbps-install wrote why it exited 1,
+a sentence invisible on the screen and gone.
+
+The child's standard input is the SCRIPT text read from a pipe, or the INPUT
+file, or the inherited input; there is no shell between here and ARGV.
+Returns the child's exit status."
+  (let* ((out (pipe))
+         (out-read (car out))
+         (out-write (cdr out))
+         (in (and script (pipe)))
+         (in-read (and in (car in)))
+         (in-write (and in (cdr in)))
+         (input-fd (and input (open-fdes input O_RDONLY)))
+         (out-fd (fileno out-write))
+         (in-fd (and in-read (fileno in-read))))
+    ;; What this process has buffered would be written a second time by the
+    ;; child, which inherits the buffers with the fork.
+    (force-output (current-output-port))
+    (force-output (current-error-port))
+    (let ((pid (primitive-fork)))
+      (if (zero? pid)
+          (begin
+            ;; Standard input stays the inherited one unless the command is
+            ;; given a script or a file; standard output and standard error
+            ;; both become the write end of the pipe.
+            (when in-fd (dup2 in-fd 0))
+            (when input-fd (dup2 input-fd 0))
+            (dup2 out-fd 1)
+            (dup2 out-fd 2)
+            (when (> out-fd 2) (close-fdes out-fd))
+            (when (and in-fd (> in-fd 2)) (close-fdes in-fd))
+            (when (and input-fd (> input-fd 2)) (close-fdes input-fd))
+            ;; The child holds a copy of the script pipe's write end; leaving
+            ;; it open would keep the child's own `read' from ever seeing the
+            ;; end of its script.
+            (when in-write (close-port in-write))
+            (catch #t
+              (lambda () (apply execlp (car argv) argv))
+              (lambda (key . args)
+                (catch #t
+                  (lambda ()
+                    (display (format #f "provision: cannot run ~a: ~a~%"
+                                     (car argv) key)
+                             (current-error-port))
+                    (force-output (current-error-port)))
+                  (lambda ignored #f))))
+            (primitive-exit 127))
+          (begin
+            ;; Close the ends the child owns, hand it its script, then read
+            ;; the pipe until the child closes it.
+            (close-port out-write)
+            (when in-read (close-port in-read))
+            (when input-fd (close-fdes input-fd))
+            (when in-write
+              (catch #t
+                (lambda ()
+                  (display script in-write)
+                  (force-output in-write))
+                (lambda args #f))
+              (close-port in-write))
+            (emit-output! out-read)
+            (close-port out-read)
+            (rt:wait->exit (cdr (waitpid pid))))))))
+
 (define* (run-status argv #:key input script)
   (log-line "provision: running ~a~a"
             (string-join argv " ")
@@ -217,10 +341,7 @@ offline=~a
              (script " < script")
              (input (format #f " < ~a" input))
              (else "")))
-  (cond
-   (script (rt:run-with-input-text script argv))
-   (input (rt:run-with-stdin-file input argv))
-   (else (rt:run-command argv))))
+  (run-command-with-output argv #:input input #:script script))
 
 (define* (run! argv #:key input script)
   (let ((status (run-status argv #:input input #:script script)))
@@ -761,6 +882,55 @@ and #f when the picture was missing."
       (lambda ()
         (cleanup-mounts! root)))))
 
+(define (repository-host repository)
+  "Return the host part of REPOSITORY's URL, or #f when it has none.
+
+The URL is `https://host[:port]/path': the authority stands between the
+scheme and the first `/` after it, and the host is the authority without a
+`:port'.  A bracketed IPv6 address keeps its address without the brackets.  A
+value that is not a URL - a directory path on the medium, say - has no host
+and nothing to resolve."
+  (let* ((mark (string-contains repository "://"))
+         (rest (and mark (substring repository (+ mark 3)))))
+    (and rest
+         (let* ((slash (string-index rest #\/))
+                (authority (if slash (substring rest 0 slash) rest)))
+           (cond
+            ((string-prefix? "[" authority)
+             (let ((close (string-index authority #\])))
+               (if close (substring authority 1 close) authority)))
+            (else
+             (let ((colon (string-index authority #\:)))
+               (if colon (substring authority 0 colon) authority))))))))
+
+(define (host-resolves? host)
+  "Return #t when HOST resolves through this system's resolver.
+
+`getent hosts' asks the way the programs that will contact the repository do -
+`/etc/hosts' first, then DNS - and answers an address literal as itself.  The
+live medium ships no `/etc/resolv.conf': dhcpcd writes one when its lease
+arrives, which can be after the default route appears.  An install that starts
+the moment the route is there can find no resolver yet and fail on the first
+name it asks for - so the network wait waits for the repository's host to
+resolve before anything asks xbps to fetch from it."
+  (let-values (((code output) (rt:run-capture (list "getent" "hosts" host))))
+    (and (zero? code) (not (string-null? (trim output))))))
+
+(define (describe-failure key args)
+  "Return a readable sentence for the exception KEY and ARGS.
+
+`error' raises `misc-error' with the message as a format string and its
+arguments; formatting it here is the difference between the log saying
+`provision: command failed (exit 1): /usr/bin/xbps-install ...' and saying
+`misc-error (#f \"~A\" (...) #f)'."
+  (if (and (eq? key 'misc-error)
+           (>= (length args) 3)
+           (string? (cadr args)))
+      (catch #t
+        (lambda () (apply format #f (cadr args) (caddr args)))
+        (lambda ignored (format #f "~a ~s" key args)))
+      (format #f "~a ~s" key args)))
+
 (define* (provision-service-main)
   "Entry point of the live provisioning runit service."
   (let ((done-marker "/run/heks-vps-provision-done"))
@@ -786,14 +956,25 @@ and #f when the picture was missing."
                       (offline-install? config))
             ;; An offline medium carries the install's own packages and needs
             ;; no route; on a medium that does not, the network has to come up
-            ;; before xbps can ask a repository for anything.
+            ;; before xbps can ask a repository for anything - and so does the
+            ;; resolver that knows the repository's name.
             (if (offline-install? config)
                 (log-line "provision: installing from the medium; no network route is needed")
-                (unless (wait-for "network" 120
-                                  (lambda ()
-                                    (string-contains (capture (list "ip" "route"))
-                                                     "default")))
-                  (error "provision: no network route became available")))
+                (let ((repository
+                       (config-ref config "repository"
+                                   "https://repo-default.voidlinux.org/current")))
+                  (unless (wait-for "network" 120
+                                    (lambda ()
+                                      (string-contains (capture (list "ip" "route"))
+                                                       "default")))
+                    (error "provision: no network route became available"))
+                  (let ((host (repository-host repository)))
+                    (when host
+                      (unless (wait-for "name resolution" 60
+                                        (lambda () (host-resolves? host)))
+                        (error (format #f
+                                       "provision: the repository host ~a does not resolve; the live system has no working DNS"
+                                       host)))))))
             (let ((disk (select-target-disk
                          (config-ref config "target_disk" "auto"))))
               (if (and (existing-install disk)
@@ -809,7 +990,7 @@ and #f when the picture was missing."
                     (rt:write-file-atomic done-marker "installed\n")))))
           (lambda (key . args)
             (set! failed? #t)
-            (log-line "provision: FAILED: ~a ~s" key args)
+            (log-line "provision: FAILED: ~a" (describe-failure key args))
             (rt:write-file-atomic done-marker "failed\n")))
         (cond
          (failed?
