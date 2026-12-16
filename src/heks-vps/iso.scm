@@ -47,6 +47,7 @@
             iso-version-text
             iso-default-output
             iso-include-entries
+            iso-kernel-arguments
             guix-archive-entries
             copy-guix-archive!
             render-iso
@@ -55,6 +56,20 @@
 
 (define mklive-url "https://github.com/void-linux/void-mklive.git")
 (define mklive-commit "92e580a90a5e806649f95b772650f03a598c9f35")
+
+;; What the live medium is told on the kernel command line, beyond the
+;; `heks.auto=1' that starts the unattended install.
+;;
+;; The two consoles are for the machine this medium is for: a VPS answers on
+;; a serial port and nothing else, and the provisioning service writes every
+;; line it logs to /dev/console.  VGA stays first so a machine with a screen
+;; keeps it; the kernel registers the consoles it finds and /dev/console is
+;; the last of them, so a host with no serial port still gets tty0.  Without
+;; this the first thing a failed install says - why it failed - is on a screen
+;; nobody is looking at.
+(define (iso-kernel-arguments)
+  "Return the kernel arguments the live medium boots with."
+  '("console=tty0" "console=ttyS0,115200" "heks.auto=1"))
 
 (define (iso-source-directory)
   (dirname (or (current-filename)
@@ -489,7 +504,7 @@ the check: it is the reason the check can be made without the network."
                                      ;; see `live-packages'.
                                      "-p" (string-join (live-packages) " ")
                                      "-S" "dhcpcd"
-                                     "-C" "heks.auto=1"
+                                     "-C" (string-join (iso-kernel-arguments) " ")
                                      "-T" (format #f "heks-vps provision ~a"
                                                   (iso-version))
                                      "-r" repository)))

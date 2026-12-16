@@ -30,6 +30,14 @@ The tree contains:
 The live service runs only when the kernel command line contains
 `heks.auto=1`.
 
+The medium boots with `console=tty0 console=ttyS0,115200 heks.auto=1`.  The
+serial console is for the machine this medium is for: a VPS answers on a
+serial port and nothing else, and the provisioning service writes every line
+it logs to `/dev/console`.  Without it the one thing a failed install has to
+say - why it failed - is on a screen nobody is looking at.  VGA comes first,
+so a machine with a screen keeps it; the kernel registers the consoles it
+finds and `/dev/console` is the last of them.
+
 * What the medium installs from Void
 
 `void-mklive` is handed the package list `(heks-vps packages)`' `live-packages`

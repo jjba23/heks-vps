@@ -619,7 +619,8 @@
                       "-c" (string-append work "/cache")
                       "-H" (string-append work "/host-cache")
                       "-p" (string-join (live-packages) " ")
-                      "-S" "dhcpcd" "-C" "heks.auto=1"
+                      "-S" "dhcpcd"
+                      "-C" (string-join (iso-kernel-arguments) " ")
                       "-T" (format #f "heks-vps provision ~a" (iso-version))
                       "-r" "https://repo.example/current")
                 #:got build-call
