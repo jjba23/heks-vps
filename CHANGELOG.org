@@ -4,6 +4,13 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.11.0 — 2026-12-16
+- *Building the ISO needs no arguments.*  `sudo maak iso-build` (or `sudo ./bin/heks-vps iso build`) now takes the disk, the after-action and the SSH keys from `config.scm`, so the build that had to be typed as `sudo maak iso-build -- --disk auto --after reboot --ssh-key ~/.ssh/wolk_id.pub` - where two of the three options were the defaults already - is one instruction:
+  - new setting `iso-ssh-key-files`, set in this tree's `config.scm` to a list holding `/home/joe/.ssh/wolk_id.pub`: the public key *files* the medium installs for root and the admin account.  `iso render` and `iso build` read each one at render time and merge its keys with the literal keys in `ssh-authorized-keys` and any `--ssh-key FILE` passed for one build.  A path rather than a key because `config.scm` is committed: it says where the public half lives, not what it is.
+  - a configured file that is not there is reported on stderr and skipped, so `iso render` (and `maak check`) still works on a machine that does not have the key - CI, another checkout; `--ssh-key` with a missing file stays an error, because that one was typed now;
+  - `iso build --help`, the `maak iso-build` and `iso-render` docstrings, the README quick start and the ISO and configuration docs say what comes from `config.scm` and that options after `--` still override it for one build (`sudo maak iso-build -- --disk /dev/sda --after poweroff --ssh-key ~/.ssh/other.pub`).
+- *Tests*: a configured key file reaches `/heks-vps/authorized_keys`; a missing configured file is reported and the render still happens.
+
 * v3.10.1 — 2026-12-16
 - *The documentation is proper Org mode now.*  The README, the changelog and the pages under docs/ were written in markdown idioms that an Org parser renders as literal characters or misreads.  They are Org's own markup now:
   - inline code and paths use Org's delimiters (a tilde, or an equals sign where the text itself holds a tilde) instead of markdown backticks, which Org exported as visible backticks - 1552 spans across the nine files;
