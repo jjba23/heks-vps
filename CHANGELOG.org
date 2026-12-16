@@ -4,6 +4,12 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.8.0 — 2026-12-16
+- **PostgreSQL is sized for the box it lives on.**  The cluster moved to the Storage Box in 3.7.0 and the numbers stayed those of a small local disk; they are generous now:
+  - write-ahead log: `max_wal_size = 1GB`, `min_wal_size = 256MB`, `wal_compression = on` - fewer forced checkpoints and less write amplification, on space the VPS is not paying for;
+  - memory: `shared_buffers = 1GB`, `effective_cache_size = 3GB`, `maintenance_work_mem = 256MB`, `work_mem = 16MB` (from 256MB / 768MB / 64MB / 4MB).
+  All six are settings - `postgresql-shared-buffers`, `postgresql-effective-cache-size`, `postgresql-maintenance-work-mem`, `postgresql-work-mem`, `postgresql-max-wal-size`, `postgresql-min-wal-size` - because RAM is the host's to know: a VPS with more or less of it changes the number in `config.scm` rather than a rendered file.  `config.scm`, the configuration table and the operations notes name them all.
+
 * v3.7.0 — 2026-12-16
 - **PostgreSQL's cluster lives on the Storage Box.**  `postgresql-data-directory` is a setting now and defaults to `<storage-mount>/heks-vps/postgresql`, on the CIFS mount.  Two things a cluster on a network mount needs: the mount has to be there before `initdb` looks at the path - unmounted, the same path is an empty local directory the cluster would be initialised into and then covered by the mount - so the run script waits up to three minutes for it and refuses to start without it; and the directory has to belong to the postgres account, which on CIFS is the mount's `uid=postgres,gid=postgres` (or a second mount of the database's subdirectory).  The run script checks that too and names the directory and the reason in its log.  The plan stages the directory only when it is local: on CIFS its owner and mode are the mount's and `chmod` is refused.  A host that wants the cluster local points the setting at `/var/lib/postgresql` and gets the old behaviour.
 - **Bounded write-ahead log.**  `max_wal_size = 256MB`, `min_wal_size = 32MB` and `wal_compression = on` replace the default gigabyte ceiling in `pg_wal`, which is the one directory in a database that grows without anyone asking it to.
