@@ -388,16 +388,21 @@ Environment:
     (catch #t
       (lambda () (iso:build-iso-command (cdr arguments) #:port port))
       (lambda (key . args)
-        (if (eq? key 'misc-error)
-            (begin
+        ;; `(error MESSAGE IRRITANT ...)' arrives as
+        ;; (misc-error #f "~A ~S ..." (MESSAGE IRRITANT ...) #f), so the
+        ;; sentence and what it is about are the third element.
+        (if (not (eq? key 'misc-error))
+            (apply throw key args)
+            (let* ((parts (if (>= (length args) 3) (list-ref args 2) '()))
+                   (message (if (pair? parts) (car parts) "build failed"))
+                   (rest (if (pair? parts) (cdr parts) '()))
+                   (prefix "iso build: "))
               (format (current-error-port) "heks-vps iso build: ~a~a~%"
-                      (car args)
-                      (let ((rest (cdr args)))
-                        (if (null? rest)
-                            ""
-                            (format #f " (~s)" rest))))
-              1)
-            (apply throw key args)))))
+                      (if (string-prefix? prefix message)
+                          (substring message (string-length prefix))
+                          message)
+                      (if (null? rest) "" (format #f " (~s)" rest)))
+              1)))))
    (else
     (format (current-error-port) "heks-vps: usage: heks-vps iso render [DIR] | iso build [OPTIONS]~%")
     2)))
