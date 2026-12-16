@@ -84,6 +84,16 @@
 ;; ninja and pkg-config; a host that only runs the built applications saves
 ;; about 1.5 GiB by setting it to #f.
 (postgresql-data-directory "/mnt/wolkenschlosslagerung/heks-vps/postgresql")
+;; PostgreSQL's size, in memory and in write-ahead log.  The cluster is on the
+;; box, so the log is sized for the database (fewer forced checkpoints) rather
+;; than for a small local disk; the memory figures are for a machine carrying
+;; this stack - lower them on a VPS with less RAM.
+(postgresql-shared-buffers "1GB")
+(postgresql-effective-cache-size "3GB")
+(postgresql-maintenance-work-mem "256MB")
+(postgresql-work-mem "16MB")
+(postgresql-max-wal-size "1GB")
+(postgresql-min-wal-size "256MB")
 (prometheus-retention "7d")
 (prometheus-retention-size "2GB")
 (enable-dev-toolchain? #t)

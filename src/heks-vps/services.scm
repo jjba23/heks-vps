@@ -63,19 +63,19 @@ port = 5432
 unix_socket_directories = '/run/postgresql'
 hba_file = '/etc/postgresql/pg_hba.conf'
 max_connections = 100
-shared_buffers = 256MB
-effective_cache_size = 768MB
-maintenance_work_mem = 64MB
-work_mem = 4MB
+shared_buffers = ~a
+effective_cache_size = ~a
+maintenance_work_mem = ~a
+work_mem = ~a
 wal_level = replica
 checkpoint_completion_target = 0.9
-# The write-ahead log is the directory that grows on its own: the defaults let
-# it reach a gigabyte before a checkpoint is forced, and a VPS disk has
-# neither the gigabytes nor the warning.  256MB at the top, 32MB kept between
-# checkpoints, and the WAL's full-page images compressed - the three together
-# bound what pg_wal can take.
-max_wal_size = 256MB
-min_wal_size = 32MB
+# The write-ahead log lives on the Storage Box with the cluster, so it is
+# sized for PostgreSQL rather than for a small local disk: a gigabyte before a
+# checkpoint is forced and a quarter of that kept between them, with the
+# full-page images compressed.  Fewer checkpoints is less write amplification,
+# and the space is one the VPS is not paying for.
+max_wal_size = ~a
+min_wal_size = ~a
 wal_compression = on
 log_destination = 'stderr'
 logging_collector = off
@@ -83,7 +83,14 @@ log_min_duration_statement = 1000
 log_line_prefix = '%m [%p] '
 timezone = '~a'
 password_encryption = scram-sha-256
-" (set:timezone)))
+"
+          (set:postgresql-shared-buffers)
+          (set:postgresql-effective-cache-size)
+          (set:postgresql-maintenance-work-mem)
+          (set:postgresql-work-mem)
+          (set:postgresql-max-wal-size)
+          (set:postgresql-min-wal-size)
+          (set:timezone)))
 
 (define (postgresql-hba-text)
   "local all all trust

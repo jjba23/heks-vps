@@ -89,9 +89,10 @@ fills the disk.
 What keeps a small VPS from filling its disk:
 
 - *The database is on the Storage Box* (`postgresql-data-directory`, see
-  [[Application daemons and PostgreSQL][above]]): the cluster and its write-ahead
-  log are the data that grows with use, and the box is where the room is.  The
-  WAL is capped at 256MB with compressed full-page images.
+  [[Application daemons and PostgreSQL][above]]): the cluster and its
+  write-ahead log are the data that grows with use, and the box is where the
+  room is.  The WAL there is a gigabyte with compressed full-page images - the
+  size PostgreSQL wants, because the room is not the VPS's.
 - *Retention on the metric store*: Prometheus keeps seven days and at most 2GB
   (`prometheus-retention`, `prometheus-retention-size`), Loki keeps 168h and
   Tempo 72h, so the three agree on how far back a graph can look and none of
@@ -238,9 +239,15 @@ the cluster local sets `postgresql-data-directory` to a path under
 `/var/lib/postgresql` and gets the directory staged, owned and mode 0700 as
 before.
 
-The write-ahead log is bounded so `pg_wal` cannot grow on its own: 256MB at
-the top (`max_wal_size`), 32MB kept between checkpoints (`min_wal_size`) and
-`wal_compression = on` for full-page images.
+The write-ahead log lives on the box with the cluster and is sized for
+PostgreSQL rather than for a small local disk: `max_wal_size = 1GB`,
+`min_wal_size = 256MB` and `wal_compression = on`.  A bigger log is fewer
+forced checkpoints and less write amplification, and it is space the VPS is not
+paying for.  The memory settings (`shared_buffers = 1GB`,
+`effective_cache_size = 3GB`, `maintenance_work_mem = 256MB`, `work_mem = 16MB`)
+are sized for a machine that carries this stack's services; each one is a
+setting in `(heks-vps settings)`, so a VPS with more or less RAM changes the
+number rather than the rendered file.
 
 `auto-upgrade.scm` runs from cron as root, pulls the root-owned checkout with
 `git pull --ff-only`, updates packages with `xbps-install -Suy`, reapplies

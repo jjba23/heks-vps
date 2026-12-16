@@ -60,6 +60,12 @@
             prometheus-retention-size
             enable-dev-toolchain?
             postgresql-data-directory
+            postgresql-shared-buffers
+            postgresql-effective-cache-size
+            postgresql-maintenance-work-mem
+            postgresql-work-mem
+            postgresql-max-wal-size
+            postgresql-min-wal-size
             enable-nix?
             enable-guix?
             nix-substituters
@@ -151,6 +157,20 @@
 ;; the VPS's own disk instead.
 (define postgresql-data-directory
   (make-parameter (string-append (storage-mount) "/heks-vps/postgresql")))
+
+;; How much room PostgreSQL is given.  The cluster is on the Storage Box, which
+;; has the space a VPS's own disk does not, so the write-ahead log can be the
+;; size PostgreSQL wants rather than the smallest that fits - a bigger WAL is
+;; fewer forced checkpoints and less write amplification.  The memory figures
+;; are the host's to know: they are sized for a machine that carries this
+;; stack's services, and a VPS with more or less RAM than that changes them
+;; here rather than in a rendered file.
+(define postgresql-shared-buffers (make-parameter "1GB"))
+(define postgresql-effective-cache-size (make-parameter "3GB"))
+(define postgresql-maintenance-work-mem (make-parameter "256MB"))
+(define postgresql-work-mem (make-parameter "16MB"))
+(define postgresql-max-wal-size (make-parameter "1GB"))
+(define postgresql-min-wal-size (make-parameter "256MB"))
 (define storage-ssh-alias (make-parameter "wolkenschlosslagerung"))
 (define storage-remote-root (make-parameter "heks-vps-backups"))
 (define web-root (make-parameter "/srv/http"))
