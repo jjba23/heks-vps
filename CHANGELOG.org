@@ -4,6 +4,14 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 `vX.Y.Z` and published on GitHub.
 
+* v3.7.0 — 2026-12-16
+- **PostgreSQL's cluster lives on the Storage Box.**  `postgresql-data-directory` is a setting now and defaults to `<storage-mount>/heks-vps/postgresql`, on the CIFS mount.  Two things a cluster on a network mount needs: the mount has to be there before `initdb` looks at the path - unmounted, the same path is an empty local directory the cluster would be initialised into and then covered by the mount - so the run script waits up to three minutes for it and refuses to start without it; and the directory has to belong to the postgres account, which on CIFS is the mount's `uid=postgres,gid=postgres` (or a second mount of the database's subdirectory).  The run script checks that too and names the directory and the reason in its log.  The plan stages the directory only when it is local: on CIFS its owner and mode are the mount's and `chmod` is refused.  A host that wants the cluster local points the setting at `/var/lib/postgresql` and gets the old behaviour.
+- **Bounded write-ahead log.**  `max_wal_size = 256MB`, `min_wal_size = 32MB` and `wal_compression = on` replace the default gigabyte ceiling in `pg_wal`, which is the one directory in a database that grows without anyone asking it to.
+- **Seven days of metrics, at most 2GB.**  Prometheus is started with `--storage.tsdb.retention.time` (7d) and `--storage.tsdb.retention.size` (2GB) - the window Loki (168h) and Tempo (72h) already keep - instead of fifteen days and no ceiling.  Both are settings.
+- **The development toolchain is a switch.**  `enable-dev-toolchain?` installs gcc, rust/cargo, llvm, gradle (with its JDK), pandoc, ninja and pkg-config; it is about 1.5 GiB unpacked and nothing the running services need.  `#f` keeps guile, just, gh, passt and podman-compose.
+- **Weekly `fstrim`.**  On a VPS the disk is usually a thin volume on the host, and space freed in the guest is the host's only when the guest discards it.
+- **Documented.**  `docs/operations.org` has a Disk space section that lists every lever (the cluster on the box, retention on metrics/logs/traces, the toolchain switch, the weekly collection jobs, `fstrim`, compressed rotated logs, and the cost of the `locales` list), and deployment records what the Storage Box mount must look like for PostgreSQL.
+
 * v3.6.0 — 2026-12-16
 - Everything here was found by building the ISO and running the unattended install in a VM for the first time.
 
