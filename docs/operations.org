@@ -249,11 +249,21 @@ are sized for a machine that carries this stack's services; each one is a
 setting in `(heks-vps settings)`, so a VPS with more or less RAM changes the
 number rather than the rendered file.
 
-`auto-upgrade.scm` runs from cron as root, pulls the root-owned checkout with
-`git pull --ff-only`, updates packages with `xbps-install -Suy`, reapplies
-the plan, and reboots.  `heks-vps` itself runs from
-`/etc/byggsteg/job-clone/heks-vps/trunk` through the wrapper
+`auto-upgrade.scm` runs from cron as root every Monday at 00:00: it
+fast-forwards the root-owned checkout to the latest commit, updates packages
+with `xbps-install -Suy`, reapplies the plan, and reboots.  `heks-vps` itself
+runs from `/etc/byggsteg/job-clone/heks-vps/trunk` through the wrapper
 `/usr/local/bin/heks-vps`.
+
+The checkout is a fast-forward of the repository even after an unattended
+install from the ISO: the medium's copy has no git history, so the upgrade
+adopts it - initialises the repository, finds the commit the copy was made
+from (recorded in `/heks-vps/commit` and copied to `/etc/heks-vps/iso-commit`,
+or failing that a commit whose tree is what is on disk) - and then
+fast-forwards.  `sudo heks-vps upgrade` is the same step by hand, followed by
+`apply`; `--no-apply` fetches only.  A tree that matches no commit and a
+checkout with local changes are refused with the reason instead of being
+replaced.  `heks-vps-repository` and `heks-vps-branch` name what is fetched.
 
 * Containers
 

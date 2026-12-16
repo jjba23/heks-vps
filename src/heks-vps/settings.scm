@@ -74,6 +74,8 @@
             guix-binary-checksum
             guix-archive
             checkout-directory
+            heks-vps-repository
+            heks-vps-branch
             domains-for
             domain-name))
 
@@ -244,6 +246,15 @@
 (define guix-archive (make-parameter #f))
 (define checkout-directory
   (make-parameter "/etc/byggsteg/job-clone/heks-vps/trunk"))
+
+;; Where `heks-vps upgrade' and the weekly auto-upgrade fetch heks-vps itself
+;; from.  The checkout an unattended install leaves behind is a copy of the
+;; medium with no history; the upgrade adopts it - initialises the repository,
+;; finds the commit the copy was made from and fast-forwards to this branch -
+;; so a machine installed from an ISO stays one command from the latest tree.
+(define heks-vps-repository
+  (make-parameter "https://github.com/jjba23/heks-vps.git"))
+(define heks-vps-branch (make-parameter "main"))
 
 ;; Application domains that get a Let's Encrypt certificate and a vhost.
 ;; The first and secondary domains are answered by the static main site;

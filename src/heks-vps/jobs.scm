@@ -172,9 +172,11 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
 
 (define (auto-upgrade-script)
   (call-script 'runtime "auto-upgrade"
-               (format #f "#:log-file ~s~%  #:checkout-directory ~s"
+               (format #f "#:log-file ~s~%  #:checkout-directory ~s~%  #:repository ~s~%  #:branch ~s"
                        (service-log-file 'auto-upgrade)
-                       (set:checkout-directory))))
+                       (set:checkout-directory)
+                       (set:heks-vps-repository)
+                       (set:heks-vps-branch))))
 
 (define* (jobs-entries)
   "Return the job script files and the heks-vps cron.d file."

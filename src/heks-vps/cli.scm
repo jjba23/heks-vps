@@ -16,6 +16,7 @@
   #:use-module (ice-9 optargs)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-11)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
@@ -51,6 +52,7 @@ Render and install the Void Linux web-server configuration.
   iso build [OPTIONS]   build the unattended provisioning ISO (root)
   gfs [ARGS]            run GFS retention on the Storage Box (see gfs --help)
   audit                 run the security audit and write its textfile
+  upgrade [--no-apply]  fetch the latest heks-vps and apply it (root)
   version               print the version
   help                  this text
 
@@ -371,6 +373,41 @@ Environment:
     (display certbot-usage (current-error-port))
     2)))
 
+(define (upgrade-command arguments port)
+  "Fetch the latest heks-vps into the checkout and apply it.
+
+The command is the manual half of the weekly `auto-upgrade': the unattended
+install left a copy of the medium with no git history, and `upgrade-checkout'
+adopts it so the fetch is a fast-forward.  After the tree moves the checkout's
+own `bin/heks-vps apply' runs - the new tree's, not this process's, which was
+loaded before the pull - so what the upgrade installs is what the upgrade
+fetched."
+  (let* ((root (or (getenv "HEKS_VPS_ROOT")
+                   (set:checkout-directory)))
+         (before heks-vps-version))
+    (let-values (((status message)
+                  (runtime:upgrade-checkout
+                   #:directory root
+                   #:repository (set:heks-vps-repository)
+                   #:branch (set:heks-vps-branch))))
+      (format port "heks-vps: ~a~%" message)
+      (force-output port)
+      (cond
+       ((not (zero? status)) status)
+       ((member "--no-apply" arguments)
+        (format port "heks-vps: fetched; run `heks-vps apply' to install it~%")
+        0)
+       (else
+        (let ((launcher (join-path root "bin" "heks-vps")))
+          (format port "heks-vps: applying ~a~%" root)
+          (force-output port)
+          (let ((status (system* launcher "apply")))
+            (if (zero? status)
+                (begin
+                  (format port "heks-vps: upgraded from ~a~%" before)
+                  0)
+                status))))))))
+
 (define (iso-command arguments port)
   (cond
    ((and (pair? arguments) (string=? (car arguments) "render"))
@@ -440,6 +477,8 @@ Environment:
       (gfs:main #:argv (cons "gfs" (cdr arguments)) #:port port))
      ((string=? (car arguments) "audit")
       (security:audit-main #:port port))
+     ((string=? (car arguments) "upgrade")
+      (upgrade-command (cdr arguments) port))
      (else
       (format (current-error-port)
               "heks-vps: unknown command: ~a~%~a~a" (car arguments) usage)

@@ -202,18 +202,46 @@ tail -n 100 /var/log/heks-vps/nginx.log
 
 * Upgrading
 
-`auto-upgrade.scm` runs from cron as root.  It pulls the root-owned checkout
-with `git pull --ff-only`, updates packages with `xbps-install -Suy`, applies
-the plan again, and reboots.  Because the checkout is owned by root, the
-admin account cannot change code that the root cron job executes.  The
-wrapper installed at `/usr/local/bin/heks-vps` always runs the CLI from
-`/etc/byggsteg/job-clone/heks-vps/trunk`.
-
-To upgrade by hand:
+An unattended install leaves the checkout a *copy* of the medium: the files
+are there, the history is not.  `heks-vps upgrade` is the one command that
+turns it into a checkout of the repository and brings it to the latest commit:
 
 #+begin_src sh
-sudo git -C /etc/byggsteg/job-clone/heks-vps/trunk pull --ff-only
+sudo heks-vps upgrade
+#+end_src
+
+What it does:
+
+1. Adopts the copy: initialises a git repository in
+   `/etc/byggsteg/job-clone/heks-vps/trunk`, adds the origin from
+   `heks-vps-repository`, fetches `heks-vps-branch` and finds the commit the
+   copy was made from - the one the medium recorded in `/heks-vps/commit`
+   (copied to `/etc/heks-vps/iso-commit`), or failing that a commit whose
+   tree is exactly what is on disk.
+2. Fast-forwards to the latest commit of the branch.  A checkout that is
+   already a repository is just fetched and fast-forwarded.
+3. Runs the *new* checkout's `bin/heks-vps apply`, so what is applied is what
+   was fetched.
+
+A tree that matches no commit - a file edited after the copy, an ISO built
+from a checkout with uncommitted changes - and a checkout whose local changes
+would be overwritten are refused with the reason: commit or discard first, or
+the upgrade would replace your edits.
+
+`auto-upgrade.scm` runs the same step from cron as root every Monday at 00:00
+(and `xbps-install -Suy` before it, and a reboot after), so an unattended
+machine follows the repository without anyone logging in.  Because the
+checkout is owned by root, the admin account cannot change the code the root
+cron job executes.  The wrapper installed at `/usr/local/bin/heks-vps` always
+runs the CLI from `/etc/byggsteg/job-clone/heks-vps/trunk`.
+
+To see what a newer tree would change before applying it, fetch it and read
+the log and the rendered plan first:
+
+#+begin_src sh
+sudo heks-vps upgrade --no-apply
 cd /etc/byggsteg/job-clone/heks-vps/trunk
+git log --oneline -5
 ./bin/heks-vps render /etc/nginx/nginx.conf
 sudo ./bin/heks-vps apply
 #+end_src

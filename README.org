@@ -41,6 +41,12 @@ sudo ./bin/heks-vps iso build --ssh-key ~/.ssh/id_ed25519.pub  # dist/heks-vps-<
 ./bin/heks-vps version
 #+end_src
 
+On an installed server, `sudo heks-vps upgrade` fetches the latest heks-vps
+and applies it - the checkout an unattended install leaves behind is adopted
+into git history first, so the update is a fast-forward.  `--no-apply` fetches
+without applying.  The weekly `auto-upgrade` cron job does the same unattended,
+with a package update and a reboot.
+
 `render` and `stage` load `config.scm` from the checkout root.  `stage` writes
 the complete machine under `--root` without touching the host.  Review the
 staged tree, then apply it on the server as root:

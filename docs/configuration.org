@@ -34,6 +34,8 @@ parameters.  It is loaded before every command, so `render`, `stage`, `apply`,
 | `web-root` | `/srv/http` | Root for static sites, `.well-known` and ACME challenges. |
 | `clone-root` | `/etc/byggsteg/job-clone` | Base directory of app checkout repositories. |
 | `checkout-directory` | `/etc/byggsteg/job-clone/heks-vps/trunk` | This repository on the server. |
+| `heks-vps-repository` | `https://github.com/jjba23/heks-vps.git` | Where `heks-vps upgrade` and the weekly auto-upgrade fetch heks-vps from. |
+| `heks-vps-branch` | `main` | The branch they fast-forward to. |
 | `storage-mount` | `/mnt/wolkenschlosslagerung` | CIFS mount for the radio library and uploads. |
 | `storage-ssh-alias` | `wolkenschlosslagerung` | SSH config alias for the Storage Box. |
 | `storage-remote-root` | `heks-vps-backups` | Root directory on the Storage Box for backups. |

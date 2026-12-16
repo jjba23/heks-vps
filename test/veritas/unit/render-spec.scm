@@ -601,6 +601,22 @@
                           (string-append root "/heks-vps/iso-version")
                         get-string-all)
                 #:name "The ISO records the tree it was built from")
+              (let ((commit (string-trim-both
+                             (call-with-input-file
+                                 (string-append root "/heks-vps/commit")
+                               get-string-all))))
+                ;; The commit is what `upgrade-checkout' adopts as the base of
+                ;; the new system's git history; a checkout with no git - a
+                ;; tarball, a sandbox - writes an empty record instead of
+                ;; refusing to render.
+                (assert-true (if (or (string-null? commit)
+                                     (and (member (string-length commit) '(40 64))
+                                          (every (lambda (c)
+                                                   (or (char-numeric? c)
+                                                       (memv c '(#\a #\b #\c #\d #\e #\f))))
+                                                 (string->list commit))))
+                                 #t #f)
+                  #:name "The ISO records the commit its checkout is at"))
               (assert-true
                (file-exists? (string-append
                               root "/usr/local/share/heks-vps/bin/heks-vps"))

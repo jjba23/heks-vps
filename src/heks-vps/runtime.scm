@@ -75,6 +75,7 @@
             backup-upload
             restart-services
             restart-app-daemons
+            upgrade-checkout
             auto-upgrade
             certbot-request-argv
             certbot-initial
@@ -1008,9 +1009,164 @@ wikimusic-backup-123.tar.gz)."
                               (daemons (app-daemon-names)))
   (restart-services #:log-file log-file #:services daemons))
 
+(define (git-in directory . arguments)
+  "Return (values STATUS OUTPUT) of git ARGUMENTS run in DIRECTORY."
+  (run-capture (append (list "git" "-C" directory) arguments)))
+
+(define (worktree-matches-commit? directory commit index-file)
+  "Return #t when DIRECTORY's tracked files are exactly COMMIT's tree.
+
+The index is a scratch one - INDEX-FILE - so nothing in the checkout moves
+while a candidate is tried, and `update-index --refresh' is what makes the
+comparison about content: an index that has just been read has no stat cache,
+so git reports every file as modified until the stats are refreshed.  Files
+the commit does not carry - `reports/', `dist/', a log - are not part of the
+comparison, which is what makes them harmless here and is why this finds the
+commit a snapshot was copied from."
+  (when (file-exists? index-file) (delete-file index-file))
+  (let ((previous (getenv "GIT_INDEX_FILE")))
+    (dynamic-wind
+      (lambda () (setenv "GIT_INDEX_FILE" index-file))
+      (lambda ()
+        (let-values (((read-status _) (git-in directory "read-tree" commit)))
+          (and (zero? read-status)
+               (begin
+                 (git-in directory "update-index" "--refresh")
+                 (let-values (((status _)
+                               (git-in directory "diff-files" "--quiet")))
+                   (zero? status))))))
+      (lambda ()
+        (if previous
+            (setenv "GIT_INDEX_FILE" previous)
+            (unsetenv "GIT_INDEX_FILE"))
+        (when (file-exists? index-file) (delete-file index-file))))))
+
+(define (checkout-base-commit directory hint branch depth)
+  "Return a commit of DIRECTORY whose tree is what is on disk, or #f.
+
+HINT is the commit the ISO was built from, recorded by the provisioner; a tree
+that is not that commit's tree is searched through the branch's history, so an
+ISO from before the record existed, or one cut from another branch, still
+finds the commit it was copied from.  A tree that matches no commit has
+changes of its own, and adopting it would lose them - the caller says so."
+  (define index-file (string-append directory "/.git/heks-vps-index"))
+  (define (usable? revision)
+    (let-values (((status _) (git-in directory "cat-file" "-e"
+                                     (string-append revision "^{commit}"))))
+      (and (zero? status)
+           (worktree-matches-commit? directory revision index-file)
+           revision)))
+  (or (and hint (> (string-length hint) 0) (usable? hint))
+      (let-values (((status output)
+                    (git-in directory "rev-list" branch "--max-count"
+                            (number->string depth))))
+        (if (not (zero? status))
+            #f
+            (let loop ((candidates (string-split output #\newline)))
+              (if (null? candidates)
+                  #f
+                  (or (usable? (car candidates))
+                      (loop (cdr candidates)))))))))
+
+(define (checkout-revision directory)
+  "Return a short description of DIRECTORY's HEAD, or \"unknown\"."
+  (let-values (((status output)
+                (git-in directory "describe" "--tags" "--always" "--dirty")))
+    (if (zero? status)
+        (string-trim-both output)
+        "unknown")))
+
+;; The sentence a snapshot that matches no commit is refused with.  Such a tree
+;; was edited after it was copied - or the ISO was built from a checkout with
+;; uncommitted changes - and adopting it would replace those files with the
+;; branch's.  The paths are not listed because an index that no commit has
+;; filled reports every file as untracked; the operator has a checkout to look
+;; at and a `git status' to run once the history is there.
+(define dirty-tree-message
+  "the checkout's files are not the tree of any commit in its history, so it has changes of its own; commit them or discard them before upgrading")
+
+(define* (upgrade-checkout #:key
+                           (directory (or (getenv "HEKS_VPS_ROOT")
+                                          "/etc/byggsteg/job-clone/heks-vps/trunk"))
+                           (repository #f)
+                           (branch "main")
+                           (commit-file "/etc/heks-vps/iso-commit")
+                           (search-depth 300))
+  "Bring DIRECTORY to the latest commit of REPOSITORY's BRANCH.
+
+Returns (values STATUS MESSAGE): 0 and what happened, or 1 and why not.
+
+The checkout an unattended install leaves behind was copied from the medium
+and has no history, so `git pull' could never update it.  This adopts it: it
+initialises the repository, fetches the branch, finds the commit the copy was
+made from - the one the ISO recorded, or one whose tree is exactly what is on
+disk - and points the branch at it, which makes the update to the latest
+commit a fast-forward.  A tree that matches no commit, and a checkout whose
+local changes would be overwritten, are refused with the paths in the message
+rather than silently replaced."
+  (define (result status message) (values status message))
+  (let* ((git-directory (string-append directory "/.git"))
+         ;; A copy from the medium has no `.git` at all; one whose adoption was
+         ;; interrupted has a repository with no commits yet - both are a
+         ;; snapshot still to be hooked onto the branch's history.
+         (fresh? (or (not (directory? git-directory))
+                     (not (zero? (let-values (((status _)
+                                               (git-in directory "rev-parse"
+                                                       "--verify" "--quiet" "HEAD")))
+                                    status)))))
+         (remote (string-append "origin/" branch)))
+    (cond
+     ((not (directory? directory))
+      (result 1 (format #f "no checkout at ~a" directory)))
+     ((not (and repository (string? repository) (> (string-length repository) 0)))
+      (result 1 "no repository is configured (heks-vps-repository)"))
+     (else
+      (when fresh?
+        (unless (directory? git-directory)
+          (git-in directory "init" "--quiet"))
+        (git-in directory "symbolic-ref" "HEAD"
+                (string-append "refs/heads/" branch))
+        (let-values (((status _) (git-in directory "remote" "add" "origin"
+                                         repository)))
+          (unless (zero? status)
+            (git-in directory "remote" "set-url" "origin" repository))))
+      (let-values (((fetched _) (git-in directory "fetch" "--quiet" "origin"
+                                        branch)))
+        (if (not (zero? fetched))
+            (result 1 (format #f "cannot fetch ~a ~a" repository branch))
+            (let ((adopted
+                   (if (not fresh?)
+                       (cons #t "reused")
+                       (let ((base (checkout-base-commit
+                                    directory
+                                    (string-trim-both (read-file-safe commit-file))
+                                    remote search-depth)))
+                         (if base
+                             (begin
+                               (git-in directory "reset" "--quiet" "--mixed" base)
+                               (cons #t "adopted"))
+                             (cons #f dirty-tree-message))))))
+              (if (not (car adopted))
+                  (result 1 (cdr adopted))
+                  (let ((before (checkout-revision directory)))
+                    (let-values (((merged _)
+                                  (git-in directory "merge" "--quiet"
+                                          "--ff-only" remote)))
+                      (if (not (zero? merged))
+                          (result 1 (format #f "cannot fast-forward ~a to ~a: the checkout has local changes or a diverged history (git -C ~a status says which)"
+                                            branch remote directory))
+                          (let ((after (checkout-revision directory)))
+                            (result 0
+                                    (if (string=? before after)
+                                        (format #f "already at ~a" after)
+                                        (format #f "~a -> ~a" before after)))))))))))))))
+
 (define* (auto-upgrade #:key
                        (log-file "/var/log/heks-vps/auto-upgrade.log")
                        checkout-directory
+                       (repository #f)
+                       (branch "main")
+                       (commit-file "/etc/heks-vps/iso-commit")
                        (marker-file "/var/lib/heks-vps/last-upgrade")
                        (command-runner run-command)
                        (now (current-epoch)))
@@ -1019,11 +1175,16 @@ wikimusic-backup-123.tar.gz)."
    (lambda ()
      (unless (directory? checkout-directory)
        (error "auto-upgrade: checkout directory does not exist" checkout-directory))
-     (let ((status (command-runner
-                    (list "git" "-C" checkout-directory "pull" "--ff-only"))))
-       (unless (zero? status)
-         (format (current-error-port)
-                 "auto-upgrade: git pull failed, continuing with the installed tree~%")))
+     (let-values (((status message)
+                   (upgrade-checkout #:directory checkout-directory
+                                     #:repository repository
+                                     #:branch branch
+                                     #:commit-file commit-file)))
+       (if (zero? status)
+           (format #t "auto-upgrade: heks-vps ~a~%" message)
+           (format (current-error-port)
+                   "auto-upgrade: heks-vps not updated (~a), continuing with the installed tree~%"
+                   message)))
      (let ((status (command-runner (list "xbps-install" "-Suy"))))
        (unless (zero? status)
          (error "auto-upgrade: xbps-install -Suy failed" status)))

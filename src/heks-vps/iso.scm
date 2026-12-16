@@ -45,6 +45,7 @@
             iso-git-version
             iso-version
             iso-version-text
+            iso-commit-hash
             iso-default-output
             iso-include-entries
             iso-kernel-arguments
@@ -134,6 +135,30 @@ nothing and is not an error."
 (define (iso-version-text)
   "Return the text of the ISO's recorded version, /heks-vps/iso-version."
   (format #f "~a~%" (iso-version)))
+
+(define* (iso-commit-hash #:key (directory (project-root)))
+  "Return the commit the checkout at DIRECTORY is at, or #f.
+
+Written into the medium as /heks-vps/commit and copied into the new system by
+the provisioner, so a machine installed from an ISO can say which commit it
+was cut from and adopt that commit as the base of its own git history - which
+is what makes `heks-vps upgrade' a fast-forward after an unattended install
+instead of a checkout that cannot pull."
+  (let ((root (catch #t
+                (lambda () (canonicalize-path directory))
+                (lambda args #f))))
+    (and root
+         (file-exists? (join-path root ".git"))
+         (rt:find-in-path "git")
+         (let-values (((code output)
+                       (rt:run-capture (list "git" "-C" root "rev-parse" "HEAD"))))
+           (and (zero? code)
+                (let ((hash (string-trim-both output)))
+                  (and (> (string-length hash) 0) hash)))))))
+
+(define (iso-commit-text)
+  "Return the text of the medium's commit record, /heks-vps/commit."
+  (format #f "~a\n" (or (iso-commit-hash) "")))
 
 (define (iso-default-output)
   "Return the ISO path used when --output is not given."
@@ -273,6 +298,9 @@ system's cache, and the digest is the pinned release's or `iso build' says so."
                   #:mode #o600)
       (file-entry "/heks-vps/iso-version"
                   (iso-version-text)
+                  #:mode #o644)
+      (file-entry "/heks-vps/commit"
+                  (iso-commit-text)
                   #:mode #o644))
      (guix-archive-entries #:archive guix-archive)
      (checkout-file-entries (project-root)))))

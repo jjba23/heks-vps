@@ -343,7 +343,9 @@ then hand to `blkid' and `string-join'."
         (run! full)
         (run-soft full))))
 
-(define* (copy-checkout! target #:key (source "/usr/local/share/heks-vps"))
+(define* (copy-checkout! target #:key
+                         (source "/usr/local/share/heks-vps")
+                         (commit-file "/heks-vps/commit"))
   (let ((destination
          (string-append target "/etc/byggsteg/job-clone/heks-vps/trunk")))
     (if (not (file-exists? source))
@@ -353,6 +355,18 @@ then hand to `blkid' and `string-join'."
           (rt:rm-rf destination)
           (rt:copy-tree source destination)
           (chmod (string-append destination "/bin/heks-vps") #o755)
+          ;; The commit this medium was cut from, kept beside the checkout so
+          ;; `upgrade-checkout' can adopt it as the base of the new system's
+          ;; git history: the copy above has no `.git' of its own.
+          (let ((commit (string-trim-both (rt:read-file-safe commit-file))))
+            (when (> (string-length commit) 0)
+              (rt:mkdir-p (string-append target "/etc/heks-vps"))
+              (rt:write-file-atomic
+               (string-append target "/etc/heks-vps/iso-commit")
+               (format #f "~a\n" commit)
+               #:mode #o644)
+              (log-line "provision: the medium was built from commit ~a"
+                        commit)))
           (log-line "provision: copied heks-vps checkout to ~a" destination)))))
 
 (define* (write-target-keys! target config

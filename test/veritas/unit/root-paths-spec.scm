@@ -427,12 +427,11 @@
               (assert-equal #:expect 0 #:got status
                 #:name "The upgrade succeeds")
               (assert-equal #:expect
-                (list (list "git" "-C" checkout "pull" "--ff-only")
-                      (list "xbps-install" "-Suy")
+                (list (list "xbps-install" "-Suy")
                       (list (string-append checkout "/bin/heks-vps") "apply")
                       (list "reboot"))
                 #:got (reverse calls)
-                #:name "Pull, package update, apply and reboot run in order")
+                #:name "Package update, apply and reboot run in order")
               (assert-equal #:expect checkout #:got applied-root
                 #:name "The apply step sees HEKS_VPS_ROOT")
               (assert-equal #:expect "4242\n"
@@ -445,7 +444,7 @@
                 (setenv "HEKS_VPS_ROOT" old-root)
                 (unsetenv "HEKS_VPS_ROOT"))
             (remove-directory-tree directory)))))
-    (test "Auto-Upgrade Continues When Git Pull Fails"
+    (test "Auto-Upgrade Continues When the Tree Cannot Be Updated"
       (let* ((directory (make-temporary-directory "heks-vps-upgrade-pull"))
              (checkout (string-append directory "/checkout"))
              (marker (string-append directory "/last-upgrade"))
@@ -463,16 +462,19 @@
                       (rt:auto-upgrade
                        #:log-file #f
                        #:checkout-directory checkout
+                       ;; A repository that is not there: the fetch fails and
+                       ;; the upgrade carries on with the installed tree.
+                       #:repository (string-append directory "/no-such-repo.git")
                        #:marker-file marker
                        #:now 77
                        #:command-runner
                        (lambda (argv)
                          (set! calls (cons argv calls))
-                         (if (string=? (car argv) "git") 7 0))))))
+                         0)))))
               (assert-equal #:expect 0 #:got status
-                #:name "A failed pull does not abort the upgrade")
-              (assert-true (contains? (get-output-string err) "git pull failed")
-                #:name "The pull failure is logged")
+                #:name "A failed update does not abort the upgrade")
+              (assert-true (contains? (get-output-string err) "heks-vps not updated")
+                #:name "The update failure is logged")
               (assert-true (file-exists? marker)
                 #:name "The upgrade marker is written")
               (assert-true
@@ -517,8 +519,7 @@
               (assert-equal #:expect #f #:got (file-exists? marker)
                 #:name "No success marker is written")
               (assert-equal #:expect
-                (list (list "git" "-C" checkout "pull" "--ff-only")
-                      (list "xbps-install" "-Suy"))
+                (list (list "xbps-install" "-Suy"))
                 #:got (reverse calls)
                 #:name "Apply and reboot do not run after a package failure")))
           (lambda ()
@@ -568,6 +569,157 @@
                 (setenv "HEKS_VPS_ROOT" old-root)
                 (unsetenv "HEKS_VPS_ROOT"))
             (remove-directory-tree directory)))))))
+
+(define (git! . arguments)
+  "Run git with ARGUMENTS; return its exit status."
+  (rt:run-command (cons "git" arguments)))
+
+(define (git-commit! directory message)
+  "Commit everything in DIRECTORY as a throwaway identity, unsigned.
+
+The identity and `commit.gpgsign=false' are passed on every commit: a machine
+whose global git config signs commits has no key for a test address, and a
+test that failed on the operator's git config would be a test of that config."
+  (rt:run-command
+   (list "git" "-C" directory
+         "-c" "user.email=heks-vps-test@example.org"
+         "-c" "user.name=heks-vps test"
+         "-c" "commit.gpgsign=false"
+         "commit" "--quiet" "--all" "-m" message)))
+
+(define (upstream-with-commit! base content)
+  "Create a bare repository under BASE holding one commit of CONTENT.
+
+Returns (list REPO SEED HEAD): the bare repository, a working copy that pushes
+to it, and the commit's full hash."
+  (let ((repo (string-append base "/remote.git"))
+        (seed (string-append base "/seed")))
+    (git! "init" "--bare" "--quiet" repo)
+    (git! "clone" "--quiet" repo seed)
+    (core:write-file-atomic (string-append seed "/config.scm") content)
+    (core:write-file-atomic (string-append seed "/README.org") "readme\n")
+    (git! "-C" seed "add" "--all")
+    (git-commit! seed "one")
+    (git! "-C" seed "push" "--quiet" "origin" "HEAD:main")
+    (git! "-C" repo "symbolic-ref" "HEAD" "refs/heads/main")
+    (list repo seed
+          (string-trim-both
+           (let-values (((_ output)
+                         (rt:run-capture (list "git" "-C" seed "rev-parse" "HEAD"))))
+             output)))))
+
+(define (snapshot! directory content)
+  "Write CONTENT as a checkout with no history of its own."
+  (core:mkdir-p directory)
+  (core:write-file-atomic (string-append directory "/config.scm") content)
+  (core:write-file-atomic (string-append directory "/README.org") "readme\n"))
+
+(define (adopt base marker)
+  "Run upgrade-checkout on the checkout under BASE with a commit MARKER file."
+  (rt:upgrade-checkout #:directory (string-append base "/checkout")
+                       #:repository (string-append base "/remote.git")
+                       #:commit-file marker))
+
+(define (file-text path)
+  (call-with-input-file path get-string-all))
+
+(define (checkout-suite)
+  (suite "Checkout upgrade"
+    #:concurrent? #f
+    (test "A Snapshot From the Medium Becomes a Checkout"
+      (let ((base (make-temporary-directory "heks-vps-adopt"))
+            (marker #f))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let* ((upstream (upstream-with-commit! base "v1\n"))
+                   (seed (cadr upstream))
+                   (head (caddr upstream))
+                   (checkout (string-append base "/checkout")))
+              (set! marker (string-append base "/iso-commit"))
+              (snapshot! checkout "v1\n")
+              (core:write-file-atomic marker (string-append head "\n"))
+              (let-values (((status message) (adopt base marker)))
+                (assert-equal #:expect 0 #:got status
+                  #:name "The snapshot is adopted and is up to date")
+                (assert-true (contains? message "already at")
+                  #:name "and reports the commit it is at")
+                (assert-true (core:directory? (string-append checkout "/.git"))
+                  #:name "The checkout has a git repository now"))
+              (core:write-file-atomic (string-append seed "/config.scm") "v2\n")
+              (git! "-C" seed "add" "--all")
+              (git-commit! seed "two")
+              (git! "-C" seed "push" "--quiet" "origin" "HEAD:main")
+              (let-values (((status message) (adopt base marker)))
+                (assert-equal #:expect 0 #:got status
+                  #:name "A later commit fast-forwards the adopted checkout")
+                (assert-true (contains? message "->")
+                  #:name "and the message says where it came from")
+                (assert-equal #:expect "v2\n"
+                  #:got (file-text (string-append checkout "/config.scm"))
+                  #:name "The new file is on disk"))
+              (core:write-file-atomic (string-append checkout "/config.scm")
+                                      "local\n")
+              (core:write-file-atomic (string-append seed "/config.scm") "v3\n")
+              (git! "-C" seed "add" "--all")
+              (git-commit! seed "three")
+              (git! "-C" seed "push" "--quiet" "origin" "HEAD:main")
+              (let-values (((status message) (adopt base marker)))
+                (assert-equal #:expect 1 #:got status
+                  #:name "A local change stops the fast-forward")
+                (assert-true (contains? message "local changes")
+                  #:name "and the message names the reason")
+                (assert-equal #:expect "local\n"
+                  #:got (file-text (string-append checkout "/config.scm"))
+                  #:name "The local file is left alone"))))
+          (lambda () (remove-directory-tree base)))))
+    (test "A Snapshot With No Commit Record Is Still Adopted"
+      (let ((base (make-temporary-directory "heks-vps-adopt-norecord")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (upstream-with-commit! base "v1\n")
+            (snapshot! (string-append base "/checkout") "v1\n")
+            (let-values (((status message)
+                          (adopt base (string-append base "/no-marker"))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The commit is found by its tree when nothing recorded it")
+              (assert-true (contains? message "already at")
+                #:name "The checkout sits on the branch's history")))
+          (lambda () (remove-directory-tree base)))))
+    (test "A Tree That Matches No Commit Is Refused"
+      (let ((base (make-temporary-directory "heks-vps-adopt-dirty")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let* ((upstream (upstream-with-commit! base "v1\n"))
+                   (head (caddr upstream))
+                   (checkout (string-append base "/checkout"))
+                   (marker (string-append base "/iso-commit")))
+              (snapshot! checkout "edited after the copy\n")
+              (core:write-file-atomic marker (string-append head "\n"))
+              (let-values (((status message) (adopt base marker)))
+                (assert-equal #:expect 1 #:got status
+                  #:name "A tree with changes of its own is not adopted")
+                (assert-true (contains? message "not the tree of any commit")
+                  #:name "and the message says why")
+                (assert-equal #:expect "edited after the copy\n"
+                  #:got (file-text (string-append checkout "/config.scm"))
+                  #:name "The files are left as they were"))))
+          (lambda () (remove-directory-tree base)))))
+    (test "Without a Repository the Upgrade Says So"
+      (let ((directory (make-temporary-directory "heks-vps-adopt-norepo")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let-values (((status message)
+                          (rt:upgrade-checkout #:directory directory
+                                               #:repository #f)))
+              (assert-equal #:expect 1 #:got status
+                #:name "No repository is a failure, not a silent nothing")
+              (assert-true (contains? message "heks-vps-repository")
+                #:name "and the message names the setting")))
+          (lambda () (remove-directory-tree directory)))))))
 
 (define (iso-suite)
   (suite "ISO and provisioning paths"
@@ -1602,6 +1754,7 @@ prefix - is then tested over a local file: URL, with no network."
   (veritas-run #:concurrent? #f #:shuffle? #f
     (ownership-suite)
     (upgrade-suite)
+    (checkout-suite)
     (iso-suite)
     (certbot-suite)
     (tools-suite)
