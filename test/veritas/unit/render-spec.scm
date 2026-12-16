@@ -562,6 +562,14 @@
              (script (read-entry "/etc/heks-vps/jobs/clone-applications.scm" entries)))
         (assert-true (> (length (application-repositories)) 20)
           #:name "The full application repository list is configured")
+        (assert-true
+          (contains? (cdr (assoc "byggsteg" (application-repositories)))
+                     "github.com/jjba23/byggsteg")
+          #:name "A project mirrored on GitHub is cloned from GitHub")
+        (assert-true
+          (contains? (cdr (assoc "consceal" (application-repositories)))
+                     "codeberg.org")
+          #:name "A project not mirrored on GitHub stays on Codeberg")
         (assert-true (contains? script "(heks-vps runtime)")
           #:name "The clone job calls the runtime")
         (assert-true (contains? script "clone-applications")

@@ -64,6 +64,8 @@
             guix-archive-directory
             guix-archive-cache-directory
             guix-archive-filename
+            guix-archive-mirrors
+            guix-archive-urls
             guix-archive-url
             app-daemons
             app-daemon-names
@@ -414,10 +416,30 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
   "Return the file name Guix publishes its binary installation under."
   (format #f "guix-binary-~a.x86_64-linux.tar.xz" version))
 
+;; Where the Guix binary installation is fetched from, in the order the
+;; downloader tries them.  `ftpmirror.gnu.org' is GNU's redirector: it answers
+;; with the mirror near the caller, which is the fast one without anybody
+;; naming it.  `mirrors.kernel.org' is a fast mirror in its own right and
+;; serves the same tree directly.  `ftp.gnu.org' is the canonical host and the
+;; last resort - the one that was slow enough to look like a hang at
+;; "downloading Guix" for twenty minutes.  A mirror that fails, or serves a
+;; file whose digest is not the pinned one, is skipped for the next; the
+;; archive itself is verified by its SHA-256 whichever of them answered, so a
+;; mirror is trusted for speed and not for content.
+(define guix-archive-mirrors
+  '("https://ftpmirror.gnu.org/guix/"
+    "https://mirrors.kernel.org/gnu/guix/"
+    "https://ftp.gnu.org/gnu/guix/"))
+
+(define (guix-archive-urls version)
+  "Return the URLs the Guix binary installation for VERSION is tried from."
+  (map (lambda (base)
+         (string-append base (guix-archive-filename version)))
+       guix-archive-mirrors))
+
 (define (guix-archive-url version)
-  "Return the URL of the Guix binary installation for VERSION."
-  (string-append "https://ftp.gnu.org/gnu/guix/"
-                 (guix-archive-filename version)))
+  "Return the first URL of the Guix binary installation for VERSION."
+  (car (guix-archive-urls version)))
 
 ;;; ====== Shared service and maintenance data ======
 

@@ -5,11 +5,11 @@ All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
 * v3.11.2 — 2026-12-16
-- *The Guix archive download is no longer a silent hang.*  `iso build` ran `curl -fsSL <url> -o <archive>`: silent, no timeout, no resume, straight to the final path.  A slow ftp.gnu.org looked like a frozen "heks-vps: downloading Guix 1.5.0" for twenty minutes, a stalled connection waited forever, and a killed download left a partial file at the archive's own path - which every later build resolved, failed the digest check on, and refused with no hint that it was half a download.
-  - curl now draws its progress bar (`--progress-bar`) with a connect timeout, `--speed-limit 1024 --speed-time 60` (a connection under 1 KiB/s for a minute is dropped) and `--retry 3 --retry-delay 5`, and it writes to `<archive>.part` with `--continue-at -`.
-  - the build prints the URL, the `.part` path and whether it is resuming; the file is renamed into place only after its SHA-256 matched the pinned digest, so the archive's path is never a half-download.
-  - a curl failure names the exit status and the kept partial file, and points at `--guix-archive` (or the `guix-archive` setting) for a copy already on the host; a download whose digest does not match is deleted instead of failing every later run.
-  - tests: the curl argv carries the resume and stall flags and writes to the `.part` file; an interrupted download keeps its partial and the next run resumes it into the medium; a wrong-digest download is deleted.  `docs/iso.org` describes the behaviour.
+- *The Guix archive download is no longer a silent hang.*  ~iso build~ ran ~curl -fsSL <url> -o <archive>~: silent, no timeout, no resume, straight to the final path.  A slow ftp.gnu.org looked like a frozen "heks-vps: downloading Guix 1.5.0" for twenty minutes, a stalled connection waited forever, and a killed download left a partial file at the archive's own path - which every later build resolved, failed the digest check on, and refused with no hint that it was half a download.
+  - curl now draws its progress bar (~--progress-bar~) with a connect timeout, ~--speed-limit 1024 --speed-time 60~ (a connection under 1 KiB/s for a minute is dropped) and ~--retry 3 --retry-delay 5~, and it writes to ~<archive>.part~ with ~--continue-at -~.
+  - the build prints the URL, the ~.part~ path and whether it is resuming; the file is renamed into place only after its SHA-256 matched the pinned digest, so the archive's path is never a half-download.
+  - a curl failure names the exit status and the kept partial file, and points at ~--guix-archive~ (or the ~guix-archive~ setting) for a copy already on the host; a download whose digest does not match is deleted instead of failing every later run.
+  - tests: the curl argv carries the resume and stall flags and writes to the ~.part~ file; an interrupted download keeps its partial and the next run resumes it into the medium; a wrong-digest download is deleted.  ~docs/iso.org~ describes the behaviour.
 
 * v3.11.1 — 2026-12-16
 - *Every page was checked against the code, and the differences fixed.*  A pass over the README and the seven pages under docs/ found one real code bug and a set of stale or wrong statements:

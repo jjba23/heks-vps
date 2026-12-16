@@ -30,6 +30,8 @@
             locale
             locales
             application-repositories
+            application-repository-url
+            codeberg-only-projects
             ssh-authorized-keys
             iso-repository
             iso-target-disk
@@ -107,14 +109,28 @@
      "uk_UA.UTF-8" "hi_IN.UTF-8")))
 
 ;; The Jointhefreeworld application stack, cloned into the Byggsteg
-;; job-clone directory with a trunk directory per project.  ggg lives on
-;; GitHub; the rest are Codeberg repositories.
+;; job-clone directory with a trunk directory per project.
+;;
+;; Every project is cloned from its GitHub repository
+;; (`https://github.com/jjba23/<name>'), which is the mirror that is fast from
+;; a server wherever it is - Codeberg and Savannah are the slow ones this list
+;; avoids.  Five projects are not mirrored on GitHub and stay on Codeberg;
+;; `codeberg-only-projects' is that list and nothing else names Codeberg.  A
+;; project that moves gets its name out of (or into) that list: the clone job
+;; points an existing checkout at the URL this list names.
+(define codeberg-only-projects
+  '("consceal" "guile-show-hub" "inkaartbrenger" "keuringsdienst"
+    "web-welkomscherm"))
+
+(define (application-repository-url name)
+  "Return the URL the application project NAME is cloned from."
+  (if (member name codeberg-only-projects)
+      (format #f "https://codeberg.org/jjba23/~a" name)
+      (format #f "https://github.com/jjba23/~a.git" name)))
+
 (define (default-application-repositories)
   (map (lambda (name)
-         (cons name
-               (if (string=? name "ggg")
-                   "https://github.com/jjba23/ggg"
-                   (format #f "https://codeberg.org/jjba23/~a" name))))
+         (cons name (application-repository-url name)))
        '("bewaking" "byggsteg" "carvoeiro-water-fun" "consceal"
          "free-alacarte" "ggg" "guile-show-hub" "heks-linux" "hygguile"
          "inkaartbrenger" "iter-vitae" "jointhefreeworld"

@@ -432,6 +432,12 @@ place only after its digest matched.  A file at `<path>' is therefore either
 the verified archive or one the operator put there - never a half-download
 that every later build would reject on its digest.
 
+The mirrors in `guix-archive-mirrors' are tried in order - ftpmirror.gnu.org
+(GNU's redirector), mirrors.kernel.org, then ftp.gnu.org - and a mirror that
+fails or serves a file whose digest is not the pinned one is skipped for the
+next; a partial download is resumed from whichever mirror answers, because
+they all serve the same archive.
+
 Either way the digest is the pinned one.  A local file is not a reason to skip
 the check: it is the reason the check can be made without the network."
   (if (not (set:enable-guix?))
@@ -440,15 +446,10 @@ the check: it is the reason the check can be made without the network."
              (wanted (string-downcase (set:guix-binary-checksum)))
              (path (or archive (join-path work "guix" name)))
              (partial (string-append path ".part"))
-             (url (core:guix-archive-url (set:guix-version))))
-        (define (verify file downloaded?)
+             (urls (core:guix-archive-urls (set:guix-version))))
+        (define (verify file)
           (let ((actual (rt:sha256-of-file file)))
             (unless (equal? actual wanted)
-              ;; A download that does not verify is deleted: leaving it would
-              ;; fail every later run on the digest with no way to tell a
-              ;; corrupt transfer from a wrong file.
-              (when (and downloaded? (file-exists? file))
-                (catch #t (lambda () (delete-file file)) (lambda args #f)))
               (error (format #f "iso build: ~a does not match the pinned digest (sha256 ~a); remove it or pass --guix-archive FILE with a verified copy"
                              file actual)
                      actual wanted))
@@ -457,7 +458,7 @@ the check: it is the reason the check can be made without the network."
          ((or archive (file-exists? path))
           (unless (file-exists? path)
             (error "iso build: the Guix archive does not exist" path))
-          (verify path #f)
+          (verify path)
           (format port "heks-vps: carrying Guix ~a from ~a~%"
                   (set:guix-version) path)
           path)
@@ -465,32 +466,61 @@ the check: it is the reason the check can be made without the network."
           (rt:mkdir-p (dirname path))
           (unless (rt:find-in-path "curl")
             (error "iso build: curl is needed to fetch the Guix archive; install curl, or pass --guix-archive FILE to carry a copy you already have"))
-          (format port "heks-vps: downloading Guix ~a from ~a~%  ~a~%"
-                  (set:guix-version) url
+          (format port "heks-vps: downloading Guix ~a~%  ~a~%"
+                  (set:guix-version)
                   (if (file-exists? partial)
                       (format #f "resuming the partial download at ~a" partial)
                       (format #f "into ~a; curl shows its progress below, a stalled connection is dropped after 60 seconds and retried" partial)))
           (force-output port)
-          (let ((status (command-runner
-                         (list "curl" "--fail" "--location" "--show-error"
-                               "--progress-bar"
-                               "--connect-timeout" "30"
-                               "--speed-limit" "1024" "--speed-time" "60"
-                               "--retry" "3" "--retry-delay" "5"
-                               "--continue-at" "-"
-                               "--output" partial
-                               url))))
-            (unless (zero? status)
-              (error (format #f "iso build: cannot download the Guix archive from ~a (curl exit ~a); the partial download is kept at ~a and the next run resumes it - or pass --guix-archive FILE to carry a copy you already have"
-                             url status partial)
-                     status))
-            (verify partial #t)
-            (when (file-exists? path)
-              (catch #t (lambda () (delete-file path)) (lambda args #f)))
-            (rename-file partial path)
-            (format port "heks-vps: downloaded Guix ~a and verified its digest~%"
-                    (set:guix-version))
-            path))))))
+          (let loop ((remaining urls) (tried '()))
+            (if (null? remaining)
+                (error (format #f "iso build: cannot download the Guix archive from any mirror (~a); ~a - or pass --guix-archive FILE to carry a copy you already have"
+                               (string-join (reverse tried) ", ")
+                               (if (file-exists? partial)
+                                   (format #f "the partial download is kept at ~a and the next run resumes it" partial)
+                                   "nothing was kept"))
+                       (length tried))
+                (let* ((url (car remaining))
+                       (status
+                        (begin
+                          (format port "  ~a ~a~%"
+                                  (if (file-exists? partial) "resuming from" "trying")
+                                  url)
+                          (force-output port)
+                          (command-runner
+                           (list "curl" "--fail" "--location" "--show-error"
+                                 "--progress-bar"
+                                 "--connect-timeout" "30"
+                                 "--speed-limit" "1024" "--speed-time" "60"
+                                 "--retry" "3" "--retry-delay" "5"
+                                 "--continue-at" "-"
+                                 "--output" partial
+                                 url)))))
+                  (cond
+                   ((not (zero? status))
+                    ;; The partial file is kept: the next mirror - or the next
+                    ;; run - resumes the same bytes, because every mirror serves
+                    ;; the same archive.
+                    (loop (cdr remaining)
+                          (cons (format #f "~a (curl exit ~a)" url status) tried)))
+                   ((equal? (rt:sha256-of-file partial) wanted)
+                    (when (file-exists? path)
+                      (catch #t (lambda () (delete-file path)) (lambda args #f)))
+                    (rename-file partial path)
+                    (format port "heks-vps: downloaded Guix ~a from ~a and verified its digest~%"
+                            (set:guix-version) url)
+                    path)
+                   (else
+                    ;; A mirror served something else: never leave it at
+                    ;; `.part' for the next run to fail its digest on.
+                    (format port "heks-vps: ~a did not serve the pinned archive; trying the next mirror~%"
+                            url)
+                    (catch #t
+                      (lambda ()
+                        (when (file-exists? partial) (delete-file partial)))
+                      (lambda args #f))
+                    (loop (cdr remaining)
+                          (cons (format #f "~a (wrong digest)" url) tried))))))))))))
 
 (define* (build-iso-command arguments #:key
                             (port (current-output-port))

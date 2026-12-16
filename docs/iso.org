@@ -72,11 +72,16 @@ something nobody builds in on a provisioning medium.
 ~iso build~ fetches the archive at build time when ~enable-guix?~ is true and
 verifies it against ~guix-binary-checksum~; ~--guix-archive FILE~ (or the
 ~guix-archive~ setting) carries a copy already on the host instead, which is
-what a machine with a mirror or a slow link wants.  Either way the digest is
-checked before the medium is built: a local file is a reason to be able to
-verify without the network, not a reason to skip it.  ~iso render~ stays a
-pure render: it carries the archive only when the ~guix-archive~ setting
-already names a local file, never by downloading one.
+what a machine with a mirror or a slow link wants.  The mirrors are tried in
+order: ~ftpmirror.gnu.org~ (GNU's redirector, which answers with the mirror
+near the caller), ~mirrors.kernel.org~, and ~ftp.gnu.org~ as the last resort -
+a mirror that fails or serves a file whose digest is not the pinned one is
+skipped for the next, and a partial download is resumed from whichever mirror
+answers.  Either way the digest is checked before the medium is built: a
+local file is a reason to be able to verify without the network, not a reason
+to skip it.  ~iso render~ stays a pure render: it carries the archive only
+when the ~guix-archive~ setting already names a local file, never by
+downloading one.
 
 The download itself is a ~curl~ with a progress bar into ~<archive>.part~, not
 the final name: a connection slower than 1 KiB/s for a minute is dropped and
@@ -186,7 +191,7 @@ is given; it is always kept when the build fails.
 7. Runs ~bin/heks-vps secrets bootstrap~ and ~bin/heks-vps apply~ inside the
    new root with ~chroot~ and argv lists only.  ~apply~ installs packages
    (including Void's ~nix~ when ~enable-nix?~), the collection's own tools,
-   Guix from the carried archive when there is one and from ftp.gnu.org
+   Guix from the carried archive when there is one and from the GNU mirrors
    otherwise, accounts, services, monitoring binaries and the rest of the
    configuration.
 8. Runs ~secrets-apply~, clones the application checkouts and installs the

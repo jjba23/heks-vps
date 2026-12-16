@@ -19,10 +19,10 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~timezone~ | ~Europe/Amsterdam~ | Host timezone. |
 | ~locale~ | ~en_US.utf8~ | Host locale. |
 | ~locales~ | wolk locale list | Locales enabled in ~/etc/default/libc-locales~. |
-| ~application-repositories~ | the 28 wolk repositories | The ~(name . url)~ list ~heks-vps apps clone~ clones into ~<clone-root>/<name>/trunk~. |
+| ~application-repositories~ | the 28 wolk repositories | The ~(name . url)~ list ~heks-vps apps clone~ clones into ~<clone-root>/<name>/trunk~.  Each project is cloned from GitHub (~https://github.com/jjba23/<name>.git~); the five not mirrored there (~codeberg-only-projects~) stay on Codeberg. |
 | ~ssh-authorized-keys~ | ~'()~ | Public SSH keys installed for root and the admin account by the ISO. |
 | ~iso-ssh-key-files~ | ~'()~ | Files holding public keys the ISO installs for root and the admin account.  ~iso render~ and ~iso build~ read them, so ~sudo maak iso-build~ needs no ~--ssh-key~; a missing file is reported and skipped. |
-| ~iso-repository~ | Void current repo | XBPS repository used by the ISO build and target install. |
+| ~iso-repository~ | ~https://repo-default.voidlinux.org/current~ | XBPS repository used by the ISO build and target install.  Void's CDN and regional mirrors are usually faster from a VPS: ~https://repo-fastly.voidlinux.org/current~, ~https://repo-de.voidlinux.org/current~, ~https://repo-fi.voidlinux.org/current~; ~--repository URL~ overrides it for one build. |
 | ~iso-target-disk~ | ~auto~ | Target disk for the ISO provisioning, or a device path such as ~/dev/sda~. |
 | ~iso-after-action~ | ~reboot~ | ISO action after install: ~reboot~, ~poweroff~ or ~none~. |
 | ~secrets-directory~ | ~/etc/secrets~ | Source secrets read by radio, Podman and monitoring jobs. |

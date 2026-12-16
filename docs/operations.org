@@ -188,8 +188,10 @@ unpacked into ~/gnu~ and ~/var/guix~, with the ~guixbuild~ group, the ten
 and ~guix~ and ~guix-daemon~ linked into ~/usr/local/bin~.  The archive is
 ~/var/cache/heks-vps/guix-binary-<version>.x86_64-linux.tar.xz~ when it is
 there - which is where a medium that carries Guix has the provisioner copy it
-- and a download from ftp.gnu.org when it is not.  Either way it is checked
-against ~guix-binary-checksum~ before anything is unpacked.
+- and a download from the GNU mirrors when it is not: ~ftpmirror.gnu.org~,
+then ~mirrors.kernel.org~, then ~ftp.gnu.org~, skipping a mirror that fails or
+serves a wrong archive.  Either way it is checked against
+~guix-binary-checksum~ before anything is unpacked.
 
 Guix's binary installation writes a systemd unit and a sysvinit script,
 neither of which Void has, so this tree also renders ~/etc/sv/guix-daemon/run~

@@ -994,11 +994,11 @@ to it, and the commit's full hash."
                 (assert-true
                  (if (find (lambda (argv)
                              (and (string=? (car argv) "curl")
-                                  (member "https://ftp.gnu.org/gnu/guix/guix-binary-1.5.0.x86_64-linux.tar.xz"
+                                  (member "https://ftpmirror.gnu.org/guix/guix-binary-1.5.0.x86_64-linux.tar.xz"
                                           argv)))
                            calls)
                      #t #f)
-                 #:name "curl is asked for the pinned Guix release")
+                 #:name "curl is asked for the pinned Guix release at the GNU redirector first")
                 (let ((curl (find (lambda (argv) (string=? (car argv) "curl"))
                                   calls)))
                   (assert-true (if (and (member "--continue-at" curl)
@@ -1107,6 +1107,87 @@ to it, and the commit's full hash."
           (lambda ()
             (chdir old-cwd)
             (remove-directory-tree base)))))
+    (test "A Mirror That Fails or Serves the Wrong File Is Skipped"
+      (let* ((base (make-temporary-directory "heks-vps-iso-guix-mirrors"))
+             (work (string-append base "/work"))
+             (name "guix-binary-1.5.0.x86_64-linux.tar.xz")
+             (partial (string-append work "/guix/" name ".part"))
+             (content "downloaded guix archive\n")
+             (digest (begin
+                       (core:mkdir-p base)
+                       (core:write-file-atomic (string-append base "/probe") content)
+                       (rt:sha256-of-file (string-append base "/probe"))))
+             (calls '())
+             (out (open-output-string))
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (parameterize ((current-output-port out)
+                           (current-error-port (open-output-string))
+                           (set:enable-guix? #t)
+                           (set:guix-binary-checksum digest))
+              (assert-equal #:expect 0
+                #:got (build-iso-command
+                       (list "--output" (string-append base "/out.iso")
+                             "--work-dir" work "--after" "poweroff")
+                       #:uid 0
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         (cond
+                          ((string=? (car argv) "curl")
+                           (let ((url (last argv))
+                                 (part (cadr (member "--output" argv))))
+                             (cond
+                              ((string-prefix? "https://ftpmirror.gnu.org/" url)
+                               ;; First mirror: connection drops.
+                               28)
+                              ((string-prefix? "https://mirrors.kernel.org/" url)
+                               ;; Second mirror: serves something else.
+                               (core:mkdir-p (dirname part))
+                               (core:write-file-atomic part "an html error page\n")
+                               0)
+                              (else
+                               ;; Third mirror: the pinned archive.
+                               (core:mkdir-p (dirname part))
+                               (core:write-file-atomic part content)
+                               0))))
+                          ((and (string=? (car argv) "git")
+                                (member "clone" argv))
+                           (core:mkdir-p (last argv))
+                           0)
+                          (else 0))))
+                #:name "The build falls through to the mirror that serves the archive")
+              (let ((curl-urls (filter-map
+                                (lambda (argv)
+                                  (and (string=? (car argv) "curl")
+                                       (last argv)))
+                                calls)))
+                (assert-true
+                 (if (and (member "https://ftpmirror.gnu.org/guix/guix-binary-1.5.0.x86_64-linux.tar.xz"
+                                  curl-urls)
+                          (member "https://mirrors.kernel.org/gnu/guix/guix-binary-1.5.0.x86_64-linux.tar.xz"
+                                  curl-urls)
+                          (member "https://ftp.gnu.org/gnu/guix/guix-binary-1.5.0.x86_64-linux.tar.xz"
+                                  curl-urls))
+                     #t #f)
+                 #:name "All three mirrors were tried in order")
+              (assert-true
+               (contains? (get-output-string out) "did not serve the pinned archive")
+               #:name "The mirror that served the wrong file is named")
+              (assert-equal #:expect content
+                #:got (call-with-input-file
+                          (string-append work "/include/heks-vps/guix/" name)
+                        get-string-all)
+                #:name "The medium carries the verified archive")
+              (assert-equal #:expect #f
+                #:got (file-exists? partial)
+                #:name "No .part file is left behind"))))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
     (test "A Downloaded Archive With the Wrong Digest Is Deleted"
       (let* ((base (make-temporary-directory "heks-vps-iso-guix-bad-download"))
              (work (string-append base "/work"))
@@ -1141,9 +1222,9 @@ to it, and the commit's full hash."
                        (lambda args args))))
                 (assert-true
                  (if (and caught
-                          (error-mentions? caught "does not match the pinned digest"))
+                          (error-mentions? caught "cannot download the Guix archive"))
                      #t #f)
-                 #:name "A download with the wrong digest is refused")
+                 #:name "Every mirror serving the wrong digest fails the build")
                 (assert-equal #:expect #f
                   #:got (file-exists? partial)
                   #:name "And the bad download is deleted, not left to fail later runs"))))

@@ -2149,9 +2149,8 @@ re-applied when its settings change."
          (begin
            (format #t "guix is already installed~%")
            0)
-         (let* ((url (or url
-                         (format #f "https://ftp.gnu.org/gnu/guix/guix-binary-~a.x86_64-linux.tar.xz"
-                                 version)))
+         (let* ((urls (if url (list url) (guix-archive-urls version)))
+                (wanted (string-downcase checksum))
                 (work (format #f "/tmp/heks-vps-guix-~a" (getpid)))
                 (tarball (string-append work "/guix-binary.tar.xz"))
                 (carried? (and archive (file-exists? archive)))
@@ -2165,9 +2164,37 @@ re-applied when its settings change."
                      (format #t "guix: unpacking the archive the medium carried (~a)~%"
                              archive)
                      (copy-file-mode archive tarball #o600))
-                   (let ((status (run-command (list "curl" "-fsSL" url "-o" tarball))))
-                     (unless (zero? status)
-                       (error "guix download failed" status))))
+                   ;; The mirrors are tried in order and a mirror that serves
+                   ;; something other than the pinned archive is skipped: a
+                   ;; store is installed from the bytes whose SHA-256 matched,
+                   ;; not from the first URL that answered.
+                   (let loop ((remaining urls))
+                     (if (null? remaining)
+                         (error "guix download failed" (length urls))
+                         (let* ((url (car remaining))
+                                (status (run-command
+                                         (list "curl" "-fsSL" url "-o" tarball))))
+                           (cond
+                            ((not (zero? status))
+                             (format #t "guix: ~a failed (exit ~a), trying the next mirror~%"
+                                     url status)
+                             (catch #t
+                               (lambda ()
+                                 (when (file-exists? tarball)
+                                   (delete-file tarball)))
+                               (lambda args #f))
+                             (loop (cdr remaining)))
+                            ((equal? (sha256-of-file tarball) wanted)
+                             (format #t "guix: downloaded from ~a~%" url))
+                            (else
+                             (format #t "guix: ~a did not serve the pinned archive, trying the next mirror~%"
+                                     url)
+                             (catch #t
+                               (lambda ()
+                                 (when (file-exists? tarball)
+                                   (delete-file tarball)))
+                               (lambda args #f))
+                             (loop (cdr remaining))))))))
                (let ((actual (sha256-of-file tarball)))
                  (unless (equal? actual (string-downcase checksum))
                    (error "guix checksum mismatch" actual checksum)))
