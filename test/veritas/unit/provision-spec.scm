@@ -74,6 +74,11 @@ BODY is extra shell text run after the argv is recorded."
                             #:mode #o644)
     (core:write-file-atomic (string-append checkout "/bin/heks-vps")
                             "#!/bin/sh\n" #:mode #o755)
+    ;; The boot theme's picture, as the checkout on the live medium carries it:
+    ;; the installer reads it from there to put beside the theme it writes.
+    (core:mkdir-p (string-append checkout "/resources/grub"))
+    (core:write-file-atomic (string-append checkout "/resources/grub/matrix.png")
+                            "fake matrix picture\n" #:mode #o644)
     ;; The live install checks that `secrets bootstrap' created this
     ;; marker; the stub chroot cannot run the real thing.
     (core:mkdir-p (string-append root "/etc/secrets"))
@@ -118,7 +123,17 @@ BODY is extra shell text run after the argv is recorded."
                   "  case \"$*\" in\n"
                   "    *\"$HEKS_STUB_CHROOT_FAIL\"*) exit 1 ;;\n"
                   "  esac\n"
-                  "fi\n"))
+                  "fi\n"
+                  ;; grub-mkconfig is what turns GRUB_THEME into the menu, so
+                  ;; record whether the theme was already in the target then.
+                  "case \"$*\" in\n"
+                  "  *grub-mkconfig*)\n"
+                  "    if [ -f \"$1/boot/grub/themes/heks/theme.txt\" ] && "
+                  "[ -f \"$1/boot/grub/themes/heks/matrix.png\" ] && "
+                  "[ -f \"$1/etc/default/grub\" ]; then\n"
+                  "      echo \"theme-before-grub-mkconfig\" >> \"$HEKS_STUB_LOG\"\n"
+                  "    fi ;;\n"
+                  "esac\n"))
     (list (cons 'bin bin) (cons 'root root) (cons 'disk disk)
           (cons 'keys keys) (cons 'log log) (cons 'conf conf)
           (cons 'checkout checkout) (cons 'guix guix))))
@@ -186,6 +201,58 @@ BODY is extra shell text run after the argv is recorded."
         (assert-equal #:expect #f
           #:got ((@@ (heks-vps provision) wait-for) "stub" 0 (lambda () #f))
           #:name "A wait with no time left returns #f")))
+    (test "The Log Reaches Every Console the Kernel Was Given"
+      (let ((base (make-temporary-directory "heks-vps-consoles")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let* ((cmdline (string-append base "/cmdline"))
+                   (devices (lambda (text)
+                              (core:write-file-atomic cmdline text #:mode #o644)
+                              ((@@ (heks-vps provision) console-devices)
+                               #:cmdline-file cmdline))))
+              (assert-equal
+                #:expect '("/dev/tty0")
+                #:got (devices (string-append
+                                "BOOT_IMAGE=/boot/vmlinuz ro "
+                                "console=tty0 console=ttyS0,115200 heks.auto=1\n"))
+                #:name "The VGA console is written to beside the serial /dev/console is")
+              (assert-equal #:expect '()
+                #:got (devices "ro console=ttyS0,115200 heks.auto=1\n")
+                #:name "A single console is /dev/console already and gets no second line")
+              (assert-equal #:expect '()
+                #:got (devices "heks.auto=1\n")
+                #:name "A command line with no console keeps /dev/console alone")
+              (assert-equal #:expect '()
+                #:got (devices "console=ttyS0,115200 console=ttyS0,9600\n")
+                #:name "The same console named twice is written to once")
+              (assert-equal #:expect '("/dev/ttyS0")
+                #:got (devices "console=ttyS0 console=tty0\n")
+                #:name "Whichever console is last is the one /dev/console is")
+              (assert-equal #:expect '("/dev/ttyS1")
+                #:got (devices "console=/dev/ttyS1 console=tty0\n")
+                #:name "A console named by its path is used as it is")))
+          (lambda () (remove-directory-tree base)))))
+    (test "An Unthemed GRUB Is What a Checkout Without the Picture Gets"
+      (let ((base (make-temporary-directory "heks-vps-grub-theme")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let* ((root (string-append base "/root"))
+                   (checkout (string-append base "/checkout"))
+                   (picture (string-append checkout "/resources/grub/matrix.png")))
+              (core:mkdir-p checkout)
+              (assert-equal #:expect #f
+                #:got (install-grub-theme! root #:checkout-source checkout)
+                #:name "A checkout with no picture writes no theme")
+              (assert-equal #:expect #f
+                #:got (file-exists? (string-append root "/etc/default/grub"))
+                #:name "and no GRUB_THEME naming a theme that is not there")
+              (core:write-file-atomic picture "picture\n")
+              (assert-equal #:expect #t
+                #:got (install-grub-theme! root #:checkout-source checkout)
+                #:name "With the picture, the theme is written")))
+          (lambda () (remove-directory-tree base)))))
     (test "Disk Detection Skips Virtual Block Devices"
       (let ((names ((@@ (heks-vps provision) block-names))))
         (assert-true (list? names)
@@ -351,6 +418,23 @@ BODY is extra shell text run after the argv is recorded."
               (assert-true
                (contains? log "grub-mkconfig -o /boot/grub/grub.cfg")
                #:name "grub-mkconfig writes the GRUB configuration")
+              (assert-true
+               (contains?
+                (read-text
+                 (string-append root "/boot/grub/themes/heks/theme.txt"))
+                "desktop-image: \"matrix.png\"")
+               #:name "The boot theme is written into the new system")
+              (assert-equal #:expect "fake matrix picture\n"
+                #:got (read-text
+                       (string-append root "/boot/grub/themes/heks/matrix.png"))
+                #:name "The picture beside the theme is the checkout's, byte for byte")
+              (assert-true
+               (contains?
+                (read-text (string-append root "/etc/default/grub"))
+                "GRUB_THEME=\"/boot/grub/themes/heks/theme.txt\"")
+               #:name "/etc/default/grub points GRUB at the theme")
+              (assert-true (contains? log "theme-before-grub-mkconfig")
+               #:name "The theme is there before grub-mkconfig reads it")
               (assert-true
                (file-exists? (string-append root "/etc/heks-vps/installed"))
                #:name "The installed marker is written")

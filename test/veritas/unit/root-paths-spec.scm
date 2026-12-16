@@ -730,6 +730,7 @@ to it, and the commit's full hash."
              (out (open-output-string))
              (err (open-output-string))
              (calls '())
+             (splash #f)
              (old-cwd (getcwd))
              (status #f))
         (dynamic-wind
@@ -749,7 +750,10 @@ to it, and the commit's full hash."
                  #:uid 0
                  #:command-runner
                  (iso-fake-runner
-                  (lambda (argv) (set! calls (cons argv calls)))
+                  (lambda (argv)
+                    (set! calls (cons argv calls))
+                    (when (string=? (car argv) "bash")
+                      (set! splash (getenv "SPLASH_IMAGE"))))
                   1))))
             (let* ((work (string-append base "/relative-work"))
                    (mklive (string-append work "/mklive"))
@@ -792,7 +796,16 @@ to it, and the commit's full hash."
                 #:got build-call
                 #:name "void-mklive receives the resolved paths and options")
               (assert-equal #:expect base #:got (getcwd)
-                #:name "The working directory is restored after the build")))
+                #:name "The working directory is restored after the build")
+              (assert-equal
+                #:expect (string-append
+                          (canonicalize-path
+                           (string-append (iso-source-directory) "/../.."))
+                          "/resources/grub/matrix.png")
+                #:got splash
+                #:name "void-mklive draws the boot menu over the checkout's matrix picture")
+              (assert-equal #:expect #f #:got (getenv "SPLASH_IMAGE")
+                #:name "SPLASH_IMAGE is put back after the build")))
           (lambda ()
             (chdir old-cwd)
             (remove-directory-tree base)))))

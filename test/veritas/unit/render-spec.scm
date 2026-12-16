@@ -40,6 +40,7 @@
   #:use-module (heks-vps apps)
   #:use-module (heks-vps provision)
   #:use-module (heks-vps iso)
+  #:use-module (heks-vps grub)
   #:use-module (heks-vps packages)
   #:use-module (heks-vps monitoring)
   #:use-module (heks-vps stores)
@@ -639,6 +640,25 @@
                (file-exists? (string-append
                               root "/usr/local/lib/heks-vps/provision.scm"))
                #:name "The provision library is installed for the live system")
+              ;; The boot theme: its text is a module the live system loads to
+              ;; write into the machine it installs, and its picture is a
+              ;; picture - copied byte for byte rather than through the plan.
+              (assert-true
+               (file-exists? (string-append
+                              root "/usr/local/lib/heks-vps/grub.scm"))
+               #:name "The boot theme module is installed for the live system")
+              (let* ((source (string-append
+                              (canonicalize-path
+                               (string-append (iso-source-directory) "/../.."))
+                              "/resources/grub/matrix.png"))
+                     (rendered (string-append
+                                root
+                                "/usr/local/share/heks-vps/resources/grub/matrix.png")))
+                (assert-true (file-exists? rendered)
+                  #:name "The boot menu's picture is carried in the include tree")
+                (assert-equal #:expect (rt:sha256-of-file source)
+                  #:got (rt:sha256-of-file rendered)
+                  #:name "and is the checkout's picture, byte for byte"))
               (assert-true
                (file-exists? (string-append
                               root "/usr/local/lib/heks-vps/core.scm"))
@@ -665,6 +685,39 @@
                 (assert-equal #:expect '() #:got shell-files
                   #:name "No shell script is included in the ISO"))))
           (lambda () (remove-directory-tree root)))))
+    (test "The Boot Theme Is a Green Menu Over the Rain"
+      (let ((theme (grub-theme))
+            (defaults (grub-defaults)))
+        (assert-equal #:expect "/boot/grub/themes/heks/theme.txt"
+          #:got (grub-theme-path)
+          #:name "The theme sits in the heks directory, as heks-linux's does")
+        (assert-equal #:expect "/boot/grub/themes/heks/matrix.png"
+          #:got (grub-background-path)
+          #:name "and its picture is the one beside it")
+        (assert-true (contains? theme "desktop-image: \"matrix.png\"")
+          #:name "The theme draws that picture behind the menu")
+        (assert-true (contains? theme "title-color: \"#39ff88\"")
+          #:name "The title is the palette's phosphor green")
+        (assert-true (contains? theme "+ boot_menu {")
+          #:name "The menu is a boot_menu component")
+        (assert-true (contains? theme "selected_item_color = \"#dfefe6\"")
+          #:name "The selected entry is the light ink")
+        (assert-true (contains? theme "e edits an entry")
+          #:name "The keys a person reaches for are named under the menu")
+        (assert-true
+         (contains? defaults
+                    "GRUB_THEME=\"/boot/grub/themes/heks/theme.txt\"")
+         #:name "/etc/default/grub points GRUB at the theme")
+        (assert-true (contains? defaults "GRUB_COLOR_NORMAL=\"light-green/black\"")
+          #:name "and gives the text menu the theme's colours")
+        (assert-true (contains? defaults "GRUB_DISABLE_SUBMENU=y")
+          #:name "and keeps the menu flat")
+        (assert-true
+         (file-exists?
+          (string-append
+           (canonicalize-path (string-append (iso-source-directory) "/../.."))
+           "/" (grub-background-source)))
+         #:name "The checkout carries the picture the theme and the medium draw")))
     (test "Configured SSH Key Files Reach the Medium"
       (let* ((directory (make-temporary-directory "heks-vps-iso-keys"))
              (key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIConfiguredKey wolk@example")

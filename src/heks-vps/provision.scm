@@ -31,6 +31,7 @@
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps runtime) #:prefix rt:)
   #:use-module ((heks-vps core) #:prefix core:)
+  #:use-module ((heks-vps grub) #:prefix grub:)
   #:export (parse-provision-conf
             provision-config-text
             partition-path
@@ -42,9 +43,57 @@
             kernel-versions
             copy-guix-archives!
             generate-initramfs!
+            install-grub-theme!
             provision-service-main))
 
+(define (console-device value)
+  "Return the device path of one `console=' VALUE, or #f when it names none.
+
+The kernel's console arguments carry their options after a comma -
+`ttyS0,115200' is `ttyS0' at 115200 baud - and the device is what stands
+before it; a value that is already a path is kept as it is."
+  (let* ((comma (string-index value #\,))
+         (device (if comma (substring value 0 comma) value)))
+    (cond
+     ((string-null? device) #f)
+     ((string-prefix? "/" device) device)
+     (else (string-append "/dev/" device)))))
+
+(define* (console-devices #:key (cmdline-file "/proc/cmdline"))
+  "Return the consoles the provisioning log is written to, beside stderr.
+
+The kernel gives `/dev/console' to the *last* `console=' on its command
+line and to nothing else, and the runit service that provisions the machine
+writes to `/dev/console' through its standard error.  The live medium boots
+with `console=tty0 console=ttyS0,115200 heks.auto=1' - the VGA console for a
+machine with a screen, the serial port for the VPS - so every line the
+install said went to ttyS0: on a VM with a screen the install was invisible
+and the boot looked like a plain Void login prompt.
+
+So the log goes to every console the command line names, and this is the
+list of them that standard error does not already write to: every one but
+the last, which is `/dev/console'.  Each console gets each line once - the
+screen of a machine with one, and the serial port of the VPS it is for -
+and a system started with one `console=' or none has nothing to add.
+
+The command line is read from CMDLINE-FILE, which is the kernel's own on a
+booted system and a file a spec can hand over."
+  (let* ((named (filter-map
+                 (lambda (word)
+                   (and (string-prefix? "console=" word)
+                        (console-device (substring word (string-length "console=")))))
+                 (string-split (or (rt:read-file-safe cmdline-file) "") #\space)))
+         (preferred (and (pair? named) (last named))))
+    (delete preferred (delete-duplicates named))))
+
 (define (log-line template . args)
+  "Write one line of the provisioning log to the file and every console.
+
+The file is what a machine left running for inspection is read from; the
+consoles are what a person watching the boot sees.  Standard error already
+reaches /dev/console - the kernel's preferred console, and where a person
+running the service by hand reads it - which is the one `console-devices'
+leaves out, so no console gets a line twice."
   (let ((text (string-append (apply format #f template args) "\n")))
     (display text (current-error-port))
     (force-output (current-error-port))
@@ -56,7 +105,7 @@
              (display text port)
              (close-port port)))
          (lambda args #f)))
-     '("/var/log/heks-vps-provision.log" "/dev/console"))))
+     (cons "/var/log/heks-vps-provision.log" (console-devices)))))
 
 (define trim core:trim)
 
@@ -514,7 +563,54 @@ Returns the names it copied."
                #:fatal? #t))
      versions)))
 
-(define (install-bootloader! root uefi? disk)
+(define* (install-grub-theme!
+          root
+          #:key
+          (checkout-source "/usr/local/share/heks-vps")
+          (background-source (grub:grub-background-source)))
+  "Write the boot theme, its picture and /etc/default/grub under ROOT.
+
+The theme is the one heks-linux boots with - green ink on the rain - so the
+machine this medium installs boots to the same screen as the medium and as a
+heks-linux machine: /boot/grub/themes/heks/theme.txt and the picture it draws
+behind the menu, and /etc/default/grub, which is where `grub-mkconfig' reads
+GRUB_THEME and the colours it falls back to on a machine GRUB cannot draw a
+picture on.
+
+The picture is the checkout's, the same file the medium's own boot menu was
+drawn with (void-mklive's SPLASH_IMAGE), so nothing is downloaded and the two
+boots cannot drift apart.  A checkout without it writes no GRUB_THEME at all:
+an entry naming a theme that is not there is an error screen where a boot menu
+should be, and an unthemed menu boots.  Returns #t when the theme was written
+and #f when the picture was missing."
+  (let ((picture (string-append (string-trim-right checkout-source #\/)
+                                "/" background-source)))
+    (if (not (file-exists? picture))
+        (begin
+          (log-line "provision: no boot theme picture at ~a; leaving GRUB unthemed"
+                    picture)
+          #f)
+        (begin
+          (rt:mkdir-p (string-append root (grub:grub-theme-directory)))
+          (rt:write-file-atomic (string-append root (grub:grub-theme-path))
+                                (grub:grub-theme)
+                                #:mode #o644)
+          (rt:copy-file-mode picture
+                             (string-append root (grub:grub-background-path))
+                             #o644)
+          (rt:write-file-atomic (string-append root "/etc/default/grub")
+                                (grub:grub-defaults)
+                                #:mode #o644)
+          (log-line "provision: the boot menu is themed (GRUB_THEME=~a)"
+                    (grub:grub-theme-path))
+          #t))))
+
+(define* (install-bootloader! root uefi? disk #:key
+                              (checkout-source "/usr/local/share/heks-vps"))
+  ;; Before anything writes to /boot: grub-mkconfig is what turns
+  ;; /etc/default/grub's GRUB_THEME into the menu every entry carries, and the
+  ;; theme it names has to be there when it reads it.
+  (install-grub-theme! root #:checkout-source checkout-source)
   (let* ((grub-argv (grub-install-argv uefi? disk))
          (status (run-soft (chroot-argv root grub-argv))))
     (when (and uefi? (not (zero? status)))
@@ -579,7 +675,8 @@ Returns the names it copied."
                                 (fstab-text root-uuid efi-uuid)
                                 #:mode #o644))
         (generate-initramfs! root)
-        (install-bootloader! root uefi? disk)
+        (install-bootloader! root uefi? disk
+                             #:checkout-source checkout-source)
         (rt:write-file-atomic
          (string-append root "/etc/heks-vps/installed")
          (format #f "~a\n" (car (gettimeofday)))

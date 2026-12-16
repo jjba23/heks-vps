@@ -19,8 +19,11 @@ The tree contains:
 - ~/etc/sv/heks-vps-provision/run~, a Guile Scheme runit service, and its
   enable link under ~/etc/runit/runsvdir/default/~.
 - ~/usr/local/lib/heks-vps/~, the live copy of ~provision~, ~runtime~,
-  ~core~ and ~cve~.
-- ~/usr/local/share/heks-vps/~, the checkout copied into the new system.
+  ~core~, ~cve~ and ~grub~.
+- ~/usr/local/share/heks-vps/~, the checkout copied into the new system,
+  including the boot theme's picture under ~resources/grub/matrix.png~.  It is
+  a picture, so it is copied byte for byte beside the plan rather than written
+  through it - a plan entry's content is text.
 - ~/heks-vps/provision.conf~, with the target disk, after action, admin user
   and repository.
 - ~/heks-vps/authorized_keys~, the SSH public keys from ~ssh-authorized-keys~,
@@ -33,11 +36,34 @@ The live service runs only when the kernel command line contains
 
 The medium boots with ~console=tty0 console=ttyS0,115200 heks.auto=1~.  The
 serial console is for the machine this medium is for: a VPS answers on a
-serial port and nothing else, and the provisioning service writes every line
-it logs to ~/dev/console~.  Without it the one thing a failed install has to
-say - why it failed - is on a screen nobody is looking at.  VGA comes first,
-so a machine with a screen keeps it; the kernel registers the consoles it
-finds and ~/dev/console~ is the last of them.
+serial port and nothing else, and without one the first thing a failed install
+has to say - why it failed - is a line nobody can see.
+
+Both consoles get the log, and each line once.  The kernel prints to every
+console it was given, but it hands ~/dev/console~ to the *last* of them - here
+~ttyS0~ - and that is where the runit service's own output goes, so a medium
+booted on a machine with a screen showed the plain Void login prompt and
+nothing of the install.  The provisioning service therefore writes every line
+it logs to each console the command line names: the VGA screen of a machine
+that has one, and the serial port of the VPS (see ~console-devices~ in
+~(heks-vps provision)~).
+
+* The boot menu
+
+The medium draws the boot theme heks-linux boots with: the rain,
+~resources/grub/matrix.png~, as the background of its GRUB menu and of its
+ISOLINUX menu.  ~iso build~ hands void-mklive the picture through its own
+~SPLASH_IMAGE~ variable, which is the file both menus are drawn over, so the
+medium and the machine it installs boot over the same picture.
+
+The machine the medium installs gets the whole theme
+(~/boot/grub/themes/heks/theme.txt~ with the picture beside it) and an
+~/etc/default/grub~ naming it in ~GRUB_THEME~, in the green on black the
+entries are drawn in, with the menu flat and always shown.  The provisioner
+writes both before ~grub-mkconfig~ runs, so the first boot of the new system
+is already themed.  ~(heks-vps grub)~ is where that text lives; a checkout
+without the picture writes no ~GRUB_THEME~ and says so rather than naming a
+theme that is not there.
 
 * What the medium installs from Void
 
@@ -196,12 +222,15 @@ is given; it is always kept when the build fails.
    configuration.
 8. Runs ~secrets-apply~, clones the application checkouts and installs the
    included SSH keys for root and the admin user.
-9. Writes ~/etc/fstab~, generates the initramfs with ~dracut --no-hostonly~
-   and installs GRUB for BIOS or UEFI (with a removable EFI fallback).
+9. Writes ~/etc/fstab~, generates the initramfs with ~dracut --no-hostonly~,
+   writes the boot theme (~/boot/grub/themes/heks/theme.txt~, its picture and
+   ~/etc/default/grub~) and installs GRUB for BIOS or UEFI with
+   ~grub-mkconfig~ (with a removable EFI fallback).
 10. Writes ~/etc/heks-vps/installed~ and reboots or powers off.
 
 If a step fails, the log is written to ~/var/log/heks-vps-provision.log~ and
-~/dev/console~; the live system stays up for inspection.
+to every console the kernel command line names; the live system stays up for
+inspection.
 
 * Notes and limits
 

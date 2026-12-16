@@ -179,6 +179,7 @@ The implementation is split into small modules under ~src/heks-vps/~:
 | ~apps.scm~     | Wolk application repository list and checkout clone job. |
 | ~provision.scm~ | Live ISO unattended disk install, bootstrap and bootloader setup. |
 | ~iso.scm~      | ISO include-tree renderer and ~void-mklive~ build command. |
+| ~grub.scm~     | The boot theme (theme.txt, the matrix picture and ~/etc/default/grub~) the medium and the machine it installs draw. |
 | ~nginx.scm~    | Complete nginx text renderer, static roots, upstreams and certificates. |
 | ~certbot.scm~  | Certificate list, initial request and activation jobs, renewal hook and cron entry. |
 | ~firewall.scm~ | iptables v4/v6 rules and sysctl hardening. |

@@ -39,6 +39,7 @@
   #:use-module ((heks-vps core) #:prefix core:)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps provision)
+  #:use-module (heks-vps grub)
   #:use-module ((heks-vps runtime) #:prefix rt:)
   #:export (iso-source-directory
             iso-artefact-version
@@ -52,6 +53,7 @@
             iso-kernel-arguments
             guix-archive-entries
             copy-guix-archive!
+            copy-boot-background!
             render-iso
             carry-guix-archive!
             build-iso-command))
@@ -62,13 +64,15 @@
 ;; What the live medium is told on the kernel command line, beyond the
 ;; `heks.auto=1' that starts the unattended install.
 ;;
-;; The two consoles are for the machine this medium is for: a VPS answers on
-;; a serial port and nothing else, and the provisioning service writes every
-;; line it logs to /dev/console.  VGA stays first so a machine with a screen
-;; keeps it; the kernel registers the consoles it finds and /dev/console is
-;; the last of them, so a host with no serial port still gets tty0.  Without
-;; this the first thing a failed install says - why it failed - is on a screen
-;; nobody is looking at.
+;; The two consoles are for the machines this medium is for: a VPS answers on
+;; a serial port and nothing else, and a machine with a screen answers on tty0.
+;; The kernel prints to both, but it gives /dev/console to the *last* of them -
+;; so this list alone put the provisioning log, which the runit service writes
+;; to /dev/console, on the serial port, and a VM with a screen booted to a plain
+;; Void login prompt and nothing of the install.  (heks-vps provision) writes
+;; the log to every console named here for that reason (see its
+;; `console-devices'), and VGA stays first so the order says which machine this
+;; is most likely to be.
 (define (iso-kernel-arguments)
   "Return the kernel arguments the live medium boots with."
   '("console=tty0" "console=ttyS0,115200" "heks.auto=1"))
@@ -169,6 +173,15 @@ instead of a checkout that cannot pull."
   (member name '(".git" ".freebuff" ".jj" "reports" "dist" "result"
                  "test" ".direnv" "target" "node_modules" ".cache")))
 
+;; A plan entry's content is text written through a UTF-8 port, so a picture
+;; cannot travel through one: `read-file' on the boot menu's matrix.png raises
+;; a decoding error, and a file read and written that way would not be the same
+;; bytes anyway.  The checkout's pictures are copied into the tree byte for
+;; byte instead - see `copy-boot-background!'.
+(define (picture-entry? name)
+  (any (lambda (suffix) (string-suffix? suffix name))
+       '(".png" ".jpg" ".jpeg" ".gif" ".webp" ".ico")))
+
 (define (checkout-file-entries root)
   "Return plan file entries that copy the checkout under ROOT."
   (let loop ((relative "") (result '()))
@@ -199,12 +212,14 @@ instead of a checkout that cannot pull."
                                    #:mode #o755)
                                   result)))
                      ((regular)
-                      (cons (file-entry
-                             (join-path "/usr/local/share/heks-vps" rel)
-                             (read-file full)
-                             #:mode (let ((mode (logand (stat:mode st) #o777)))
-                                      (if (zero? mode) #o644 mode)))
-                            result))
+                      (if (picture-entry? rel)
+                          result
+                          (cons (file-entry
+                                 (join-path "/usr/local/share/heks-vps" rel)
+                                 (read-file full)
+                                 #:mode (let ((mode (logand (stat:mode st) #o777)))
+                                          (if (zero? mode) #o644 mode)))
+                                result)))
                      (else result))))))
        result
        names))))
@@ -247,6 +262,29 @@ system's cache, and the digest is the pinned release's or `iso build' says so."
         (rt:mkdir-p (dirname destination))
         (rt:copy-file-mode archive destination #o644)
         1)))
+
+(define* (copy-boot-background! directory
+                                #:key (source (grub-background-source)))
+  "Copy the boot menu's picture into the rendered include tree, byte for byte.
+
+It is a picture and not text, so it does not travel through the plan - see
+`picture-entry?'.  It lands where the checkout copy is rooted,
+/usr/local/share/heks-vps: the live system has it there, the checkout the
+provisioner copies into the new machine carries it there, and
+`install-bootloader!' reads it from there to put beside the theme it writes.
+
+Returns 1 when there was a picture to copy and 0 when the checkout has none: a
+tree without one still renders, and GRUB then draws the menu on black."
+  (let ((source-path (if (string-prefix? "/" source)
+                         source
+                         (join-path (project-root) source))))
+    (if (not (file-exists? source-path))
+        0
+        (let ((destination (join-path directory "/usr/local/share/heks-vps"
+                                      source)))
+          (rt:mkdir-p (dirname destination))
+          (rt:copy-file-mode source-path destination #o644)
+          1))))
 
 (define* (configured-ssh-keys #:key (port (current-error-port)))
   "Return the public keys the files in `iso-ssh-key-files' hold.
@@ -312,6 +350,12 @@ and the keys belong to the host rather than to the tree."
       (file-entry "/usr/local/lib/heks-vps/provision.scm"
                   (read-file (join-path source "provision.scm"))
                   #:mode #o644)
+      ;; The provisioner writes the boot theme into the system it installs, so
+      ;; the theme's text comes with it; the picture it draws is the checkout's
+      ;; (see `copy-boot-background!').
+      (file-entry "/usr/local/lib/heks-vps/grub.scm"
+                  (read-file (join-path source "grub.scm"))
+                  #:mode #o644)
       (directory-entry "/usr/local/share/heks-vps" #:mode #o755)
       (directory-entry "/heks-vps" #:mode #o755)
       (file-entry "/heks-vps/provision.conf"
@@ -341,15 +385,20 @@ and the keys belong to the host rather than to the tree."
                      (guix-archive (set:guix-archive)))
   "Write the ISO include tree under DIRECTORY and return its entry count.
 
-The Guix archive is copied beside the plan rather than staged through it - see
-`guix-archive-entries' - and counts as one entry when it is there."
+Two files are copied beside the plan rather than staged through it, because a
+plan entry's content is text and neither of them is: the Guix archive - see
+`guix-archive-entries' - and the picture the boot menu draws behind its
+entries, which `copy-boot-background!' puts where the checkout copy keeps it.
+Each counts as one entry when it is there."
   (let* ((plan (iso-include-entries #:ssh-keys ssh-keys
                                     #:target-disk target-disk
                                     #:after-action after-action
                                     #:repository repository
                                     #:guix-archive guix-archive))
          (count (stage-plan! plan #:root directory)))
-    (+ count (copy-guix-archive! directory #:archive guix-archive))))
+    (+ count
+       (copy-guix-archive! directory #:archive guix-archive)
+       (copy-boot-background! directory))))
 
 (define (parse-iso-build-options arguments)
   "Return an alist of iso build options or an error string."
@@ -610,10 +659,26 @@ the check: it is the reason the check can be made without the network."
                   (format port "heks-vps: building ~a from heks-vps ~a with void-mklive ~a~%"
                           output-path (iso-version) mklive-commit)
                   (let* ((original (getcwd))
+                         ;; void-mklive's own variable, and the one the medium's
+                         ;; boot menu is themed through: it is the picture its
+                         ;; GRUB menu draws behind the entries
+                         ;; (`background_image') and the one its ISOLINUX menu
+                         ;; draws as its background.  It is the rain the installed
+                         ;; system's theme draws, so a medium and the machine it
+                         ;; installs boot over the same picture; the medium's
+                         ;; menu itself stays void-mklive's own, the way
+                         ;; heks-linux's medium does, and the full theme is what
+                         ;; the machine it installs gets.
+                         (splash (join-path (project-root) (grub-background-source)))
+                         (old-splash (getenv "SPLASH_IMAGE"))
                          (build-status
                           (dynamic-wind
-                            (lambda () (chdir mklive-dir))
                             (lambda ()
+                              (chdir mklive-dir)
+                              (setenv "SPLASH_IMAGE" splash))
+                            (lambda ()
+                              (format port "heks-vps: the boot menu draws ~a~%"
+                                      splash)
                               (command-runner
                                (list "bash" (join-path mklive-dir "mklive.sh")
                                      "-a" "x86_64"
@@ -633,7 +698,11 @@ the check: it is the reason the check can be made without the network."
                                      "-T" (format #f "heks-vps provision ~a"
                                                   (iso-version))
                                      "-r" repository)))
-                            (lambda () (chdir original)))))
+                            (lambda ()
+                              (chdir original)
+                              (if old-splash
+                                  (setenv "SPLASH_IMAGE" old-splash)
+                                  (unsetenv "SPLASH_IMAGE"))))))
                     (if (zero? build-status)
                         (format port "heks-vps: wrote ~a~%" output-path)
                         (format (current-error-port)
