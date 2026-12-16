@@ -45,8 +45,9 @@ finds and ~/dev/console~ is the last of them.
 names: ~guile~, which runs the provisioning service, ~nix~ when ~enable-nix?~
 (Void packages it with its runit service, its ~nixbld~ accounts and the store
 directories its install script creates), and the console tools a medium that
-boots with a driver problem is rescued with - ~less~, ~jq~, ~fd~, ~fzf~, ~mg~,
-~yq~, ~7zip~, ~github-cli~, ~nftables~ and the rest of the core utility list.
+boots with a driver problem is rescued with - ~less~, ~fd~, ~fzf~, ~mg~,
+~yq~, ~7zip~, ~github-cli~, ~nftables~ and the rest of the console utility
+list.
 The development toolchain stays off the medium: it is what the installed
 system gets from ~heks-vps apply~, and gcc, rust and llvm on the ISO would be
 a gigabyte of programs nobody runs while provisioning.
@@ -74,7 +75,8 @@ verifies it against ~guix-binary-checksum~; ~--guix-archive FILE~ (or the
 what a machine with a mirror or a slow link wants.  Either way the digest is
 checked before the medium is built: a local file is a reason to be able to
 verify without the network, not a reason to skip it.  ~iso render~ stays a
-pure render and carries nothing unless given an archive.
+pure render: it carries the archive only when the ~guix-archive~ setting
+already names a local file, never by downloading one.
 
 The provisioner then copies ~/heks-vps/guix/*.tar.xz~ into the new system's
 ~/var/cache/heks-vps/~ before ~apply~ runs there, and ~install-guix~ unpacks
@@ -190,10 +192,13 @@ If a step fails, the log is written to ~/var/log/heks-vps-provision.log~ and
 
 * Notes and limits
 
-- Building the ISO and booting it under QEMU need root and were not run on
-  the development host.  Validate the first build on a root-capable Void
-  machine or VM (the Ubuntu GitHub Actions runner is not used for ISO builds
-  because ~void-mklive~ needs root and Void host tools).
+- Building the ISO and booting it need root and a root-capable Void host, so
+  CI does not build one (the Ubuntu GitHub Actions runner has neither root
+  for ~void-mklive~ nor Void's tools).  A KVM VM run on the development host
+  has built the medium and exercised the unattended install (see
+  [[file:../CHANGELOG.org][CHANGELOG.org]], v3.6.0); changes to the
+  provisioning steps are still worth a build and a boot in a VM before they
+  are trusted on a real disk.
 - GitHub releases publish the source tree and release notes only; they do
   not attach an ISO.  Build and keep the ISO on the machine or archive you
   control.

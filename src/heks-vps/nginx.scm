@@ -370,19 +370,32 @@
      ((string=? domain (format #f "pingwing.~a" primary)) "pingwing-proxy")
      (else #f))))
 
+(define (nginx-minimal-domain? domain)
+  "Return #t when DOMAIN is one of the vhosts a minimal configuration keeps.
+
+A minimal configuration (`minimal-nginx?') is what a host serves while it is
+being built and what it keeps afterwards when the applications are not its
+business: the main sites - which is where the radio streams are locations -
+and the monitoring endpoints.  The application vhosts and the static app sites
+are what such a host is saying it does not serve."
+  (or (main-site? domain)
+      (member (proxy-upstream-for domain)
+              '("prometheus-proxy"
+                "prometheus-exporter-proxy"
+                "grafana-proxy"))))
+
+(define (nginx-domains minimal-conf)
+  "Return the domains a configuration renders vhosts for."
+  (let ((domains (site-domains)))
+    (if minimal-conf
+        (filter nginx-minimal-domain? domains)
+        domains)))
+
 (define (certbot-vhost-name domain)
   (format #f "~a" domain))
 
 (define* (certbot-nginx-conf #:key (minimal-conf (set:minimal-nginx?)))
-  (let ((domains (if minimal-conf
-                     (filter (lambda (domain)
-                               (or (main-site? domain)
-                                   (member (proxy-upstream-for domain)
-                                           '("prometheus-proxy"
-                                             "prometheus-exporter-proxy"
-                                             "grafana-proxy"))))
-                             (site-domains))
-                     (site-domains))))
+  (let ((domains (nginx-domains minimal-conf)))
     (string-append
      "server {\n"
      "  listen 80;\n"
@@ -461,20 +474,18 @@
   "Return the rendered server blocks, app vhosts included unless MINIMAL-CONF."
   (let ((base (list (certbot-nginx-conf #:minimal-conf minimal-conf)
                           (metrics-nginx-conf)))
-        (app (if minimal-conf
-                 '()
-                 (map (lambda (domain)
-                        (let ((upstream (proxy-upstream-for domain)))
-                          (cond
-                           ((main-site? domain) (static-site-block domain))
-                           (upstream (proxy-site-block domain))
-                           ((string=? domain
-                                      (format #f "sift.~a"
-                                             (set:primary-domain)))
-                            ;; sift gets a certificate before its vhost exists
-                            #f)
-                           (else (static-site-block domain)))))
-                      (site-domains)))))
+        (app (map (lambda (domain)
+                    (let ((upstream (proxy-upstream-for domain)))
+                      (cond
+                       ((main-site? domain) (static-site-block domain))
+                       (upstream (proxy-site-block domain))
+                       ((string=? domain
+                                  (format #f "sift.~a"
+                                         (set:primary-domain)))
+                        ;; sift gets a certificate before its vhost exists
+                        #f)
+                       (else (static-site-block domain)))))
+                  (nginx-domains minimal-conf))))
     ;; sift is reserved for a future vhost; remove the #f sentinel.
     (append base (filter identity app))))
 

@@ -29,10 +29,17 @@ own runit directory; heks-vps does not manage it.
 
 heks-vps carries Nix and can carry Guix (see [[file:operations.org][operations]]), and neither is a
 non-goal any more than XBPS is: a switch turns each on, and what this tree owns
-is the daemon's configuration and the service it did not ship.  What it does
-not do is build with them.  The Void packages are installed with XBPS, the
-pinned monitoring binaries with their own digests, and the collection's tools
-from their release archives; a store is for what a person installs there.
+is the daemon's configuration and the service it did not ship.
+
+The server's own packages are not built in either store: the Void packages are
+installed with XBPS, the pinned monitoring binaries with their own digests, and
+the collection's tools from their release archives.  The one job in this tree
+that uses Guix as a build tool is the image of a containerized application
+daemon (~containerized-apps~, see [[file:operations.org][operations]]):
+~build-app-images.scm~ runs the application's own manifest through
+~guix shell~ and copies the profile's closure into the image - which is also
+why the stores are collected every night: nothing this server runs is served
+from them.  Otherwise a store is for what a person installs there.
 
 * No local MTA or mail aliases
 

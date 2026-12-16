@@ -35,15 +35,16 @@ The assets under ~src/heks-vps/monitoring/~ are copied by ~apply~:
 | ~/etc/heks-vps/monitoring/loki.yml~ | ~monitoring/loki.yml~ |
 | ~/etc/heks-vps/monitoring/tempo.yml~ | ~monitoring/tempo.yml~ |
 | ~/etc/heks-vps/monitoring/alloy.alloy~ | ~monitoring/alloy.alloy~ |
-| ~/etc/heks-vps/monitoring/datasources.yml~ | ~monitoring/datasources.yml~ |
-| ~/etc/heks-vps/monitoring/alerting/*.yml~ | alert rules, contact points, notification policies, security rules |
-| ~/etc/heks-vps/monitoring/dashboards/*.json~ | host CPU/memory, network/HTTP, radio, runit health, runit logs, storage/retention |
-| ~/etc/heks-vps/grafana/provisioning/...~ | Grafana provisioning (datasources, dashboards, alerting) |
-| ~/etc/heks-vps/grafana/grafana.ini~ | Grafana main configuration |
+| ~/etc/heks-vps/grafana/provisioning/datasources/datasources.yml~ | ~monitoring/datasources.yml~ |
+| ~/etc/heks-vps/grafana/provisioning/alerting/*.yml~ | ~monitoring/alerting/*.yml~: alert rules, security rules, contact points, notification policies |
+| ~/etc/heks-vps/grafana/provisioning/dashboards/provider.yml~ | the dashboards provider |
+| ~/etc/heks-vps/grafana/dashboards/json/*.json~ | ~monitoring/dashboards/*.json~: host CPU/memory, network/HTTP, radio, runit health, runit logs, storage/retention |
+| ~/etc/grafana/grafana.ini~ | Grafana main configuration (data, logs, provisioning, SMTP) |
 
-Grafana provisioning points at ~prometheus~, ~loki~ and ~tempo~ datasources.
-The SMTP password is read from ~/etc/secrets/grafana-smtp~; contact points
-and notification policies live with the other alerting assets.
+Grafana reads its provisioning from ~/etc/heks-vps/grafana/provisioning~,
+which declares the ~prometheus~, ~loki~ and ~tempo~ datasources, the alerting
+rules and contact points, and the dashboards directory.  The SMTP password is
+read from ~/etc/secrets/grafana-smtp~ by the service's run script.
 
 * Metrics
 
@@ -51,13 +52,23 @@ The stack collects:
 
 - Host CPU, memory, filesystem, network and TCP metrics from node_exporter.
 - nginx stub status on port 81 (~/nginx_status~ on loopback).
-- Service health from ~(heks-vps runit)~ probes and textfile metrics.
+- Service health from the daemons' logs: crash and restart markers, error
+  rates and Alloy's per-file counters, which is what the runit dashboards and
+  alert rules query.  Runit publishes no start/stop counters, so a probe is
+  not what feeds them.
 - Radio metrics from ~heks_vps_radio.prom~: Icecast up, MPD up, library
   mount flag, per-mount source connectivity, listeners, listener peak,
   bitrate, MPD playing/songs and check timestamp.
-- Disk/backup metrics from ~heks_vps_disk.prom~: archive counts and bytes per
-  project, newest archive timestamp, directory sizes, GFS last-success stamp,
-  archive backup counts, XBPS cache size and cleanup timestamp.
+- Disk and backup metrics from ~heks_vps_disk.prom~: archive counts and bytes
+  per project, newest archive timestamp, directory sizes (~heks_vps_dir_bytes~
+  for ~/nix~, ~/gnu~, the clone root, the podman/container state and the
+  rest), GFS last-success stamp, archive backup counts and the backup-upload
+  stamp.  ~heks_vps_backup_verify.prom~ carries the verified timestamp per
+  project.
+- XBPS metrics from ~heks_vps_xbps.prom~: cache bytes and cleanup timestamp.
+- PostgreSQL metrics from ~heks_vps_postgres.prom~: rows, bytes, oldest and
+  expired rows of the symbanta events table and the retention run's deleted
+  rows and timestamp.
 - Security metrics from ~heks_vps_security.prom~: CVE feed health, KEV
   match count, per-CVE/package matches and weak sshd setting counts.
 
@@ -101,7 +112,7 @@ sv status /etc/sv/prometheus /etc/sv/loki /etc/sv/grafana /etc/sv/tempo \
 curl -fsS http://127.0.0.1:59090/-/ready
 curl -fsS http://127.0.0.1:9100/metrics | grep '^heks_vps_'
 cat /var/lib/prometheus/node-exporter/heks_vps_security.prom
-journalctl -u grafana 2>/dev/null || tail -n 100 /var/log/heks-vps/grafana.log
+tail -n 100 /var/log/heks-vps/grafana.log
 #+end_src
 
 The public monitoring hostnames (~prometheus~, ~prometheus-exporter~, ~grafana~

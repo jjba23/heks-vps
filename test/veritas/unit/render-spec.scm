@@ -113,7 +113,13 @@
           #:got (contains? minimal "byggsteg.jointhefreeworld.org")
           #:name "The minimal config omits them")
         (assert-true (contains? minimal "prometheus.jointhefreeworld.org")
-          #:name "But keeps the metrics vhost")))
+          #:name "But keeps the metrics vhost")
+        (assert-true (contains? minimal "listen 443 ssl;")
+          #:name "The minimal config still has TLS server blocks")
+        (assert-true (contains? minimal
+                                (format #f "server_name ~a"
+                                        (set:primary-domain)))
+          #:name "The main site is served by the minimal config")))
     (test "Every Certificate Is Declared"
       (let ((certs (nginx-certificates)))
         (assert-true (any (lambda (cert)

@@ -19,6 +19,7 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~timezone~ | ~Europe/Amsterdam~ | Host timezone. |
 | ~locale~ | ~en_US.utf8~ | Host locale. |
 | ~locales~ | wolk locale list | Locales enabled in ~/etc/default/libc-locales~. |
+| ~application-repositories~ | the 28 wolk repositories | The ~(name . url)~ list ~heks-vps apps clone~ clones into ~<clone-root>/<name>/trunk~. |
 | ~ssh-authorized-keys~ | ~'()~ | Public SSH keys installed for root and the admin account by the ISO. |
 | ~iso-ssh-key-files~ | ~'()~ | Files holding public keys the ISO installs for root and the admin account.  ~iso render~ and ~iso build~ read them, so ~sudo maak iso-build~ needs no ~--ssh-key~; a missing file is reported and skipped. |
 | ~iso-repository~ | Void current repo | XBPS repository used by the ISO build and target install. |
@@ -44,7 +45,7 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~certbot-certificate-directory~ | ~/etc/letsencrypt/live~ | Directory with the ~fullchain.pem~ and ~privkey.pem~ files for each certificate. |
 | ~certbot-staging?~ | ~#f~ | Use the Let's Encrypt staging CA for initial requests. |
 | ~certbot-auto-initial?~ | ~#t~ | Request initial certificates automatically during ~apply~. |
-| ~minimal-nginx?~ | ~#f~ | When true, render only the core site, radio and monitoring vhosts. |
+| ~minimal-nginx?~ | ~#f~ | When true, render only the main sites (where the radio streams are locations) and the monitoring vhosts; the application and static app vhosts are left out. |
 | ~enable-monitoring?~ | ~#t~ | Render the monitoring stack and its entries. |
 | ~install-monitoring-tarballs?~ | ~#t~ | Download and verify pinned monitoring release archives on apply. |
 | ~prometheus-retention~ | ~7d~ | How far back the metric store goes (~--storage.tsdb.retention.time~). |
@@ -68,6 +69,11 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~nginx-sites~ | full site list | Domains that get vhosts and certificates; ~:www~ adds the ~www.~ alias. |
 | ~backup-projects~ | seven projects | Projects backed up locally and retained with GFS. |
 
+Two helpers read these settings: ~(domains-for NAME)~ returns the bare domain
+a ~nginx-sites~ entry names and its ~www.~ alias when the ~:www~ suffix asks for
+one, and ~(domain-name NAME)~ turns a short name such as ~grafana~ into the
+~grafana.<primary-domain>~ FQDN.
+
 Nix and Guix are the two package stores a host may carry.  With both switches
 off the machine is XBPS-only: no store directory, no daemon and no ~/etc/nix~.
 Nix is on by default because Void packages it with its runit service and its
@@ -83,8 +89,11 @@ carry instead of downloading one.  What each switch renders is in
 ~byggsteg~, ~lucidplan~, ~torikomi~, ~api.symbanta~, ~grafana~, ~prometheus~,
 ~prometheus-exporter~, ~wikimusic~, ~ggg~ and ~pingwing~ are reverse-proxied
 to their loopback upstreams; ~sift~ is reserved for a certificate before its
-vhost exists; ~symbanta~, ~wip-site~, ~visus-aeternus~ and ~hygguile~ use
-static/torikomi roots as configured in ~(heks-vps nginx)~.
+vhost exists, so a certificate is issued for it and no server block is
+rendered; ~symbanta~, ~visus-aeternus~, ~wip-site~ and ~hygguile~ are static
+vhosts - ~symbanta~ serves from ~/srv/symbanta.<primary-domain>~,
+~visus-aeternus~ from ~/srv/torikomi~, and the rest from
+~<web-root>/<domain>~.  ~wip-site~ also sends the no-store headers.
 
 ~backup-projects~ defaults to ~wikimusic~, ~static-sites~, ~lucidplan~,
 ~torikomi~, ~byggsteg~, ~pingwing~ and ~postgres~.  Each project gets
@@ -120,8 +129,13 @@ Usage: heks-vps COMMAND [ARGS]
   iso build [OPTIONS]   build the unattended provisioning ISO (root)
   gfs [ARGS]            run GFS retention on the Storage Box (see gfs --help)
   audit                 run the security audit and write its textfile
+  upgrade [--no-apply]  fetch the latest heks-vps and apply it (root)
   version               print the version
   help                  this text
+
+Environment:
+  HEKS_VPS_SECRETS      secrets directory (default /etc/secrets)
+  HEKS_VPS_ROOT         checkout root used to find config.scm
 #+end_example
 
 ~render~ prints one line per entry: ~file~, ~directory~, ~symlink~ and
@@ -150,6 +164,7 @@ secrets-apply [--apply] [--dry-run] [--directory DIR] [--user NAME]...
   --dry-run, -n        only say what would be written
   --directory, -d DIR  read secrets from DIR (default /etc/secrets)
   --user, -u NAME      account that gets a copy (repeatable; default joe, byggsteg-runner)
+  --help, -h           this text
 #+end_example
 
 * Certificates and HTTPS
@@ -206,15 +221,17 @@ to the host.  ~(heks-vps install)~ assembles the complete plan in this order:
 1. nginx and static roots
 2. Certbot
 3. firewall and sysctl
-4. host identity and application checkouts
-5. radio
-6. backups/jobs
-7. maintenance
-8. containers
-9. monitoring (if enabled)
-10. security
-11. services
-12. install files, runtime library and bootstrap commands
+4. host identity
+5. the Nix and Guix stores
+6. application checkouts
+7. radio
+8. backups/jobs
+9. maintenance
+10. containers
+11. monitoring (if enabled)
+12. security
+13. services
+14. install files, runtime library and bootstrap commands
 
 ~stage-plan!~ and ~apply-plan!~ in ~(heks-vps plan)~ consume the same list, so
 what the tests inspect in a staged tree is exactly what apply writes.

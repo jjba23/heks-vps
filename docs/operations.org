@@ -13,9 +13,10 @@ their sources and encrypt them the same way.  Every project in
 - ~/etc/heks-vps/jobs/backup-<project>.scm~ creates an archive and checksum.
 - ~/etc/heks-vps/jobs/prune-<project>.scm~ enforces the local retention.
 - ~/etc/heks-vps/jobs/backup-upload.scm~ runs as ~backer-upper~ hourly at
-  minute 58 and copies archives to the Storage Box over SSH alias
-  ~wolkenschlosslagerung~ (remote root ~heks-vps-backups~), retrying
-  failures and restarting the upload service as needed.
+  minute 58 and mirrors the backup root to the Storage Box over SSH alias
+  ~wolkenschlosslagerung~ (remote root ~heks-vps-backups~) with
+  ~rsync -av --delete~, keeping partial transfers for the next run and
+  writing ~/var/lib/heks-vps/gfs/last-upload~ for the dashboard.
 - ~/etc/cron.d/heks-vps-maintenance~ runs ~heks-vps gfs --apply~ as
   ~backer-upper~ at 02:45.  GFS keeps generational copies (son/father/
   grandfather style) on the Storage Box and writes markers to
@@ -48,13 +49,16 @@ Three streams are encoded:
 - ~radio-low.opus~ (low bitrate Opus)
 - ~radio.mp3~ (MP3 via lame)
 
-nginx proxies ~/radio/~ to Icecast on loopback.  The health check script
-publishes metrics and, after repeated bad checks (Icecast or MPD down, or
-expected sources missing), restarts Icecast with ~sv restart icecast~ and
-queues the library when MPD is stopped with an empty queue.  The library is
-read from ~/mnt/wolkenschlosslagerung~.  State lives in
-~/var/lib/heks-vps/radio~ (~failures~, ~facts~).  Logs are in
-~/var/log/heks-vps/mpd.log~ and ~/var/log/heks-vps/icecast.log~.
+nginx proxies ~/radio/~ to Icecast on loopback.  Every five minutes the
+health check (~/etc/heks-vps/jobs/radio-health.scm~) publishes
+~heks_vps_radio.prom~; when MPD is stopped or paused with an empty queue and
+the library is mounted it queues the library, turns repeat on and starts
+playback; after three consecutive bad checks - Icecast or MPD down, or the
+expected sources missing - it restarts Icecast with ~sv restart icecast~, and
+MPD too when MPD is down or was playing.  The library is read from
+~/mnt/wolkenschlosslagerung~.  State lives in ~/var/lib/heks-vps/radio~
+(~failures~, ~facts~).  Logs are in ~/var/log/heks-vps/mpd.log~ and
+~/var/log/heks-vps/icecast.log~.
 
 * Maintenance cron
 
@@ -105,7 +109,10 @@ on a host that does not carry the store.
 ~/etc/cron.d/heks-vps~ also runs ~build-app-images.scm~ every hour at minute
 12: it builds the images of the containerized daemons (see
 [[Application daemons and PostgreSQL][below]]) and does nothing once an image is
-current.
+current.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
+(restarting every application daemon), the backup and prune jobs, the radio
+health check every five minutes and the radio scan daily at 04:20, and
+~auto-upgrade.scm~ on Monday at 00:00.
 
 * Disk space
 
@@ -219,7 +226,7 @@ a ~void-packages~ checkout and builds it with ~xbps-src pkg <name>~; the
 ~depends~ line names what the distribution must provide.  Void carries no
 ~guile-dbi~, ~guile-gcrypt~ or ~guile-uuid~, so ~mutastructura~ and
 ~bewaking~ install but only run once those libraries are on Guile's load
-path - ~maak~ and ~sift~ need nothing beyond guile.
+path - ~maak~ and ~sift~ need no Guile library beyond guile itself.
 
 A tool whose launcher is already on ~PATH~ is left alone: a machine that
 already has one from a distribution package or a Guix profile is not a
@@ -369,8 +376,11 @@ Rootless Podman is configured for ~joe~ and ~byggsteg-runner~:
   It derives ~docker.io~ ~auth.json~ from ~/etc/secrets/dockerhub-token~
   (registry user ~jjba23~).
 - ~/etc/sv/podman-api-joe~ and ~/etc/sv/podman-api-byggsteg-runner~ expose
-  the Podman API sockets for their users.  ~podman-prune.scm~ removes unused
-  containers, images, build cache and volumes older than 168 hours.
+  the Podman API sockets for their users.  ~podman-prune.scm~ runs
+  ~podman system prune --force --build --filter until=168h~ per user, which
+  removes stopped containers, unused networks, dangling images and build
+  containers older than 168 hours.  Volumes are not pruned: a named volume is
+  data someone chose to keep.
 
 Secrets directory ~/etc/secrets~ must stay mode 0700 with files mode 0600.
 The cron derivation logs to ~/var/log/heks-vps/secrets-apply.log~.
@@ -387,7 +397,8 @@ The cron derivation logs to ~/var/log/heks-vps/secrets-apply.log~.
 3. Checks the effective ~sshd -T~ configuration for weak settings such as
    password authentication, root password login, X11 forwarding and empty
    passwords.
-4. Checks file modes for secrets/SSH configuration.
+4. Checks that ~/etc/shadow~ and ~/etc/sudoers~ are not group- or
+   world-accessible.
 5. Reports host age from the mtime of ~/var/lib/heks-vps/last-upgrade~.
 6. Writes the Prometheus textfile
    ~/var/lib/prometheus/node-exporter/heks_vps_security.prom~.

@@ -41,6 +41,11 @@ sudo ./bin/heks-vps iso build  # dist/heks-vps-<version>.iso; keys from config.s
 ./bin/heks-vps version
 #+end_src
 
+~stage~ reads the radio secrets before it can render them: without
+~/etc/secrets~ run ~maak stage~ (temporary fixture secrets) or point
+~HEKS_VPS_SECRETS~ at a directory that holds them.  ~render~ works without
+them and prints ~REPLACE-ME-*~ placeholders.
+
 On an installed server, ~sudo heks-vps upgrade~ fetches the latest heks-vps
 and applies it - the checkout an unattended install leaves behind is adopted
 into git history first, so the update is a fast-forward.  ~--no-apply~ fetches
@@ -143,9 +148,9 @@ CI: ~void-mklive~ needs root and a root-capable Void build host.
 | Firewall      | ~/etc/iptables/iptables.rules~ and ~ip6tables.rules~; open ports are SSH 2323, HTTP 80, HTTPS 443 tcp/udp, MPD 6600, Icecast 6690.  sysctl hardening in ~/etc/sysctl.d/heks-vps.conf~. |
 | SSH           | ~/etc/ssh/sshd_config.d/heks-vps.conf~ on port 2323 with password login and X11 forwarding disabled; a helper adds the include line to ~/etc/ssh/sshd_config~. |
 | Accounts      | ~/etc/heks-vps/jobs/create-accounts.scm~ creates ~joe~, ~byggsteg-runner~, ~backer-upper~, the service accounts, groups and directory ownership. |
-| Packages      | ~xbps-install -S --yes~ for the Void package list: the server, nginx, certbot, radio, PostgreSQL, Podman, monitoring dependencies, logging, crypto, the console tools (~bat~, ~btop~, ~direnv~, ~fd~, ~fzf~, ~less~, ~mg~, ~yq~, ~github-cli~, ~nftables~, ...), the development toolchain (~gcc~, ~cargo~, ~rust~, ~llvm~, ~ninja~, ~pandoc~, ~pkg-config~, ~guile~, ~nix~) and the collection's own tools. |
+| Packages      | ~xbps-install -S --yes~ for the Void package list: the server, nginx, certbot, radio, PostgreSQL, Podman, monitoring dependencies, logging, crypto, the console tools (~bat~, ~btop~, ~direnv~, ~fd~, ~fzf~, ~less~, ~mg~, ~yq~, ~github-cli~, ~nftables~, ...), the development toolchain (~gcc~, ~cargo~, ~rust~, ~llvm~, ~gradle~, ~ninja~, ~pandoc~, ~pkg-config~), the development utilities (~guile~, ~just~, ~passt~, ~podman-compose~), ~nix~ when ~enable-nix?~, and the collection's own tools. |
 | Tools         | ~maak~, ~sift~, ~mutastructura~ and ~bewaking~ installed into ~/usr/local~ from the release archives their ~packaging/void/<name>/template~ pins (SHA-256 verified).  The same templates are xbps-src recipes for a Void host that builds them. |
-| Stores        | Nix (~enable-nix?~, on) and Guix (~enable-guix?~, off by default, on in ~config.scm~): ~/etc/nix/nix.conf~, the ~nix-daemon~ enable link, and - with Guix - the binary installation in ~/gnu~ and ~/var/guix~, a rendered ~guix-daemon~ service and ~GUIX_LOCPATH~ for login shells.  The live medium carries Void's ~nix~ package and the pinned Guix archive, so a machine provisioned from it gets both stores unattended and without the network. |
+| Stores        | Nix (~enable-nix?~, on) and Guix (~enable-guix?~, off by default, on in ~config.scm~): ~/etc/nix/nix.conf~, the ~nix-daemon~ enable link, and - with Guix - the binary installation in ~/gnu~ and ~/var/guix~, a rendered ~guix-daemon~ service and ~GUIX_LOCPATH~ for login shells.  The live medium carries Void's ~nix~ package and the pinned Guix archive; the provisioner copies the archive into the new system's cache, so installing Guix there needs no download. |
 | Runit         | ~/etc/sv/<name>/run~ and enable links for the custom services and package services (~nginx~, ~icecast~, ~mpd~, ~postgresql~, application daemons, Prometheus/Loki/Grafana/Tempo/Alloy, Podman API, ~sshd~, ~crond~, ~socklog-unix~, ~nanoklogd~, ~openntpd~, ~dbus~, ~elogind~, ~dhcpcd~, ~nix-daemon~; ~guix-daemon~ when ~enable-guix?~). |
 | Apps          | Byggsteg in a rootless Podman container (~localhost/heks-vps-byggsteg:latest~, built from its ~manifest.scm~ by ~build-app-images.scm~), and ~maak production-server~ daemons for Torikomi, Lucidplan, Symbanta API, WikiMusic, Pingwing and GGG, each from ~/etc/byggsteg/job-clone/<project>/trunk~. |
 | PostgreSQL    | ~/etc/postgresql/heks-vps.conf~ (sized from the settings: 1GB of shared buffers, 1GB write-ahead log), ~/etc/postgresql/pg_hba.conf~, the cluster on the Storage Box at ~/mnt/wolkenschlosslagerung/heks-vps/postgresql~ (~postgresql-data-directory~; the run script waits for the mount before it touches the path), and ~/etc/sv/postgresql/run~. |
@@ -202,8 +207,9 @@ Edit ~config.scm~ in the checkout root.  It sets the parameters from
 ~(heks-vps settings)~ and is loaded before every command.  The most important
 settings are ~nginx-sites~, ~backup-projects~, the three usernames, the two
 domains, ~ssh-port~, ~minimal-nginx?~, ~enable-monitoring?~,
-~install-monitoring-tarballs?~ and the two store switches ~enable-nix?~ and
-~enable-guix?~.  See [[file:docs/configuration.org][docs/configuration.org]]
+~install-monitoring-tarballs?~, the two store switches ~enable-nix?~ and
+~enable-guix?~ and the daemons that run in containers (~containerized-apps~).
+See [[file:docs/configuration.org][docs/configuration.org]]
 for every setting, the CLI reference and environment variables.
 
 * Testing
@@ -221,11 +227,14 @@ done
 
 The test suites cover the CVE parser/KEV matching and security textfile,
 rendered configuration fragments (nginx, firewall, radio, backups, secrets,
-GFS), staging the complete install plan into a temporary root (including
-runit links, Guile script parsing, ISO include rendering, runtime helpers,
-absence of old names, secrets/monitoring wiring and the installed CLI wrapper),
-and the root-only ownership, auto-upgrade and ISO/provisioning paths through
-temporary trees and injected command runners.  See [[file:docs/testing.org][docs/testing.org]].
+GFS, the nightly store cleanup, the containerized Byggsteg run script and its
+image job, the configured ISO SSH key files), staging the complete install
+plan into a temporary root (including runit links, Guile script parsing, ISO
+include rendering, runtime helpers, absence of old names, secrets/monitoring
+wiring and the installed CLI wrapper), and the root-only ownership,
+auto-upgrade, ISO build, checkout adoption and provisioning paths through
+temporary trees and injected command runners.  See
+[[file:docs/testing.org][docs/testing.org]].
 
 * Documentation
 
