@@ -59,14 +59,15 @@
 
 (define (accounts-script)
   (call-script 'runtime "create-accounts"
-               (format #f "#:log-file ~s~%  #:admin-user ~s~%  #:runner-user ~s~%  #:backup-user ~s~%  #:clone-root ~s~%  #:checkout-directory ~s~%  #:gfs-marker-directory ~s"
+               (format #f "#:log-file ~s~%  #:admin-user ~s~%  #:runner-user ~s~%  #:backup-user ~s~%  #:clone-root ~s~%  #:checkout-directory ~s~%  #:gfs-marker-directory ~s~%  #:postgresql-data-directory ~s"
                        (service-log-file 'create-accounts)
                        (set:admin-user)
                        (set:runner-user)
                        (set:backup-user)
                        (set:clone-root)
                        (set:checkout-directory)
-                       (set:gfs-marker-directory))))
+                       (set:gfs-marker-directory)
+                       (set:postgresql-data-directory))))
 
 (define (install-tools-script)
   "Return the job script that installs the collection's own tools.

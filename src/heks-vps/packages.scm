@@ -138,41 +138,50 @@
     "onefetch"
     "yq"))
 
-;; What a build on the server needs: the toolchains the application projects
-;; are written in, and the two package managers the collection's own tooling
-;; can come from.
+;; The utilities that are a development machine's without being a toolchain:
+;; the interpreter every job in this tree runs under, the task runner, the two
+;; rootless-Podman companions, and `gh'.  Small, and a host wants them whether
+;; or not it compiles anything.
 ;;
-;; `guile' is the interpreter every job this tree installs runs under, so it
-;; is not optional and it is named here rather than in `base-packages' because
-;; it is also the first thing a development machine wants.  `gcc', `cargo' and
-;; `rust' are what the Byggsteg checkouts compile with, `llvm' carries clang
-;; and clangd on Void (they have no template of their own), `ninja' is the
-;; backend CMake drives, `pkg-config' is what every configure step asks,
-;; `pandoc' and `gradle' are what documentation and the Java projects are
-;; built with, and `nix' is a runit service Void packages itself.
+;; `guile' is not optional here: every generated run script, cron job and hook
+;; is Guile Scheme, so it is named in this list of development tools because it
+;; is also the first thing a development machine wants.
 (define dev-utility-packages
-  '("cargo"
-    "gcc"
-    "github-cli"
-    "gradle"
+  '("github-cli"
     "guile"
     "just"
+    "passt"
+    "podman-compose"))
+
+;; The toolchain itself: what the application checkouts compile with, and what
+;; a VPS pays for in disk whether or not a build ever runs.  `gcc', `cargo' and
+;; `rust' are what the Byggsteg checkouts build with, `llvm' carries clang and
+;; clangd on Void (they have no template of their own), `ninja' is the backend
+;; CMake drives, `pkg-config' is what every configure step asks, and `pandoc'
+;; and `gradle' are what documentation and the Java projects are built with -
+;; the last one brings a JDK with it.
+;;
+;; It is about 1.5 GiB unpacked, which is the largest single thing on the
+;; server that nothing needs at run time.  `enable-dev-toolchain?' is the
+;; switch: a host that only runs the built applications sets it to #f, and the
+;; list above - guile and the utilities - stays.
+(define dev-toolchain-packages
+  '("cargo"
+    "gcc"
+    "gradle"
     "llvm"
     "ninja"
     "pandoc"
     "pkg-config"
-    "passt"
-    "podman-compose"
     "rust"))
 
-;; Plain `xbps-install' names, kept for the packages that are neither a
-;; server dependency nor a tool a person reaches for, and for the ones a
-;; host without the feature switches still gets.
-(define extra-packages
-  '("guile"
-    "just"
-    "passt"
-    "podman-compose"))
+(define (dev-toolchain-list)
+  "Return the toolchain packages, or nothing when the host runs without them."
+  (if (set:enable-dev-toolchain?) dev-toolchain-packages '()))
+
+;; Plain `xbps-install' names for the packages that are neither a server
+;; dependency nor a tool a person reaches for.
+(define extra-packages '())
 
 (define (nix-package-list)
   "Return `nix' when this host carries the Nix store, or nothing.
@@ -196,6 +205,7 @@ that set `enable-nix?' to #f is a host that asked for XBPS alone."
          (append base-packages
                  core-utility-packages
                  dev-utility-packages
+                 (dev-toolchain-list)
                  extra-packages
                  (nix-package-list))
          string=?)

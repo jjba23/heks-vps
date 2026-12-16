@@ -461,15 +461,54 @@ chpst.  This is the shared tail of every runit run script."
   (drop-exec "mpd:mpd"
              (list "/usr/bin/mpd" "--no-daemon" "/etc/mpd.conf")))
 
+(define (data-directory-usable? directory)
+  "Return #t when DIRECTORY exists and the postgres account owns it.
+
+PostgreSQL checks the same thing and refuses to start, with a message about
+`data directory ... has wrong ownership'; checking here says which directory
+and why in the service's own log instead."
+  (let ((account (catch #t (lambda () (getpwnam "postgres")) (lambda args #f)))
+        (info (catch #t (lambda () (stat directory)) (lambda args #f))))
+    (if (and account info)
+        (= (stat:uid info) (passwd:uid account))
+        #f)))
+
 (define* (run-postgresql-service #:key
                                  (log-file "/var/log/heks-vps/postgresql.log")
                                  (data-directory postgresql-data-directory)
-                                 (conf-file postgresql-conf-file))
+                                 (conf-file postgresql-conf-file)
+                                 (required-mount #f)
+                                 (mount-wait-seconds 180))
+  ;; A data directory on a network mount is only a data directory while the
+  ;; mount is there: unmounted, the same path is an empty directory on the
+  ;; local disk, `initdb' would make a cluster in it, and the mount would then
+  ;; cover that cluster for good.  So the service waits for the mount and
+  ;; refuses to start without it - runsv retries, and the log says which mount
+  ;; it is waiting for rather than a cluster appearing in the wrong place.
+  (when (and required-mount
+             (not (wait-for-mount required-mount
+                                  #:seconds mount-wait-seconds)))
+    (format (current-error-port)
+            "postgresql: ~a is not mounted after ~a seconds; not starting (and not creating a cluster on the local disk under ~a)~%"
+            required-mount mount-wait-seconds data-directory)
+    (exit 1))
   (mkdir-p "/run/postgresql")
   (mkdir-p data-directory)
   (chown-recursive "/run/postgresql" "postgres" "postgres")
-  (chown-recursive data-directory "postgres" "postgres")
-  (chmod data-directory #o700)
+  ;; Ownership and mode are set where the filesystem allows it and checked
+  ;; either way: on CIFS they are the mount's `uid=' and `file_mode=', chown
+  ;; and chmod are refused, and a cluster whose directory is not the postgres
+  ;; account's is one PostgreSQL refuses with a sentence of its own.
+  (catch #t
+    (lambda ()
+      (chown-recursive data-directory "postgres" "postgres")
+      (chmod data-directory #o700))
+    (lambda args #f))
+  (unless (data-directory-usable? data-directory)
+    (format (current-error-port)
+            "postgresql: ~a is not owned by the postgres account, and PostgreSQL refuses a data directory that is not its own.  On a CIFS mount that is the mount's uid= option: mount it with uid=postgres,gid=postgres, or mount the database's subdirectory on its own, or point postgresql-data-directory at a local path.~%"
+            data-directory)
+    (exit 1))
   (redirect-to-log! log-file)
   (unless (file-exists? (string-append data-directory "/PG_VERSION"))
     (format #t "postgresql: initialising cluster in ~a~%" data-directory)
@@ -1582,12 +1621,16 @@ with a checksum is a (name . alist) pair in a list."
         (gr (catch #t (lambda () (getgrnam group)) (lambda args #f))))
     (and pw gr (cons (passwd:uid pw) (group:gid gr)))))
 
-(define (account-ownership-specs backup-user runner-user
-                                 clone-root checkout-directory
-                                 gfs-marker-directory)
+(define* (account-ownership-specs backup-user runner-user
+                                  clone-root checkout-directory
+                                  gfs-marker-directory
+                                  #:optional (postgresql-data-directory #f))
   "Return the ownership specs applied by create-accounts.
 Each spec is (OP PATH OWNER GROUP MODE); OP is chown-tree, chown-dir,
-chown-file or chmod."
+chown-file or chmod.  POSTGRESQL-DATA-DIRECTORY, when given, is the cluster's
+own directory: on the Storage Box the chown is refused by the mount and is
+ignored, on the local disk it is what gives the cluster to the postgres
+account and mode 0700."
   (append
    (map (lambda (entry)
           (list 'chown-tree (car entry) (cadr entry) (caddr entry) #f))
@@ -1634,7 +1677,11 @@ chown-file or chmod."
    ;; files on every apply - and a host without the store has no such directory,
    ;; which the spec's application skips.
    (list (list 'chown-dir "/nix/store" "root" "nixbld" #o1775)
-         (list 'chown-dir "/gnu/store" "root" "guixbuild" #o1775))))
+         (list 'chown-dir "/gnu/store" "root" "guixbuild" #o1775))
+   (if postgresql-data-directory
+       (list (list 'chown-tree postgresql-data-directory
+                   "postgres" "postgres" #o700))
+       '())))
 
 (define (apply-account-ownership-spec spec)
   "Apply one ownership spec to the host, ignoring missing paths and errors."
@@ -1675,7 +1722,8 @@ chown-file or chmod."
                           backup-user
                           (clone-root "/etc/byggsteg/job-clone")
                           (checkout-directory #f)
-                          (gfs-marker-directory "/var/lib/heks-vps/gfs"))
+                          (gfs-marker-directory "/var/lib/heks-vps/gfs")
+                          (postgresql-data-directory #f))
   "Create service groups and accounts, login accounts and directory
 ownership for a fresh Void host."
   (run-job
@@ -1712,7 +1760,8 @@ ownership for a fresh Void host."
      (for-each apply-account-ownership-spec
                (account-ownership-specs backup-user runner-user
                                         clone-root checkout-directory
-                                        gfs-marker-directory))
+                                        gfs-marker-directory
+                                        postgresql-data-directory))
      (format #t "create-accounts: accounts and directory ownership are in place~%")
      0)))
 

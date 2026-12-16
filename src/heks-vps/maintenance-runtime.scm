@@ -29,6 +29,7 @@
             xbps-clean
             nix-gc
             guix-gc
+            fstrim
             podman-prune
             cache-clean
             tmp-clean
@@ -218,6 +219,29 @@ is the sentence a person needs, because a store that grows is a disk that fills.
            (let ((status (rt:run-command (list guix "gc"))))
              (unless (zero? status)
                (format #t "guix gc failed (exit ~a)~%" status)))))
+     0)))
+
+(define* (fstrim #:key (log-file "/var/log/heks-vps/fstrim.log"))
+  "Discard the blocks the filesystems have freed, or say there is no fstrim.
+
+A VPS's disk is usually a thin volume on the host: a file deleted inside the
+guest is space the host only gets back when the guest says so.  `fstrim -av'
+walks every mounted filesystem the kernel supports and skips the ones it does
+not - a tmpfs, an overlay, a CIFS mount - saying so per line, which is why the
+output is kept rather than checked: a filesystem that cannot be trimmed is not
+a failure."
+  (rt:run-job
+   log-file
+   (lambda ()
+     (format #t "== fstrim ====================================================~%")
+     (let ((fstrim (or (core:find-in-path "fstrim")
+                       (and (core:file-executable? "/usr/bin/fstrim")
+                            "/usr/bin/fstrim"))))
+       (if (not fstrim)
+           (format #t "fstrim is not installed, skipped~%")
+           (let ((status (rt:run-command (list fstrim "--all" "--verbose"))))
+             (unless (zero? status)
+               (format #t "fstrim reported an error (exit ~a)~%" status)))))
      0)))
 
 (define* (podman-prune #:key

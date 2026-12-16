@@ -75,6 +75,19 @@
 (enable-monitoring? #t)
 (install-monitoring-tarballs? #t)
 
+;; Disk space.  The PostgreSQL cluster lives on the Storage Box by default
+;; (`postgresql-data-directory', which follows `storage-mount'); the mount has
+;; to present the directory as owned by the postgres account, and the run
+;; script waits for it and refuses to start without it.  The metric store keeps
+;; seven days and at most 2GB, which is the window the logs and traces keep.
+;; `enable-dev-toolchain?' installs gcc, rust/cargo, llvm, gradle, pandoc,
+;; ninja and pkg-config; a host that only runs the built applications saves
+;; about 1.5 GiB by setting it to #f.
+(postgresql-data-directory "/mnt/wolkenschlosslagerung/heks-vps/postgresql")
+(prometheus-retention "7d")
+(prometheus-retention-size "2GB")
+(enable-dev-toolchain? #t)
+
 ;; Package stores.  Nix comes from Void's repository - with its runit
 ;; service, its nixbld accounts and the store directories the package's
 ;; install script makes - and this tree renders /etc/nix/nix.conf.  Guix is

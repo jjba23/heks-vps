@@ -24,6 +24,8 @@
   #:use-module (srfi srfi-13)
   #:export (trim
             current-epoch
+            mounted-points
+            wait-for-mount
             escape-label
             first-token-number
             string-replace-all
@@ -90,6 +92,29 @@
 
 (define (current-epoch)
   (car (gettimeofday)))
+
+(define* (mounted-points #:key (file "/proc/mounts"))
+  "Return the mount points listed in FILE, as /proc spells them."
+  (filter-map (lambda (line)
+                (let ((parts (string-tokenize line)))
+                  (and (>= (length parts) 2) (cadr parts))))
+              (read-lines-safe file)))
+
+(define* (wait-for-mount mount-point #:key
+                         (seconds 180)
+                         (file "/proc/mounts")
+                         (sleeper sleep))
+  "Wait until MOUNT-POINT appears in FILE; return #t, or #f after SECONDS.
+
+A service whose data lives on a network mount needs this: runit starts it
+after the services it depends on and not after the mount, and a data
+directory that is not mounted yet is an empty directory - the cluster would
+be initialised on the local disk and the mount would cover it later."
+  (let loop ((remaining seconds))
+    (cond
+     ((member mount-point (mounted-points #:file file)) #t)
+     ((<= remaining 0) #f)
+     (else (sleeper 2) (loop (- remaining 2))))))
 
 (define (escape-label text)
   "Escape TEXT for use as a Prometheus label value."

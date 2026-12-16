@@ -125,6 +125,8 @@
  #:argv '(\"/usr/local/bin/prometheus\"
           \"--config.file=/etc/heks-vps/monitoring/prometheus.yml\"
           \"--storage.tsdb.path=/var/lib/prometheus\"
+          \"--storage.tsdb.retention.time=~a\"
+          \"--storage.tsdb.retention.size=~a\"
           \"--web.listen-address=127.0.0.1:59090\"
           \"--web.max-connections=40\"
           \"--query.max-concurrency=2\"
@@ -133,7 +135,9 @@
           \"--log.level=warn\"
           \"--web.enable-remote-write-receiver\"))
 "
-           (service-log-file 'prometheus))))
+           (service-log-file 'prometheus)
+           (set:prometheus-retention)
+           (set:prometheus-retention-size))))
 
 (define (loki-run-script)
   (scheme-script

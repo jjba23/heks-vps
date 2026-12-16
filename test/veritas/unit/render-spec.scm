@@ -41,6 +41,7 @@
   #:use-module (heks-vps provision)
   #:use-module (heks-vps iso)
   #:use-module (heks-vps packages)
+  #:use-module (heks-vps monitoring)
   #:use-module (heks-vps stores)
   #:use-module (heks-vps install)
   #:use-module ((heks-vps runtime) #:prefix rt:)
@@ -1220,6 +1221,98 @@
         (assert-true (contains? cron "/etc/heks-vps/jobs/guix-gc.scm")
           #:name "The Guix store is collected weekly")))))
 
+(define (disk-space-suite)
+  (suite "Disk space"
+    #:concurrent? #f #:shuffle? #f
+    (test "PostgreSQL Keeps Its Cluster on the Storage Box"
+      (let ((script (read-entry "/etc/sv/postgresql/run" (services-entries)))
+            (paths (map entry-path (services-entries))))
+        (assert-true
+         (contains? script
+                    (string-append "#:data-directory \""
+                                   (set:storage-mount) "/heks-vps/postgresql\""))
+         #:name "The cluster is on the Storage Box by default")
+        (assert-true
+         (contains? script
+                    (string-append "#:required-mount \"" (set:storage-mount) "\""))
+         #:name "The run script waits for the mount it lives on")
+        (assert-equal #:expect #f
+          #:got (if (member (string-append (set:storage-mount)
+                                           "/heks-vps/postgresql")
+                            paths)
+                    #t #f)
+          #:name "The mounted directory is not staged by the plan")
+        (assert-true (if (member "/var/lib/postgresql" paths) #t #f)
+          #:name "The local parent directory still is")
+        (parameterize ((set:postgresql-data-directory
+                        "/var/lib/postgresql/heks-vps"))
+          (let ((local-script
+                 (read-entry "/etc/sv/postgresql/run" (services-entries)))
+                (entry (find (lambda (entry)
+                               (string=? (entry-path entry)
+                                         "/var/lib/postgresql/heks-vps"))
+                             (services-entries))))
+            (assert-true
+             (contains? local-script
+                        "#:data-directory \"/var/lib/postgresql/heks-vps\"")
+             #:name "A local cluster directory is passed to the service")
+            (assert-equal #:expect #f
+              #:got (contains? local-script "required-mount")
+              #:name "A local cluster waits for no mount")
+            (assert-true (and entry #t)
+              #:name "A local cluster directory is staged")
+            (assert-equal #:expect #o700
+              #:got (and entry (entry-mode entry))
+              #:name "with the mode PostgreSQL wants")))))
+    (test "PostgreSQL Bounds Its Write-Ahead Log"
+      (let ((conf (postgresql-conf-text)))
+        (assert-true (contains? conf "max_wal_size = 256MB")
+          #:name "The WAL has a ceiling of 256MB")
+        (assert-true (contains? conf "min_wal_size = 32MB")
+          #:name "and keeps 32MB between checkpoints")
+        (assert-true (contains? conf "wal_compression = on")
+          #:name "and compresses full-page images")))
+    (test "Prometheus Keeps Seven Days of Metrics"
+      (let ((script (read-entry "/etc/sv/prometheus/run"
+                                (services-entries))))
+        (assert-true (contains? script "--storage.tsdb.retention.time=7d")
+          #:name "The metric store is bounded in time")
+        (assert-true (contains? script "--storage.tsdb.retention.size=2GB")
+          #:name "and in size")
+        (assert-true
+         (contains? (parameterize ((set:prometheus-retention "14d"))
+                      (read-entry "/etc/sv/prometheus/run"
+                                  (services-entries)))
+                    "--storage.tsdb.retention.time=14d")
+         #:name "and follows the setting")))
+    (test "The Development Toolchain Is a Switch"
+      (let ((with (system-packages))
+            (without (parameterize ((set:enable-dev-toolchain? #f))
+                       (system-packages))))
+        (for-each
+         (lambda (name)
+           (assert-true (if (member name with) #t #f)
+             #:name (format #f "~a is installed by default" name))
+           (assert-equal #:expect #f
+             #:got (if (member name without) #t #f)
+             #:name (format #f "~a is skipped without the toolchain" name)))
+         '("gcc" "rust" "cargo" "llvm" "gradle" "pandoc" "ninja"))
+        (for-each
+         (lambda (name)
+           (assert-true (if (member name without) #t #f)
+             #:name (format #f "~a stays without the toolchain" name)))
+         '("guile" "just" "github-cli" "nginx" "postgresql"))))
+    (test "The Freed Blocks Are Discarded Weekly"
+      (let ((cron (entry-content
+                   (find (lambda (entry)
+                           (string=? (entry-path entry)
+                                     "/etc/cron.d/heks-vps-maintenance"))
+                         (maintenance-entries)))))
+        (assert-true (contains? cron "/etc/heks-vps/jobs/fstrim.scm")
+          #:name "fstrim is scheduled")
+        (assert-true (contains? cron "30 4 * * 0")
+          #:name "weekly")))))
+
 (define (spec)
   (veritas-run #:concurrent? #f #:shuffle? #f
     (nginx-suite)
@@ -1229,6 +1322,7 @@
     (jobs-suite)
     (secrets-gfs-suite)
     (parity-iso-suite)
-    (tools-and-stores-suite)))
+    (tools-and-stores-suite)
+    (disk-space-suite)))
 
 ;;; render-spec.scm ends here

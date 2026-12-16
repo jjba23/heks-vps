@@ -35,6 +35,7 @@
             xbps-clean-script
             nix-gc-script
             guix-gc-script
+            fstrim-script
             podman-prune-script
             cache-clean-script
             tmp-clean-script
@@ -73,6 +74,10 @@
 (define (guix-gc-script)
   (maintenance-call "guix-gc"
                     (format #f "#:log-file ~s" (service-log-file 'guix-gc))))
+
+(define (fstrim-script)
+  (maintenance-call "fstrim"
+                    (format #f "#:log-file ~s" (service-log-file 'fstrim))))
 
 (define* (podman-prune-script #:key (users core:default-podman-users))
   (maintenance-call
@@ -170,6 +175,11 @@
    ;; like `nix-gc' they say "not installed, skipped" and exit, and a job that
    ;; appears only after a setting is flipped is a cron entry nobody looks for.
    (list "guix-gc" "0 4 * * 0" "root" guix-gc-script)
+   ;; Blocks the filesystem has freed are blocks the host's thin volume still
+   ;; counts until they are discarded: this is what gives the VPS its space
+   ;; back, and it is weekly because a trim is a courtesy to the host and not
+   ;; a job the machine needs.
+   (list "fstrim" "30 4 * * 0" "root" fstrim-script)
    (list "verify-backups" "0 4 * * 0" "root" verify-backups-script)
    (list "podman-prune" "0 4 * * 6" "root" podman-prune-script)
    (list "cache-clean" "30 4 * * 6" "root" cache-clean-script)

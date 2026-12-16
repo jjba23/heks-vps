@@ -69,6 +69,14 @@ maintenance_work_mem = 64MB
 work_mem = 4MB
 wal_level = replica
 checkpoint_completion_target = 0.9
+# The write-ahead log is the directory that grows on its own: the defaults let
+# it reach a gigabyte before a checkpoint is forced, and a VPS disk has
+# neither the gigabytes nor the warning.  256MB at the top, 32MB kept between
+# checkpoints, and the WAL's full-page images compressed - the three together
+# bound what pg_wal can take.
+max_wal_size = 256MB
+min_wal_size = 32MB
+wal_compression = on
 log_destination = 'stderr'
 logging_collector = off
 log_min_duration_statement = 1000
@@ -83,12 +91,40 @@ host all all 127.0.0.1/32 scram-sha-256
 host all all ::1/128 scram-sha-256
 ")
 
+(define (on-storage-mount? directory)
+  "Return #t when DIRECTORY lives on the Storage Box mount."
+  (let ((mount (string-trim-right (set:storage-mount) #\/))
+        (path (string-trim-right directory #\/)))
+    (or (string=? path mount)
+        (string-prefix? (string-append mount "/") path))))
+
+(define (postgresql-data-entry)
+  "Return the plan entry for the cluster's directory, when it is local.
+
+On the Storage Box the directory belongs to the CIFS mount: its owner and mode
+come from the mount's options, `chmod' on it is refused, and a directory the
+filesystem will not take is a staging step that fails on a correct host."
+  (let ((data (set:postgresql-data-directory)))
+    (if (on-storage-mount? data)
+        '()
+        (list (directory-entry data #:mode #o700
+                               #:owner "postgres" #:group "postgres")))))
+
 (define (postgresql-run-script)
-  (call-script 'runtime "run-postgresql-service"
-               (format #f "#:log-file ~s~%  #:data-directory ~s~%  #:conf-file ~s"
-                       (service-log-file 'postgresql)
-                       core:postgresql-data-directory
-                       core:postgresql-conf-file)))
+  (let ((data (set:postgresql-data-directory)))
+    (call-script 'runtime "run-postgresql-service"
+                 (format #f "#:log-file ~s~%  #:data-directory ~s~%  #:conf-file ~s~a"
+                         (service-log-file 'postgresql)
+                         data
+                         core:postgresql-conf-file
+                         ;; When the cluster is on the Storage Box the run
+                         ;; script waits for the mount before it touches the
+                         ;; path: an unmounted path is an empty local directory
+                         ;; that `initdb' would happily fill.
+                         (if (on-storage-mount? data)
+                             (format #f "~%  #:required-mount ~s"
+                                     (string-trim-right (set:storage-mount) #\/))
+                             "")))))
 
 ;;; ====== SSH ======
 
@@ -206,6 +242,10 @@ ClientAliveCountMax 3
     (append
      service-entries
      package-links
+     ;; The cluster's directory is staged only when it is on the local disk;
+     ;; on the Storage Box the run script creates it after it has waited for
+     ;; the mount.
+     (postgresql-data-entry)
      (list
       (directory-entry "/etc/sv" #:mode #o755)
       (directory-entry "/etc/runit/runsvdir/default" #:mode #o755)
@@ -213,8 +253,6 @@ ClientAliveCountMax 3
                        #:owner "root" #:group "alloy")
       (directory-entry "/etc/postgresql" #:mode #o755)
       (directory-entry "/var/lib/postgresql" #:mode #o755
-                       #:owner "postgres" #:group "postgres")
-      (directory-entry core:postgresql-data-directory #:mode #o700
                        #:owner "postgres" #:group "postgres")
       (file-entry core:postgresql-conf-file
                   (postgresql-conf-text)

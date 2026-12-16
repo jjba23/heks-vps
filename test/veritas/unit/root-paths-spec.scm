@@ -1561,12 +1561,50 @@ prefix - is then tested over a local file: URL, with no network."
               #:name "The refused archive left no launcher behind"))
           (lambda () (remove-directory-tree base)))))))
 
+(define (mount-suite)
+  (suite "Network mount prerequisites"
+    #:concurrent? #f
+    (test "A Service Waits for the Mount Its Data Lives On"
+      (let ((base (make-temporary-directory "heks-vps-mount-wait")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let ((mounts (string-append base "/mounts")))
+              (core:write-file-atomic
+               mounts "/dev/vda1 / ext4 rw,relatime 0 0\ntmpfs /tmp tmpfs rw 0 0\n")
+              (assert-equal #:expect #t
+                #:got (core:wait-for-mount "/" #:file mounts #:seconds 4)
+                #:name "A path that is mounted is there at once")
+              (assert-equal #:expect #f
+                #:got (core:wait-for-mount "/mnt/wolkenschlosslagerung"
+                                           #:file mounts #:seconds 2
+                                           #:sleeper (lambda (seconds) #t))
+                #:name "A path that is not mounted times out")
+              (assert-equal #:expect 1
+                #:got (let ((slept 0))
+                       (core:wait-for-mount "/mnt/wolkenschlosslagerung"
+                                            #:file mounts #:seconds 2
+                                            #:sleeper (lambda (seconds)
+                                                        (set! slept (+ slept 1))))
+                       slept)
+                #:name "It asks again after sleeping")
+              (core:write-file-atomic
+               mounts
+               (string-append "/dev/vda1 / ext4 rw 0 0\n"
+                              "//box/share /mnt/wolkenschlosslagerung cifs rw 0 0\n"))
+              (assert-equal #:expect #t
+                #:got (core:wait-for-mount "/mnt/wolkenschlosslagerung"
+                                           #:file mounts #:seconds 4)
+                #:name "The mounted path is found once it appears")))
+          (lambda () (remove-directory-tree base)))))))
+
 (define (spec)
   (veritas-run #:concurrent? #f #:shuffle? #f
     (ownership-suite)
     (upgrade-suite)
     (iso-suite)
     (certbot-suite)
-    (tools-suite)))
+    (tools-suite)
+    (mount-suite)))
 
 ;;; root-paths-spec.scm ends here

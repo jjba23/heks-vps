@@ -56,6 +56,10 @@
             minimal-nginx?
             enable-monitoring?
             install-monitoring-tarballs?
+            prometheus-retention
+            prometheus-retention-size
+            enable-dev-toolchain?
+            postgresql-data-directory
             enable-nix?
             enable-guix?
             nix-substituters
@@ -134,6 +138,19 @@
 (define radio-state-directory
   (make-parameter "/var/lib/heks-vps/radio"))
 (define storage-mount (make-parameter "/mnt/wolkenschlosslagerung"))
+
+;; Where PostgreSQL keeps its cluster.  On the Storage Box by default: the
+;; database is the one thing on this host whose size the server does not set,
+;; and the box is where the room is.  The CIFS mount has to present the
+;; directory as owned by the postgres account - PostgreSQL refuses a data
+;; directory that is not its own - which is the mount's
+;; `uid=postgres,gid=postgres' or a second mount of the database's
+;; subdirectory; the run script waits for the mount, says so in the log when
+;; it is not there, and never initialises a cluster on the local disk while
+;; the mount is missing.  Point this at a local path to keep the cluster on
+;; the VPS's own disk instead.
+(define postgresql-data-directory
+  (make-parameter (string-append (storage-mount) "/heks-vps/postgresql")))
 (define storage-ssh-alias (make-parameter "wolkenschlosslagerung"))
 (define storage-remote-root (make-parameter "heks-vps-backups"))
 (define web-root (make-parameter "/srv/http"))
@@ -146,6 +163,21 @@
 (define minimal-nginx? (make-parameter #f))
 (define enable-monitoring? (make-parameter #t))
 (define install-monitoring-tarballs? (make-parameter #t))
+
+;; How much of the metric store Prometheus keeps.  A time series database with
+;; no retention is a disk that fills on its own schedule: the default is
+;; fifteen days and no size at all.  Seven days is what the logs (Loki) and the
+;; traces (Tempo) keep, so the three agree on how far back a graph can look,
+;; and the size cap is the ceiling a busy host hits before the disk does.
+(define prometheus-retention (make-parameter "7d"))
+(define prometheus-retention-size (make-parameter "2GB"))
+
+;; The development toolchain: gcc, rust and cargo, llvm, gradle, pandoc and the
+;; build tools they drive.  It is what the application checkouts compile with,
+;; and it is some 1.5 GiB of a VPS's disk.  A host that only runs the built
+;; applications - or one whose disk is small - sets this to #f and keeps
+;; guile, just and the rest of the utilities that are not the toolchain.
+(define enable-dev-toolchain? (make-parameter #t))
 
 ;; Nix and Guix on the server.  Nix is on by default because Void packages it
 ;; with the runit service, the nixbld accounts and the store directories the

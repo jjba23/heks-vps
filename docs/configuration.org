@@ -44,6 +44,10 @@ parameters.  It is loaded before every command, so `render`, `stage`, `apply`,
 | `minimal-nginx?` | `#f` | When true, render only the core site, radio and monitoring vhosts. |
 | `enable-monitoring?` | `#t` | Render the monitoring stack and its entries. |
 | `install-monitoring-tarballs?` | `#t` | Download and verify pinned monitoring release archives on apply. |
+| `prometheus-retention` | `7d` | How far back the metric store goes (`--storage.tsdb.retention.time`). |
+| `prometheus-retention-size` | `2GB` | The metric store's ceiling (`--storage.tsdb.retention.size`). |
+| `enable-dev-toolchain?` | `#t` | Install gcc, rust/cargo, llvm, gradle, pandoc, ninja and pkg-config - about 1.5 GiB.  `#f` keeps guile and the other utilities. |
+| `postgresql-data-directory` | `<storage-mount>/heks-vps/postgresql` | Where the PostgreSQL cluster lives.  On the Storage Box by default; the run script waits for that mount and refuses to start without it. |
 | `enable-nix?` | `#t` | Install Void's `nix`, render `/etc/nix/nix.conf` and enable `nix-daemon`.  `#f` keeps the host XBPS-only. |
 | `enable-guix?` | `#f` | Fetch Guix's binary installation, run `guix-daemon` and export `GUIX_LOCPATH`.  Off by default: Guix is not in Void's repository. |
 | `nix-substituters` | `("https://cache.nixos.org")` | The `substituters` line of `/etc/nix/nix.conf`. |
