@@ -81,6 +81,7 @@
             dump-backup
             prune-backups
             backup-upload
+            backup-upload-argv
             restart-services
             service-left-alone?
             restart-app-daemons
@@ -1551,6 +1552,26 @@ wikimusic-backup-123.tar.gz)."
          (format #t "~a: ~a archive(s) kept~%" pwd remaining))
        0))))
 
+(define (backup-upload-argv backup-root storage-ssh-alias storage-remote-root)
+  "Return the rsync argv the hourly upload runs.
+
+There is no `--delete', on purpose: the box is a store, not a mirror.  With
+`--delete' an emptied /heks-vps-backups - a reinstall that came back without
+it, a mistaken `rm', a restore that restored nothing - took every archive on
+the Storage Box with it on the next hourly run, and the box's copies were the
+only ones left.  An archive leaves the box only through `heks-vps gfs', which
+deletes one it has already promoted into the archive tree, and only when
+`gfs-prune?' and `gfs-mirror-keep-days' say so.  `/archive' is excluded so
+the long-term tree the GFS run owns is never touched by the upload."
+  (list "rsync" "-av" "--timeout=600"
+        "--partial-dir=.rsync-partial"
+        "--exclude" "/archive"
+        "--exclude" ".rsync-partial"
+        "-e"
+        "ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
+        (string-append (string-trim-right backup-root #\/) "/")
+        (format #f "~a:~a" storage-ssh-alias storage-remote-root)))
+
 (define* (backup-upload #:key
                         (log-file #f)
                         backup-root
@@ -1563,14 +1584,9 @@ wikimusic-backup-123.tar.gz)."
      (mkdir-p marker-directory)
      (let ((status
             (run-command
-             (list "rsync" "-av" "--delete" "--timeout=600"
-                   "--partial-dir=.rsync-partial"
-                   "--exclude" "/archive"
-                   "--exclude" ".rsync-partial"
-                   "-e"
-                   "ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
-                   (string-append (string-trim-right backup-root #\/) "/")
-                   (format #f "~a:~a" storage-ssh-alias storage-remote-root)))))
+             (backup-upload-argv backup-root
+                                 storage-ssh-alias
+                                 storage-remote-root))))
        (unless (zero? status)
          (error "rsync upload failed" status))
        (write-file-atomic (string-append marker-directory "/last-upload")

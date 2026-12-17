@@ -118,19 +118,45 @@
                   (and (>= (length parts) 2) (cadr parts))))
               (read-lines-safe file)))
 
+(define (mount-covers? path mount-points)
+  "Return #t when one of MOUNT-POINTS is PATH or a directory above it.
+
+A path is on a mounted filesystem when the mount is at the path itself - the
+database's own subdirectory mounted on its own - or at a directory above it:
+the Storage Box's Samba share can be mounted at
+`/mnt/wolkenschlosslagerung/heks-vps/postgresql' or the whole box at
+`/mnt/wolkenschlosslagerung', and which one an operator wrote into /etc/fstab
+is not the service's to know.
+
+The root filesystem covers everything and proves nothing, so `/` is not a
+mount that answers this question."
+  (let ((path (string-trim-right path #\/)))
+    (and (not (string-null? path))
+         (any (lambda (mount)
+                (let ((mount (string-trim-right mount #\/)))
+                  (and (not (string-null? mount))
+                       (or (string=? mount path)
+                           (string-prefix? (string-append mount "/") path)))))
+              mount-points))))
+
 (define* (wait-for-mount mount-point #:key
                          (seconds 180)
                          (file "/proc/mounts")
                          (sleeper sleep))
-  "Wait until MOUNT-POINT appears in FILE; return #t, or #f after SECONDS.
+  "Wait until MOUNT-POINT is on a mounted filesystem in FILE; return #t, or
+#f after SECONDS.
 
 A service whose data lives on a network mount needs this: runit starts it
 after the services it depends on and not after the mount, and a data
 directory that is not mounted yet is an empty directory - the cluster would
-be initialised on the local disk and the mount would cover it later."
+be initialised on the local disk and the mount would cover it later.
+
+MOUNT-POINT is covered by a mount at the path itself or at a directory above
+it (`mount-covers?'), which is what lets the same script wait for a mount of
+the whole box or of the database's own subdirectory."
   (let loop ((remaining seconds))
     (cond
-     ((member mount-point (mounted-points #:file file)) #t)
+     ((mount-covers? mount-point (mounted-points #:file file)) #t)
      ((<= remaining 0) #f)
      (else (sleeper 2) (loop (- remaining 2))))))
 

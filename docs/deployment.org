@@ -14,9 +14,9 @@ plan, obtain certificates and keep the host updateable.
 changed in ~config.scm~.
 - Root can run ~xbps-install~, create users, write ~/etc~ and restart services.
 - The Storage Box alias ~wolkenschlosslagerung~ is configured in
-  ~/root/.ssh/config~ and ~/home/backer-upper/.ssh/config~, and the CIFS
-  mount ~/mnt/wolkenschlosslagerung~ is present for the radio library and
-  backup uploads.
+  ~/root/.ssh/config~ and ~/home/backer-upper/.ssh/config~, and the network
+  mounts under ~/mnt/wolkenschlosslagerung~ are present: the radio library
+  over sshfs (or CIFS) and the PostgreSQL cluster over CIFS.
 
 * Operator-owned files
 
@@ -33,7 +33,7 @@ before or after the first apply:
 | ~/etc/secrets/grafana-smtp~ | SMTP credential for Grafana alert notifications. |
 | ~/etc/secrets/mpd-admin~, ~mpd-read~, ~icecast-source~, ~icecast-admin~ | Radio passwords; ~heks-vps secrets bootstrap~ generates them if absent. |
 | ~/srv/.htpasswd~ | Basic-auth credentials for the admin vhosts (~prometheus~, ~exporter~, ~torikomi~, ~pingwing~); readable by the nginx worker. |
-| ~/mnt/wolkenschlosslagerung~ | CIFS mount of the Storage Box music and backup storage, and the PostgreSQL cluster under ~heks-vps/postgresql~.  Mount it with ~uid=postgres,gid=postgres~ (or mount the database's subdirectory on its own mount with those options) - PostgreSQL refuses a data directory owned by any other account, and the run script checks and says so in ~/var/log/heks-vps/postgresql.log~. |
+| ~/mnt/wolkenschlosslagerung~ | Network mounts of the Storage Box: the music library (~.../music~, sshfs) and the PostgreSQL cluster (~.../heks-vps/postgresql~, CIFS on the share ~backup~ - the share is not browsable, so ~smbclient -L~ shows only ~IPC$~).  The cluster's mount takes ~uid=postgres,gid=postgres,file_mode=0600,dir_mode=0700~: PostgreSQL refuses a data directory owned by any other account or one that is group- or world-accessible, and the run script checks and says so in ~/var/log/heks-vps/postgresql.log~.  ~/etc/cifs-credentials~ holds ~username=u600604~ and the password, mode 0600. |
 
 Keep ~/etc/secrets~ mode 0700 and its files mode 0600.
 

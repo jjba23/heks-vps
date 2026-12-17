@@ -55,7 +55,7 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~prometheus-retention~ | ~7d~ | How far back the metric store goes (~--storage.tsdb.retention.time~). |
 | ~prometheus-retention-size~ | ~2GB~ | The metric store's ceiling (~--storage.tsdb.retention.size~). |
 | ~enable-dev-toolchain?~ | ~#t~ | Install gcc, rust/cargo, llvm, gradle, pandoc, ninja and pkg-config - about 1.5 GiB.  ~#f~ keeps guile and the other utilities. |
-| ~postgresql-data-directory~ | ~<storage-mount>/heks-vps/postgresql~ | Where the PostgreSQL cluster lives.  On the Storage Box by default; the run script waits for that mount and refuses to start without it.  A host whose box does not speak CIFS points this at a local directory (~/var/lib/postgresql/heks-vps~, as ~config.scm~ does): the directory is staged owned by ~postgres~ mode 0700 and nothing waits for a mount. |
+| ~postgresql-data-directory~ | ~<storage-mount>/heks-vps/postgresql~ | Where the PostgreSQL cluster lives.  On the Storage Box by default, over CIFS (the share is ~backup~ on the box, mounted on the cluster's own subdirectory); the run script waits for that mount - the path itself or a directory above it being in ~/proc/mounts~ - and refuses to start without it.  A host that wants the cluster local points this at a directory under ~/var/lib/postgresql~: it is staged owned by ~postgres~ mode 0700 and nothing waits for a mount. |
 | ~postgresql-shared-buffers~ | ~1GB~ | ~shared_buffers~: PostgreSQL's own cache. |
 | ~postgresql-effective-cache-size~ | ~3GB~ | ~effective_cache_size~: what the planner may assume is cached. |
 | ~postgresql-maintenance-work-mem~ | ~256MB~ | ~maintenance_work_mem~: per maintenance operation (autovacuum, index builds). |

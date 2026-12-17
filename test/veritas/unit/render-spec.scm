@@ -360,6 +360,19 @@
           #:name "The upload Scheme script is scheduled")
         (assert-equal #:expect #f #:got (contains? cron ">>")
           #:name "Cron does not use shell redirection")))
+    (test "The Upload Never Deletes From the Storage Box"
+      (let ((argv (rt:backup-upload-argv "/heks-vps-backups"
+                                         "wolkenschlosslagerung"
+                                         "heks-vps-backups")))
+        (assert-equal #:expect #f #:got (member "--delete" argv)
+          #:name "rsync runs without --delete: the box is a store, not a mirror")
+        (assert-equal #:expect #f #:got (member "--delete-excluded" argv)
+          #:name "and nothing else in the argv deletes either")
+        (assert-equal #:expect #t #:got (and (member "/archive" argv) #t)
+          #:name "the archive tree the GFS run owns is excluded")
+        (assert-equal #:expect "/heks-vps-backups/"
+          #:got (list-ref argv (- (length argv) 2))
+          #:name "the trailing slash keeps rsync from nesting the directory")))
     (test "Maintenance Replaces Guix GC with XBPS Cleanup"
       (let ((xbps (xbps-clean-script))
             (entries (maintenance-entries)))
@@ -496,6 +509,80 @@
             #:name "An archive older than a year is not kept")
           (assert-equal #:expect (list old) #:got deleted
             #:name "And it is in the delete list"))))
+    (test "The Mirror Is Only Pruned of What the Archive Tree Holds"
+      (let* ((now 1000000000)
+             (old (cons (- now (* 10 86400)) "wikimusic-old.tar.gz.enc"))
+             (fresh (cons (- now (* 2 86400)) "wikimusic-fresh.tar.gz.enc")))
+        (assert-equal #:expect (list old)
+          #:got (mirror-prune-plan (list fresh old) (list old)
+                                   #:now now #:keep-days 7)
+          #:name "An archive past the window that the archive tree holds leaves the mirror")
+        (assert-equal #:expect '()
+          #:got (mirror-prune-plan (list fresh old) '() #:now now #:keep-days 7)
+          #:name "An archive the archive tree does not hold stays in the mirror")
+        (assert-equal #:expect '()
+          #:got (mirror-prune-plan (list fresh) (list fresh)
+                                   #:now now #:keep-days 7)
+          #:name "A fresh archive stays in the mirror even when it was promoted")))
+    (test "A Retention Run With Pruning Off Deletes Nothing"
+      (let* ((now 1000000000)
+             (old-name (format #f "wikimusic-~a.tar.gz.enc"
+                               (- now (* 400 86400))))
+             (mirror-directory "heks-vps-backups/wikimusic")
+             (deleted '())
+             (copied '())
+             (remote (make-remote
+                      (lambda (directory)
+                        (if (string=? directory mirror-directory)
+                            (list old-name)
+                            '()))
+                      (lambda (from to)
+                        (set! copied (cons (cons from to) copied))
+                        0)
+                      (lambda (paths)
+                        (set! deleted (append deleted paths))
+                        0)
+                      (lambda (directory) #t)))
+             (port (open-output-string)))
+        (run-gfs! remote #:projects '("wikimusic") #:root "heks-vps-backups"
+                  #:apply? #t #:now now #:port port
+                  #:prune? #f #:mirror-keep-days #f)
+        (assert-equal #:expect '() #:got deleted
+          #:name "No archive is deleted from the box")
+        (assert-true (pair? copied)
+          #:name "The newest archive is still promoted into the archive tree")
+        (assert-true (contains? (get-output-string port) "gfs-prune? is #f")
+          #:name "The report says the archive was kept although it is past its window")))
+    (test "A Retention Run With Pruning On Deletes the Expired Archive"
+      (let* ((now 1000000000)
+             (old-name (format #f "wikimusic-~a.tar.gz.enc"
+                               (- now (* 400 86400))))
+             (mirror-directory "heks-vps-backups/wikimusic")
+             (archive-directory "heks-vps-backups/archive/wikimusic")
+             (deleted '())
+             (remote (make-remote
+                      (lambda (directory)
+                        (cond ((string=? directory mirror-directory)
+                               (list old-name))
+                              ((string=? directory archive-directory)
+                               (list old-name))
+                              (else '())))
+                      (lambda (from to) 0)
+                      (lambda (paths)
+                        (set! deleted (append deleted paths))
+                        0)
+                      (lambda (directory) #t)))
+             (port (open-output-string)))
+        (run-gfs! remote #:projects '("wikimusic") #:root "heks-vps-backups"
+                  #:apply? #t #:now now #:port port
+                  #:prune? #t #:mirror-keep-days #f)
+        (assert-equal #:expect (let ((path (string-append archive-directory
+                                                          "/" old-name)))
+                                 (list path (string-append path ".sha256")))
+          #:got deleted
+          #:name "The expired archive and its checksum leave the archive tree")
+        (assert-true (contains? (get-output-string port) "[DELETE]")
+          #:name "The report names the deletion")))
     (test "The SSH Drop-In Locks SSH Down"
       (let ((conf (sshd-dropin-text)))
         (assert-true (contains? conf "PasswordAuthentication no")
@@ -1990,8 +2077,10 @@
          #:name "The cluster is on the Storage Box by default")
         (assert-true
          (contains? script
-                    (string-append "#:required-mount \"" (set:storage-mount) "\""))
-         #:name "The run script waits for the mount it lives on")
+                    (string-append "#:required-mount \""
+                                   (set:storage-mount)
+                                   "/heks-vps/postgresql\""))
+         #:name "The run script waits for the mount its directory lives on")
         (assert-equal #:expect #f
           #:got (if (member (string-append (set:storage-mount)
                                            "/heks-vps/postgresql")

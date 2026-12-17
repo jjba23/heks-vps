@@ -4,24 +4,47 @@
 
 Backups are encrypted archives under ~/heks-vps-backups/<project>/~ with
 sidecar checksums.  The passphrase is read from ~/root/.backup-password~; the
-PostgreSQL job uses ~sudo -u postgres /usr/bin/pg_dumpall --clean --if-exists~
-and encrypts the stream with ~openssl enc -aes-256-cbc~.  Project jobs tar
-their sources and encrypt them the same way.  Every project in
-~backup-projects~ gets a backup and prune script and a cron entry in
+PostgreSQL job uses ~sudo -u postgres /usr/bin/pg_dumpall -h /run/postgresql
+--clean --if-exists~ (the cluster listens on that socket, not on libpq's
+default of ~/tmp~) and encrypts the stream with ~openssl enc -aes-256-cbc~.
+Project jobs tar their sources and encrypt them the same way.  Every project
+in ~backup-projects~ gets a backup and prune script and a cron entry in
 ~/etc/cron.d/heks-vps~.
 
 - ~/etc/heks-vps/jobs/backup-<project>.scm~ creates an archive and checksum.
 - ~/etc/heks-vps/jobs/prune-<project>.scm~ enforces the local retention.
 - ~/etc/heks-vps/jobs/backup-upload.scm~ runs as ~backer-upper~ hourly at
-  minute 58 and mirrors the backup root to the Storage Box over SSH alias
+  minute 58 and uploads the backup root to the Storage Box over SSH alias
   ~wolkenschlosslagerung~ (remote root ~heks-vps-backups~) with
-  ~rsync -av --delete~, keeping partial transfers for the next run and
-  writing ~/var/lib/heks-vps/gfs/last-upload~ for the dashboard.
+  ~rsync -av~, keeping partial transfers for the next run and writing
+  ~/var/lib/heks-vps/gfs/last-upload~ for the dashboard.  There is no
+  ~--delete~: the box is a store, not a mirror.  With ~--delete~ an emptied
+  ~/heks-vps-backups~ - a reinstall that came back without it, a mistaken
+  ~rm~, a restore that restored nothing - took every archive on the box with
+  it on the next hourly run, and the box's copies were the last ones left.
 - ~/etc/cron.d/heks-vps-maintenance~ runs ~heks-vps gfs --apply~ as
   ~backer-upper~ at 02:45.  GFS keeps generational copies (son/father/
   grandfather style) on the Storage Box and writes markers to
   ~/var/lib/heks-vps/gfs~ through ~/etc/heks-vps/jobs/gfs-backup.scm~.  The run
   records ~last-success~ and archive counts for the dashboard.
+
+GFS is the only thing that deletes on the box, and how much it deletes is
+three settings in ~config.scm~:
+
+| Setting | Meaning |
+|---------------------+-----------------------------------------------|
+| ~gfs-son-days~ | every archive up to this old is kept as it stands |
+| ~gfs-father-days~ | one archive per ISO week up to this old |
+| ~gfs-grandfather-days~ | one archive per month up to this old |
+| ~gfs-prune?~ | ~#f~ deletes nothing from ~archive/~ whatever the windows say |
+| ~gfs-mirror-keep-days~ | ~#f~ leaves the mirror alone; N deletes a mirror archive older than N days, and only one already in ~archive/~ |
+
+This host ships with ~gfs-prune?~ and ~gfs-mirror-keep-days~ at ~#f~: the
+archive tree is promoted into and only ever grows, and the mirror
+(<root>/<project>/) keeps everything the upload puts there.  The plan is
+still computed and printed - an archive past its window is reported as
+~[KEEP] ... past its window, kept: gfs-prune? is #f~ - so turning the
+deleting on later is a one-line change, not a guess about what it would do.
 
 Plan a retention run without changing anything:
 
@@ -29,6 +52,9 @@ Plan a retention run without changing anything:
 /usr/local/bin/heks-vps gfs
 sudo /usr/local/bin/heks-vps gfs --apply
 #+end_src
+
+The header of the run names what it is allowed to do:
+~--- GFS retention on heks-vps-backups (dry run: yes, prune: no, mirror keep: forever) ---~.
 
 GFS only deletes regular archives and their sidecars; symlinks and
 unexpected files are left alone.  ~verify-backups.scm~ runs weekly and checks
@@ -303,20 +329,38 @@ that whoever: it runs ~mount -a~ when it starts and again every five minutes,
 quietly unless the command failed.  ~mount -a~ mounts what is not mounted yet
 and leaves what is, so the same service puts a dropped network mount back.
 
-Two forms of fstab entry work; this host uses the second:
+Two forms of fstab entry work, and this host uses both: sshfs for the music
+library and CIFS for the PostgreSQL cluster.
 
-- *CIFS*, the default: ~//u600604.your-storagebox.de/u600604 /mnt/wolkenschlosslagerung cifs credentials=/etc/cifs-credentials,uid=postgres,gid=postgres,...~
-  - the cluster's directory has to be the postgres account's, and the account's
-  CIFS password lives in a mode-0600 credentials file.  Hetzner's Samba service
-  has to offer the account a share; when it does not, ~smbclient -L~ shows only
-  ~IPC$~ and a tree connect answers ~NT_STATUS_BAD_NETWORK_NAME~, which is the
-  state this host's box was in.
-- *sshfs*, which needs nothing from the box but SFTP: ~wolkenschlosslagerung:music /mnt/wolkenschlosslagerung/music fuse.sshfs _netdev,allow_other,Port=23,IdentityFile=/root/.ssh/wolk_id,...~
+- *CIFS*, for the database: ~//u600604.your-storagebox.de/backup/heks-vps/postgresql /mnt/wolkenschlosslagerung/heks-vps/postgresql cifs _netdev,credentials=/etc/cifs-credentials,uid=postgres,gid=postgres,file_mode=0600,dir_mode=0700,iocharset=utf8,vers=3.0 0 0~
+  - *the share is named ~backup~ and it is not browsable*.  ~smbclient -L
+  //u600604.your-storagebox.de~ answers ~IPC$~ only and a tree connect on the
+  account's own name answers ~NT_STATUS_BAD_NETWORK_NAME~, which reads as
+  "there is no share" and kept this host's cluster on the VPS disk for a while;
+  ~//u600604.your-storagebox.de/backup~ is the account's home and holds the
+  same tree the SFTP chroot shows (~heks-vps-backups~, ~music~, ~.ssh~).
+  ~smbclient //u600604.your-storagebox.de/backup -A /etc/cifs-credentials -c ls~
+  is what shows it without mounting anything.
+  - the cluster's directory has to be the postgres account's: that is the
+  mount's ~uid=postgres,gid=postgres~, and the account's CIFS password lives in
+  a mode-0600 credentials file.  ~file_mode=0600,dir_mode=0700~ is what makes
+  PostgreSQL accept the directory - it refuses one that is group- or
+  world-accessible.
+  - *the cluster's own subdirectory is mounted, not the whole box*, because the
+    music library beside it is mounted over sshfs and wants looser permissions
+    than PostgreSQL accepts.  ~mount.cifs~ needs the directory to exist on the
+    box (~mkdir heks-vps/postgresql~ through SFTP) and refuses with ~mount
+    error(2): No such file or directory~ when it does not.
+- *sshfs*, for the music library: ~wolkenschlosslagerung:music /mnt/wolkenschlosslagerung/music fuse.sshfs _netdev,allow_other,Port=23,IdentityFile=/root/.ssh/wolk_id,...~
   - the path after the colon is *relative*: the box's SFTP is chrooted to the
   home directory, so ~/music~ names a directory that is not there.  ~allow_other~
   is what lets mpd (not root) read the mount.  PostgreSQL is not put on sshfs -
-  it wants POSIX locks and fsync - so a host that mounts over sshfs keeps the
-  cluster on its own disk (see ~postgresql-data-directory~ in ~config.scm~).
+  it wants POSIX locks and fsync - which is why the cluster is on CIFS.
+
+The postgresql run script waits for the mount its directory lives on and reads
+"mounted" as that path or a directory above it being in ~/proc/mounts~: a mount
+of the cluster's own subdirectory and a mount of the whole box both satisfy it,
+and the root filesystem does not (it covers every path and proves nothing).
 
 * Application daemons and PostgreSQL
 

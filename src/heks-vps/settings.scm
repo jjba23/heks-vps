@@ -49,6 +49,11 @@
             metrics-directory
             backup-root
             gfs-marker-directory
+            gfs-son-days
+            gfs-father-days
+            gfs-grandfather-days
+            gfs-prune?
+            gfs-mirror-keep-days
             radio-state-directory
             storage-mount
             storage-ssh-alias
@@ -424,6 +429,34 @@
   (make-parameter
    '("wikimusic" "static-sites" "lucidplan" "torikomi"
      "byggsteg" "pingwing" "postgres")))
+
+;; How much the Storage Box deletes.
+;;
+;; The box is a store, not a mirror: `backup-upload' adds archives and never
+;; removes one, so a host that loses its own /heks-vps-backups - a reinstall
+;; that came back without them, a mistaken `rm', a restore that restored
+;; nothing - cannot take the box's copies with it on the next hourly run.
+;; Deletion on the box belongs to the nightly GFS run, and these settings say
+;; how much of it there is:
+;;
+;;   gfs-son-days            keep every archive up to this old
+;;   gfs-father-days         keep one archive per ISO week up to this old
+;;   gfs-grandfather-days    keep one archive per month up to this old
+;;   gfs-prune?              #f deletes nothing from <root>/archive/<project>/
+;;                           whatever the windows say: the policy still names
+;;                           what is past its window and the report says it was
+;;                           kept, which is what an operator who wants the
+;;                           archive tree to only ever grow sets
+;;   gfs-mirror-keep-days    #f leaves the mirror (<root>/<project>/) alone; a
+;;                           number deletes a mirror archive older than that
+;;                           many days - and only once the same archive is in
+;;                           the archive tree, so the mirror never drops a copy
+;;                           nothing else holds
+(define gfs-son-days (make-parameter 7))
+(define gfs-father-days (make-parameter 28))
+(define gfs-grandfather-days (make-parameter 365))
+(define gfs-prune? (make-parameter #t))
+(define gfs-mirror-keep-days (make-parameter #f))
 
 (define (domains-for name)
   "Return the bare domain NAME represents and its `www.` alias when

@@ -109,17 +109,34 @@
 ;; stack from the plan.
 (enable-monitoring? #t)
 
-;; Disk space.  The PostgreSQL cluster lives on the local disk on this host:
-;; the Storage Box's Samba service offers u600604 no share (`smbclient -L'
-;; answers IPC$ only and a tree connect on the account's own name answers
-;; NT_STATUS_BAD_NETWORK_NAME), so the CIFS mount the default names is not
-;; there to hold it.  The tree documents this as the alternative - the cluster
-;; gets a directory of its own, owned by the postgres account, mode 0700, and
-;; the run script no longer waits for a mount.  The radio's music library
-;; still comes from the box, over sshfs; the backups and GFS go over the SSH
-;; alias.  A host whose box does speak SMB sets this back to
-;; "/mnt/wolkenschlosslagerung/heks-vps/postgresql".
-(postgresql-data-directory "/var/lib/postgresql/heks-vps")
+;; Disk space.  The PostgreSQL cluster lives on the Storage Box, where the
+;; room is, over CIFS.
+;;
+;; The box's Samba share is named `backup' and it is not browsable: `smbclient
+;; -L //u600604.your-storagebox.de' answers IPC$ only and a tree connect on
+;; `u600604' answers NT_STATUS_BAD_NETWORK_NAME, which read as "there is no
+;; share" for as long as nobody tried the right name.  `//u600604.your-
+;; storagebox.de/backup' is the account's home and holds the same tree the
+;; SFTP chroot shows.  It is mounted on the cluster's own subdirectory
+;; (/etc/fstab, operator-owned like every network mount), owned by the postgres
+;; account, mode 0700:
+;;
+;;   //u600604.your-storagebox.de/backup/heks-vps/postgresql
+;;     /mnt/wolkenschlosslagerung/heks-vps/postgresql cifs
+;;     _netdev,credentials=/etc/cifs-credentials,uid=postgres,gid=postgres,
+;;     file_mode=0600,dir_mode=0700,iocharset=utf8,vers=3.0 0 0
+;;
+;; A mount of the database's own subdirectory rather than of the whole box,
+;; because the radio's music library is mounted beside it over sshfs and wants
+;; looser permissions than PostgreSQL accepts (it refuses a data directory
+;; that is group- or world-accessible).  `heks-vps-storage' runs `mount -a'
+;; and the postgresql run script waits for the mount before it touches the
+;; directory - it does not initialise a cluster on the local disk while the
+;; box is away.
+;;
+;; The backups and GFS go over the SSH alias; that needs nothing from the
+;; kernel.
+(postgresql-data-directory "/mnt/wolkenschlosslagerung/heks-vps/postgresql")
 ;; PostgreSQL's size, in memory and in write-ahead log.  The cluster is on the
 ;; box, so the log is sized for the database (fewer forced checkpoints) rather
 ;; than for a small local disk; the memory figures are for a machine carrying
@@ -217,5 +234,19 @@
 (backup-projects
  '("wikimusic" "static-sites" "lucidplan" "torikomi"
    "byggsteg" "pingwing" "postgres"))
+
+;; How much the Storage Box deletes.  The hourly upload is add-only now (it
+;; used to run `rsync --delete', which let an emptied /heks-vps-backups take
+;; every archive on the box with it), so GFS is the only thing that removes
+;; an archive there.  For now it removes nothing at all: `gfs-prune?' off
+;; prints what is past its window and keeps it, and the mirror
+;; (<root>/<project>/) keeps every archive the upload puts there.  Flip
+;; `gfs-prune?' on and set `gfs-mirror-keep-days' (7, say) once the archive
+;; tree has a few weeks of history worth pruning around.
+(gfs-prune? #f)
+(gfs-mirror-keep-days #f)
+(gfs-son-days 7)
+(gfs-father-days 28)
+(gfs-grandfather-days 365)
 
 ;;; config.scm ends here

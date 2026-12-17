@@ -2271,9 +2271,10 @@ prefix - is then tested over a local file: URL, with no network."
             (let ((mounts (string-append base "/mounts")))
               (core:write-file-atomic
                mounts "/dev/vda1 / ext4 rw,relatime 0 0\ntmpfs /tmp tmpfs rw 0 0\n")
-              (assert-equal #:expect #t
-                #:got (core:wait-for-mount "/" #:file mounts #:seconds 4)
-                #:name "A path that is mounted is there at once")
+              (assert-equal #:expect #f
+                #:got (core:wait-for-mount "/" #:file mounts #:seconds 2
+                                           #:sleeper (lambda (seconds) #t))
+                #:name "The root filesystem covers every path and proves nothing")
               (assert-equal #:expect #f
                 #:got (core:wait-for-mount "/mnt/wolkenschlosslagerung"
                                            #:file mounts #:seconds 2
@@ -2294,7 +2295,26 @@ prefix - is then tested over a local file: URL, with no network."
               (assert-equal #:expect #t
                 #:got (core:wait-for-mount "/mnt/wolkenschlosslagerung"
                                            #:file mounts #:seconds 4)
-                #:name "The mounted path is found once it appears")))
+                #:name "The mounted path is found once it appears")
+              (assert-equal #:expect #t
+                #:got (core:wait-for-mount
+                       "/mnt/wolkenschlosslagerung/heks-vps/postgresql"
+                       #:file mounts #:seconds 4)
+                #:name "So is a path under a mount")
+              (core:write-file-atomic
+               mounts
+               (string-append "/dev/vda1 / ext4 rw 0 0\n"
+                              "//box/share/heks-vps/postgresql /mnt/wolkenschlosslagerung/heks-vps/postgresql cifs rw 0 0\n"))
+              (assert-equal #:expect #t
+                #:got (core:wait-for-mount
+                       "/mnt/wolkenschlosslagerung/heks-vps/postgresql"
+                       #:file mounts #:seconds 4)
+                #:name "A mount of the database's own subdirectory counts too")
+              (assert-equal #:expect #f
+                #:got (core:wait-for-mount "/mnt/wolkenschlosslagerung"
+                                           #:file mounts #:seconds 2
+                                           #:sleeper (lambda (seconds) #t))
+                #:name "and does not make the directory above it a mount")))
           (lambda () (remove-directory-tree base)))))))
 
 (define (offline-suite)

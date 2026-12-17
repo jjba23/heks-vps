@@ -181,10 +181,17 @@ filesystem will not take is a staging step that fails on a correct host."
                          ;; When the cluster is on the Storage Box the run
                          ;; script waits for the mount before it touches the
                          ;; path: an unmounted path is an empty local directory
-                         ;; that `initdb' would happily fill.
+                         ;; that `initdb' would happily fill.  The directory
+                         ;; itself is what it waits for, and the runtime reads
+                         ;; that as "this path or a directory above it is a
+                         ;; mount": the box can be mounted on the cluster's own
+                         ;; subdirectory - which is what this host does, since
+                         ;; the music library beside it wants looser permissions
+                         ;; than PostgreSQL accepts - or, on a host with one
+                         ;; mount, at the storage mount above it.
                          (if (on-storage-mount? data)
                              (format #f "~%  #:required-mount ~s"
-                                     (string-trim-right (set:storage-mount) #\/))
+                                     (string-trim-right data #\/))
                              "")))))
 
 ;;; ====== SSH ======

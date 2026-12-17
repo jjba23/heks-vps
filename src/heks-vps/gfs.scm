@@ -6,18 +6,25 @@
 ;;; Commentary:
 ;;
 ;; Grandfather-Father-Son retention for the archives that live on the
-;; Hetzner Storage Box, on top of the hourly rsync mirror.
+;; Hetzner Storage Box, on top of the hourly upload.
 ;;
-;;   <root>/<project>/          the mirror (rsync --delete from the host)
+;;   <root>/<project>/          the mirror (rsync from the host, add-only)
 ;;   <root>/archive/<project>/  the long-term tree owned by this script
 ;;
-;; The last archive of a week and of a month is promoted, then the
-;; archive tree is pruned:
+;; The upload never deletes: an archive leaves the box only through a run of
+;; this script, which knows what else holds a copy.  The last archive of a
+;; week and of a month is promoted, then the archive tree is pruned:
 ;;
 ;;   son         everything up to 7 days old
 ;;   father      one archive per ISO week, up to 28 days
 ;;   grandfather one archive per month, up to 365 days
 ;;   everything else is deleted
+;;
+;; The windows are settings (`(heks-vps settings)': `gfs-son-days',
+;; `gfs-father-days', `gfs-grandfather-days'), `gfs-prune?' is the switch that
+;; turns the deleting off altogether, and `gfs-mirror-keep-days' decides
+;; whether the mirror itself is pruned - and only ever of an archive that is
+;; already in the archive tree.
 ;;
 ;; Pure parsing, classification and planning let the unit tests run the
 ;; whole retention policy against an in-memory filesystem.
@@ -46,6 +53,7 @@
             age-in-days
             gfs-plan
             promotion-plan
+            mirror-prune-plan
             merge-archives
             format-report
             run-gfs!
@@ -158,11 +166,36 @@ KEPT is a list of (ARCHIVE REASON); REASON is `son`, `father` or
             (list newest)
             '()))))
 
+(define* (mirror-prune-plan mirror archive #:key
+                             (now (car (gettimeofday)))
+                             (keep-days 7))
+  "Return the mirror archives that may be deleted from MIRROR.
+
+An archive leaves the mirror only when it is older than KEEP-DAYS and the
+same archive name is already in ARCHIVE, the archive tree: the mirror is what
+the host last uploaded, and deleting a mirror archive the long-term tree does
+not hold would be a way to lose the only copy of it.  When the host is away
+longer than KEEP-DAYS its newest archive is promoted on the next run and the
+ones behind it stay in the mirror until they are promoted too."
+  (filter (lambda (entry)
+            (and (> (age-in-days now (car entry)) keep-days)
+                 (member (cdr entry) (map cdr archive))))
+          mirror))
+
+(define (archive-paths directory entry)
+  "Return the archive ENTRY names inside DIRECTORY and its checksum sidecar.
+
+Both go: an archive without its `.sha256' is one `verify-backups' cannot
+check, and a sidecar without its archive is a line that names nothing."
+  (let ((path (format #f "~a/~a" directory (cdr entry))))
+    (list path (string-append path ".sha256"))))
+
 (define (merge-archives promotions archive)
   (sort (append promotions archive)
         (lambda (a b) (> (car a) (car b)))))
 
-(define (format-report port project kept deleted promotions)
+(define* (format-report port project kept deleted promotions
+                        #:optional (mirror-deleted '()))
   (format port "~a~%" project)
   (for-each (lambda (entry)
               (let ((archive (car entry))
@@ -176,6 +209,8 @@ KEPT is a list of (ARCHIVE REASON); REASON is `son`, `father` or
                                             (week-label (car archive))))
                           ((grandfather) (format #f "grandfather (month ~a)"
                                                  (month-slot (car archive))))
+                          ((pruning-off)
+                           "past its window, kept: gfs-prune? is #f")
                           (else (symbol->string reason))))))
             kept)
   (for-each (lambda (archive)
@@ -187,7 +222,12 @@ KEPT is a list of (ARCHIVE REASON); REASON is `son`, `father` or
               (format port "  [DELETE] ~a (~a) expired~%"
                       (cdr archive)
                       (date-label (car archive))))
-            deleted))
+            deleted)
+  (for-each (lambda (archive)
+              (format port "  [DELETE] ~a (~a) from the mirror, already in archive/~%"
+                      (cdr archive)
+                      (date-label (car archive))))
+            mirror-deleted))
 
 ;;; ====== Remotes ======
 
@@ -301,14 +341,24 @@ this process itself uses argv only, never a local shell."
                    (apply? #t)
                    (now (car (gettimeofday)))
                    (port (current-output-port))
-                   (son-days 7)
-                   (father-days 28)
-                   (grandfather-days 365))
+                   (son-days (settings:gfs-son-days))
+                   (father-days (settings:gfs-father-days))
+                   (grandfather-days (settings:gfs-grandfather-days))
+                   (prune? (settings:gfs-prune?))
+                   (mirror-keep-days (settings:gfs-mirror-keep-days)))
   "Run the retention policy for every project on REMOTE.
-Return (values COUNTS FAILURES)."
-  (format port "--- GFS retention on ~a (dry run: ~a) ---~%"
+Return (values COUNTS FAILURES).
+
+PRUNE? #f plans the archive tree but deletes nothing from it, and
+MIRROR-KEEP-DAYS #f leaves the mirror alone; both are what a host that wants
+the box to only ever grow sets in config.scm."
+  (format port "--- GFS retention on ~a (dry run: ~a, prune: ~a, mirror keep: ~a) ---~%"
           root
-          (if apply? "no" "yes"))
+          (if apply? "no" "yes")
+          (if prune? "yes" "no")
+          (if mirror-keep-days
+              (format #f "~a days" mirror-keep-days)
+              "forever"))
   (let loop ((remaining projects)
              (counts '())
              (failures '()))
@@ -350,7 +400,7 @@ Return (values COUNTS FAILURES)."
                                         (cdr entry))))))
                    promotions))
                 (let* ((archive* (merge-archives promotions archive))
-                       (kept (call-with-values
+                       (plan (call-with-values
                                  (lambda ()
                                    (gfs-plan archive*
                                              #:now now
@@ -359,18 +409,35 @@ Return (values COUNTS FAILURES)."
                                              #:grandfather-days
                                              grandfather-days))
                                list))
-                       (deleted (cadr kept))
-                       (kept (car kept)))
+                       (kept (car plan))
+                       (expired (cadr plan))
+                       ;; `gfs-prune?' off: the policy still names what is
+                       ;; past its window, and nothing leaves the box.
+                       (deleted (if prune? expired '()))
+                       (kept (if prune?
+                                 kept
+                                 (append kept
+                                         (map (lambda (entry)
+                                                (list entry 'pruning-off))
+                                              expired))))
+                       (mirror-deleted
+                        (if mirror-keep-days
+                            (mirror-prune-plan mirror archive*
+                                               #:now now
+                                               #:keep-days mirror-keep-days)
+                            '())))
                   (when apply?
                     (remote-delete-files
                      remote
-                     (append-map
-                      (lambda (entry)
-                        (let ((path (format #f "~a/~a"
-                                            archive-directory (cdr entry))))
-                          (list path (string-append path ".sha256"))))
-                      deleted)))
-                  (format-report port project kept deleted promotions)
+                     (append
+                      (append-map
+                       (lambda (entry) (archive-paths archive-directory entry))
+                       deleted)
+                      (append-map
+                       (lambda (entry) (archive-paths mirror-directory entry))
+                       mirror-deleted))))
+                  (format-report port project kept deleted promotions
+                                 mirror-deleted)
                   (loop (cdr remaining)
                         (cons (cons project (length kept)) counts)
                         failures))))
@@ -429,6 +496,13 @@ that tree:
 Nothing is copied or deleted unless --apply is given; the default is a
 dry run that prints the plan.  The environment variables HEKS_VPS_GFS_ROOT
 and HEKS_VPS_STORAGE_BOX (the ssh alias) override the defaults.
+
+The windows and the deleting itself are settings in config.scm:
+`gfs-son-days', `gfs-father-days' and `gfs-grandfather-days' are the
+windows, `gfs-prune?' #f keeps every archive in archive/ and deletes
+nothing, and `gfs-mirror-keep-days' (off by default) is how long an
+archive stays in the mirror once the archive tree holds a copy of it.
+The hourly upload never deletes: the box is a store, not a mirror.
 ")
 
 (define (option-value arguments flag)
