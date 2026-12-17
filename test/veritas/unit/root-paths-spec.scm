@@ -187,6 +187,10 @@
               (list 'chown-tree "/var/log/grafana" "joe" "users" #f)
               (list 'chown-tree "/var/lib/alloy" "joe" "users" #f)
               (list 'chown-tree "/var/lib/tempo" "joe" "users" #f)
+              ;; The static sites' directory: a project's deploy writes the
+              ;; site it built into it (`cp -r public/* /srv/http/<domain>/`),
+              ;; so it is the admin account's, mode untouched for nginx.
+              (list 'chown-tree "/srv/http" "joe" "users" #f)
               (list 'chown-tree "/var/lib/postgresql" "postgres" "postgres" #f)
               (list 'chown-tree "/var/lib/mpd" "mpd" "mpd" #f)
               (list 'chown-tree "/var/lib/icecast" "icecast" "icecast" #f)

@@ -696,7 +696,16 @@ it knows the clone root."
 ;; run on the image's musl.  `nix profile install nixpkgs#nix' puts a nix into
 ;; /nix/store, which is the one that travels.
 (define app-container-host-mounts
-  '(("byggsteg" "/nix" "/var/nix" "/gnu" "/var/guix" "/usr/local/bin/guix")))
+  '(("byggsteg" "/nix" "/var/nix" "/gnu" "/var/guix" "/usr/local/bin/guix"
+     ;; The web root is where a project's deploy puts what it built:
+     ;; jointhefreeworld's `maak deploy' ends in `cp -r public/*
+     ;; /srv/http/jointhefreeworld.org/', and a job that ran twelve minutes to
+     ;; that line met `/srv/http/jointhefreeworld.org/: No such file or
+     ;; directory' - the container had no /srv at all.  What it writes there
+     ;; nginx serves, so the mount is the plain path on both sides;
+     ;; `create-accounts' hands the tree to the admin account, which is whose
+     ;; files a job's are inside the container (`--userns=keep-id').
+     "/srv/http")))
 
 (define (app-container-host-mount-paths project)
   "Return the host paths containerized PROJECT's container mounts as they are."

@@ -2515,7 +2515,8 @@ had to build, rather than substitute, said on heks-vps."
                                   clone-root checkout-directory
                                   gfs-marker-directory
                                   #:optional (postgresql-data-directory #f)
-                                  (admin-user "joe"))
+                                  (admin-user "joe")
+                                  (web-root "/srv/http"))
   "Return the ownership specs applied by create-accounts.
 Each spec is (OP PATH OWNER GROUP MODE); OP is chown-tree, chown-dir,
 chown-file or chmod.  POSTGRESQL-DATA-DIRECTORY, when given, is the cluster's
@@ -2526,7 +2527,13 @@ account and mode 0700.
 The monitoring stack's directories are ADMIN-USER's: its services run in
 rootless Podman containers as that account, so the data they write has to be
 their own.  The runit logs under /var/log/heks-vps are ADMIN-USER's too - the
-Alloy container tails them as that account."
+Alloy container tails them as that account.
+
+WEB-ROOT is the static sites' directory, and it is ADMIN-USER's because a
+project's own deploy writes there: jointhefreeworld's `maak deploy' ends in
+`cp -r public/* /srv/http/jointhefreeworld.org/', run by a byggsteg job as
+that account.  The mode is left as it is - nginx reads the tree as its worker,
+which needs no ownership of it."
   (append
    (map (lambda (entry)
           (list 'chown-tree (car entry) (cadr entry) (caddr entry) #f))
@@ -2544,6 +2551,9 @@ Alloy container tails them as that account."
           "/var/log/grafana"
           "/var/lib/alloy"
           "/var/lib/tempo"))
+   (if web-root
+       (list (list 'chown-tree web-root admin-user "users" #f))
+       '())
    ;; /etc/byggsteg itself is an application's state directory and the plan
    ;; gives it to the admin account; the clone root inside it stays root's, so
    ;; a container cannot rewrite the checkouts it only reads.
@@ -2733,6 +2743,7 @@ the world is the whole of their permission check.  The content comes from
                           (checkout-directory #f)
                           (gfs-marker-directory "/var/lib/heks-vps/gfs")
                           (postgresql-data-directory #f)
+                          (web-root "/srv/http")
                           (subid-text #f))
   "Create service groups and accounts, login accounts and directory
 ownership for a fresh Void host.
@@ -2781,7 +2792,8 @@ Podman used depended on the order `newuidmap' reads them in."
                                         clone-root checkout-directory
                                         gfs-marker-directory
                                         postgresql-data-directory
-                                        admin-user))
+                                        admin-user
+                                        web-root))
      (format #t "create-accounts: accounts and directory ownership are in place~%")
      0)))
 

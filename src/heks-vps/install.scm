@@ -62,7 +62,7 @@
   ;; are what makes shadow's `useradd' allocate a block of its own: the job
   ;; writes the plan's /etc/subuid and /etc/subgid after the accounts exist.
   (call-script 'runtime "create-accounts"
-               (format #f "#:log-file ~s~%  #:admin-user ~s~%  #:runner-user ~s~%  #:backup-user ~s~%  #:clone-root ~s~%  #:checkout-directory ~s~%  #:gfs-marker-directory ~s~%  #:postgresql-data-directory ~s~%  #:subid-text ~s"
+               (format #f "#:log-file ~s~%  #:admin-user ~s~%  #:runner-user ~s~%  #:backup-user ~s~%  #:clone-root ~s~%  #:checkout-directory ~s~%  #:gfs-marker-directory ~s~%  #:postgresql-data-directory ~s~%  #:web-root ~s~%  #:subid-text ~s"
                        (service-log-file 'create-accounts)
                        (set:admin-user)
                        (set:runner-user)
@@ -71,6 +71,7 @@
                        (set:checkout-directory)
                        (set:gfs-marker-directory)
                        (set:postgresql-data-directory)
+                       (set:web-root)
                        (string-append (podman-subid-text) "\n"))))
 
 (define (install-tools-script)

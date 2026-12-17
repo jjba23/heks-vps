@@ -4,6 +4,13 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.25.3 — 2026-12-17
+- *byggsteg's container gets the web root, and the sites' directory is the admin account's.*  With the store (v3.23.3) and the build accounts (v3.25.2) fixed, jointhefreeworld's ~maak deploy~ ran its whole pipeline - ~guile~, ~npm ci~, ~esbuild~, the site in ~public/~, twelve minutes - and failed on its last line: ~cp -r -v public/* /srv/http/jointhefreeworld.org/~ answered ~No such file or directory~, because byggsteg's container has no ~/srv~ at all, and on the host the site directory is ~root:root~ mode 0755, which the admin account a job runs as cannot write either.
+  - ~core:app-container-host-mounts~ lists ~/srv/http~ beside the stores (the web root, at the same path on both sides); ~create-accounts~ gives that tree to the admin account, leaving the mode - nginx reads it as its worker and needs no ownership of it - so what a job leaves there is what nginx serves next.
+  - ~account-ownership-specs~ takes the web root as its last argument (~#:optional~, ~/srv/http~ when not given) and ~install.scm~ puts ~(set:web-root)~ into the create-accounts job, so a host that moves ~web-root~ moves the ownership with it.
+  - docs: why the web root travels with the stores, in the byggsteg section of ~docs/operations.org~.
+  - tests: byggsteg's run script names the web root among its mounts; the ownership plan gives ~/srv/http~ to the admin account.
+
 * v3.25.2 — 2026-12-17
 - *Guix's ten build accounts are `guixbuild`'s members and not only its primaries.*  ~install-guix~ made each ~guix-builder<N>~ with ~useradd -g guixbuild~, which gives the account the group as its *primary* and leaves the group's own member list empty - and that list (~gr_mem~) is what Guix's daemon reads.  Once the store's timestamps were right again (v3.23.3), the jointhefreeworld job's ~guix time-machine~ got as far as asking for a build and was answered ~the build users group `guixbuild' has no members~: nothing was built, and the job failed at the same command it had failed at before, for a different reason.  ~ensure-group-member~ runs ~usermod -a -G~ for each of the ten and raises when it fails - a group with no members is a daemon that builds nothing.
   - ~usermod -a~ and not a rewrite of the group: the builders keep the groups they already have, and adding a member that is there already is what it is.

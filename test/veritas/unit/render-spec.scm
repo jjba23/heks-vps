@@ -1717,6 +1717,11 @@
            (assert-true (contains? script mount)
              #:name (format #f "byggsteg's container mounts ~a" mount)))
          '("/nix" "/var/nix" "/gnu" "/var/guix" "/usr/local/bin/guix"))
+        ;; A project's deploy writes the site it built: jointhefreeworld's
+        ;; `maak deploy' ends in `cp -r public/* /srv/http/jointhefreeworld.org/'
+        ;; and the container had no /srv at all.
+        (assert-true (contains? script (format #f "~s" (set:web-root)))
+          #:name "byggsteg's container mounts the web root, where a deploy writes")
         (assert-true (contains? script "PATH=/nix/var/nix/profiles/default/bin:")
           #:name "its PATH starts with the nix profile")
         (assert-true (contains? script "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")

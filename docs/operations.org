@@ -489,6 +489,15 @@ second at the first (~stores-entries~), which is what lets a container's nix
 talk to the host's daemon.  Guix travels as it is installed by ~enable-guix?~ -
 ~/gnu/store~, ~/var/guix~ and the launcher ~/usr/local/bin/guix~.
 
+The same list carries the *web root* (~/srv/http~), because a job's last step
+is usually the deploy: jointhefreeworld's ~maak deploy~ ends in ~cp -r public/*
+/srv/http/jointhefreeworld.org/~ - a job that built for twelve minutes and met
+~/srv/http/jointhefreeworld.org/: No such file or directory~ in a container
+with no ~/srv~ at all.  ~create-accounts~ hands that tree to the admin account,
+which is whose files a job's are inside the container (~--userns=keep-id~);
+the mode is left alone, since nginx reads it as its worker and needs no
+ownership of it.  What a job leaves there is what nginx serves next.
+
 *Where an application's state lives: one /etc directory per app.*  What a
 deployment owns - the ~env.scm~ an instance seals its sessions with, the SQLite
 database, wikimusic's upload directory, torikomi's ~sunk/~ directory - is in
