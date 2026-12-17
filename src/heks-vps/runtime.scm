@@ -45,6 +45,7 @@
   #:export (wait->exit
             run-capture
             podman-run-options
+            checkout-ownership-problem
             with-quiet-stderr
             with-quiet-stdout
             capture-lines
@@ -1677,6 +1678,22 @@ one of its directories looks like."
 (define dirty-tree-message
   "the checkout's files are not the tree of any commit in its history, so it has changes of its own; commit them or discard them before upgrading")
 
+(define (checkout-ownership-problem directory)
+  "Return a sentence when DIRECTORY belongs to another account, or #f.
+
+`git' refuses a repository its own account does not own - `fatal: detected
+dubious ownership in repository at ...' - and an upgrade run as root on a
+checkout the admin account owns failed at the fetch with a sentence about the
+network, which is not where the problem is.  The checkout is root's on purpose:
+it is the code the weekly root cron job fetches and applies, so an account that
+can write it can change what root runs.  `create-accounts' puts it back under
+root on every apply."
+  (let ((st (catch #t (lambda () (stat directory)) (lambda args #f))))
+    (and st
+         (not (= (stat:uid st) (getuid)))
+         (format #f "the checkout ~a belongs to uid ~a and not to uid ~a, the account this runs as; git refuses a repository another account owns, and the code the weekly root cron job applies has to be root's - run `chown -R root:root ~a' (create-accounts in `heks-vps apply' does it too)"
+                 directory (stat:uid st) (getuid) directory))))
+
 (define* (upgrade-checkout #:key
                            (directory (or (getenv "HEKS_VPS_ROOT")
                                           "/etc/byggsteg/job-clone/heks-vps/trunk"))
@@ -1710,6 +1727,8 @@ rather than silently replaced."
     (cond
      ((not (directory? directory))
       (result 1 (format #f "no checkout at ~a" directory)))
+     ((checkout-ownership-problem directory)
+      (result 1 (checkout-ownership-problem directory)))
      ((not (and repository (string? repository) (> (string-length repository) 0)))
       (result 1 "no repository is configured (heks-vps-repository)"))
      (else

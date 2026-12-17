@@ -4,6 +4,10 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.21.6 — 2026-12-17
+- *An upgrade on a checkout another account owns says so instead of blaming the network.*  ~heks-vps upgrade~ on a host whose checkout had been handed to the admin account (one recursive ~chown~ of ~/etc/byggsteg~ did it) failed at ~cannot fetch https://github.com/jjba23/heks-vps.git main~, while git on the terminal printed ~fatal: detected dubious ownership in repository at ...~ - the checkout is root's on purpose, since it is the code the weekly root cron job applies, and ~create-accounts~ puts it back under root on every apply.  ~upgrade-checkout~ now checks the checkout's owner before it fetches and answers with the account, the uid and the ~chown -R root:root~ that puts it right.
+  - tests: ~root-paths-spec~ checks a directory this account owns is accepted, that root's is reported for a non-root account, and that the sentence names the uid and the command.
+
 * v3.21.5 — 2026-12-17
 - *Containers stop when they are told to, the CVE feed has a second URL, and a disabled daemon's vhost leaves with it.*  Found by walking the first host's services, vhosts and cron jobs after the restore.
   - *`sv restart` timed out on every containerised daemon.*  The application is PID 1 inside the container, and the kernel delivers a signal without a handler to PID 1 only - SIGTERM was ignored, `podman run` never exited, and the hourly `restart-app-daemons` logged `timeout: run: wikimusic-daemon ... got TERM` and `restart wikimusic-daemon: exit 1` for a service that had not come back.  Every `podman run` this tree writes now carries `--init` (Void's `catatonit`, added to the package list), catatonit being PID 1 that forwards the signal and reaps the zombies; measured on the host, two seconds from TERM to the client exiting with `--init` and never without.  `podman-run-options` is the one place the shared options live, and `restart-services` gives `sv` thirty seconds (`sv -w 30`) instead of seven, which is short for a container closing its database.

@@ -890,6 +890,28 @@ to it, and the commit's full hash."
                   (assert-true (contains? message "already at")
                     #:name "and sits on the branch's history")))))
           (lambda () (remove-directory-tree base)))))
+    (test "A Checkout Another Account Owns Is Named As Such"
+      ;; git refuses a repository its account does not own, and the upgrade
+      ;; used to report that as a failed fetch - looking at the network when
+      ;; the checkout's owner was what changed.
+      (let ((own (make-temporary-directory "heks-vps-ownership")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (assert-equal #:expect #f
+              #:got (rt:checkout-ownership-problem own)
+              #:name "A directory this account owns is fine")
+            ;; /usr/bin is root's on every machine this runs on; a directory
+            ;; this account owns (`own') is the other half of the rule above.
+            (when (not (zero? (getuid)))
+              (let ((problem (rt:checkout-ownership-problem "/usr/bin")))
+                (assert-true (if (string? problem) #t #f)
+                  #:name "Root's directory is reported when this account is not root")
+                (assert-true (contains? problem "belongs to uid")
+                  #:name "and the sentence says whose it is")
+                (assert-true (contains? problem "chown -R root:root")
+                  #:name "with the command that puts it back"))))
+          (lambda () (remove-directory-tree own)))))
     (test "Without a Repository the Upgrade Says So"
       (let ((directory (make-temporary-directory "heks-vps-adopt-norepo")))
         (dynamic-wind
