@@ -262,15 +262,35 @@ is waiting for once a minute, until ~pull-app-images~ has fetched it.  A
 registry that wants a login (a private GitHub package, say) is logged into
 once as the admin account: ~podman login ghcr.io~.
 
-Where the state lives is the image's own business: Byggsteg's reads
-/etc/byggsteg (and this host's ~/etc/byggsteg~ is its state root, with the
-clone root at ~/etc/byggsteg/job-clone~ inside it), so the project's ~env.scm~
-and ~byggsteg.db~ travel into the container as ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~.
-The Artanis applications keep ~env.scm~ (and wikimusic's and lucidplan's
-SQLite database, and wikimusic's upload directory) in their checkout, and
-their images read them at ~/etc/<project>~ - wikimusic's image links
-~/etc/wikimusic/env.scm~, ~wikimusic.db~ and ~upload~ into ~/app~ - so the
-run script mounts the checkout there.
+*Where an application's state lives: one /etc directory per app.*  What a
+deployment owns - the ~env.scm~ an instance seals its sessions with, the SQLite
+database, wikimusic's upload directory - is in ~/etc/<project>~:
+~/etc/byggsteg~, ~/etc/wikimusic~, ~/etc/lucidplan~, ~/etc/torikomi~.  It does
+not live in the checkout, which a ~git pull~, a freshly unpacked tarball or a
+replaced image may take with it, and it is where the images look anyway
+(wikimusic's links ~/etc/wikimusic/env.scm~, ~wikimusic.db~ and ~upload~ into
+~/app~; byggsteg's reads ~/etc/byggsteg~, which is also why ~BYGGSTEG_ENV~ and
+~BYGGSTEG_DB~ name ~/etc/byggsteg/env.scm~ and ~/etc/byggsteg/byggsteg.db~).
+
+The plan stages each ~/etc/<project>~ as a directory of the admin account
+(mode 0750) - the account its containers run as - and
+~/etc/heks-vps/jobs/app-state.scm~ fills it once, on every apply that finds it
+incomplete:
+
+- an ~env.scm~ still in the checkout moves in (mode 0600, owned by the admin
+  account), and one already in ~/etc/<project>~ is never overwritten: it is the
+  deployment's, and an operator may have edited it;
+- a SQLite database still in the checkout (~*.db~, with its ~-wal~ and ~-shm~
+  files) moves in as well.  It is a rename on one filesystem: a daemon holding
+  the old path open keeps writing to the same inode, so the daemon ~apply~
+  restarts a moment later opens the same database at its new path, and the
+  checkout keeps no stale copy of the keys or the data.  Nothing already in
+  ~/etc/<project>~ is replaced, and a second run moves nothing.
+
+~/etc/byggsteg~ is also the parent of the clone root (~/etc/byggsteg/job-clone~,
+root:users mode 2775, so a container can clone into it); byggsteg's artifacts
+and Artanis' ~prv~ directory live there and in ~/etc/byggsteg~ itself.  The
+backup jobs read each database from ~/etc/<project>~, where it now is.
 
 A containerized daemon's run script is ~run-app-daemon-container~:
 
@@ -281,11 +301,10 @@ A containerized daemon's run script is ~run-app-daemon-container~:
   ~docker.io/jjba23/lucidplan:latest~, ~docker.io/jjba23/torikomi:latest~ --
   into the admin account's rootless storage;
 - the checkout is bind-mounted at the path it has on the host, so a ~git pull~
-  and a database write are live without replacing the container, and so is the
-  clone root; the project's own state mount follows from
-  ~core:app-container-mounts~: ~/etc/byggsteg~ for Byggsteg (the clones, the
-  artifacts and Artanis' ~prv~ directory survive a replaced container), and the
-  checkout at ~/etc/<project>~ for the Artanis applications;
+  is live without replacing the container, and so is the clone root; the state
+  mount follows from ~core:app-container-mounts~ and is the project's own
+  ~/etc/<project>~, mounted where its image reads it (for Byggsteg that one
+  mount also carries the clones, the artifacts and Artanis' ~prv~ directory);
 - the container runs rootless as the admin account (~--userns=keep-id~), shares
   the host's network (~--network=host~), so it listens on the same loopback
   port nginx proxies to, and it is that account's uid inside as outside;

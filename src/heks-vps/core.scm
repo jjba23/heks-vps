@@ -73,6 +73,7 @@
             app-containers
             app-container-registry-image
             app-container-mounts
+            app-state-directory
             app-container-state-mounts
             app-container-image
             app-container-environment
@@ -492,24 +493,29 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
   (let ((entry (assoc project app-containers)))
     (and entry (cadr entry))))
 
-;; Where a containerized project's image reads the state that stays on the
-;; host, as (HOST . CONTAINER) pairs: HOST is a host path, or "." for the
-;; project's checkout, and CONTAINER is the path inside the image.
-;;
-;; The images are self-contained and each looks for its state where its own
-;; entrypoint says.  Byggsteg's reads /etc/byggsteg - which is also where this
-;; host keeps the clone root, so that one mount carries the clones, the
-;; artifacts and Artanis' prv/ directory as well.  wikimusic's image links
-;; env.scm, wikimusic.db and the upload directory from /etc/wikimusic into
-;; /app, and the Artanis applications keep those files in their checkout: so
-;; the checkout is what that mount points at.  lucidplan and torikomi follow
-;; the same convention - their env.scm and (for lucidplan) SQLite database are
-;; in the checkout too, torikomi keeps no database at all.
+;; Where an application keeps the state that is its deployment's and not its
+;; source: one /etc subdirectory per project - /etc/byggsteg, /etc/wikimusic,
+;; /etc/lucidplan, /etc/torikomi - holding `env.scm' (the keys an instance
+;; seals sessions with) and its SQLite database.  The state does not live in
+;; the checkout: a `git pull' cannot take it with it, a replaced image does not
+;; have to be told where it is, and the images look there anyway - wikimusic's
+;; links `env.scm', `wikimusic.db' and its upload directory from /etc/wikimusic
+;; into /app, byggsteg's reads /etc/byggsteg.  `prepare-app-state' creates the
+;; directories and moves a database and an `env.scm' that are still in a
+;; checkout into them, once.
+(define (app-state-directory project)
+  "Return the /etc directory a containerized PROJECT keeps its state in."
+  (string-append "/etc/" project))
+
+;; What a containerized project's image mounts of that state, as
+;; (HOST . CONTAINER) pairs.  The paths are the same on both sides - the image
+;; reads the directory its entrypoint was written for - and a project absent
+;; from this list is one whose state stays in its checkout.
 (define app-container-state-mounts
   '(("byggsteg" ("/etc/byggsteg" . "/etc/byggsteg"))
-    ("wikimusic" ("." . "/etc/wikimusic"))
-    ("lucidplan" ("." . "/etc/lucidplan"))
-    ("torikomi" ("." . "/etc/torikomi"))))
+    ("wikimusic" ("/etc/wikimusic" . "/etc/wikimusic"))
+    ("lucidplan" ("/etc/lucidplan" . "/etc/lucidplan"))
+    ("torikomi" ("/etc/torikomi" . "/etc/torikomi"))))
 
 (define (app-container-mounts project)
   "Return the (HOST . CONTAINER) state mounts of containerized PROJECT.
@@ -532,14 +538,14 @@ it knows the clone root."
 ;; the Podman client at the socket the admin account's service serves, which
 ;; is the same uid the container's user is mapped to.
 ;;
-;; The state stays on the host: BYGGSTEG_ENV and BYGGSTEG_DB point the server
-;; at the deployment's own env.scm and byggsteg.db, which live in its checkout
-;; and are mounted into the container at the same path.
+;; The state stays on the host, in the project's own /etc subdirectory:
+;; BYGGSTEG_ENV and BYGGSTEG_DB point the server at /etc/byggsteg/env.scm and
+;; /etc/byggsteg/byggsteg.db, which is also where the image would look.
 (define app-container-environments
   '(("byggsteg" "BYGGSTEG_CONTAINER_RUNTIME=podman"
      "BYGGSTEG_CONTAINER_USER="
-     "BYGGSTEG_ENV=/etc/byggsteg/job-clone/byggsteg/trunk/env.scm"
-     "BYGGSTEG_DB=/etc/byggsteg/job-clone/byggsteg/trunk/byggsteg.db"
+     "BYGGSTEG_ENV=/etc/byggsteg/env.scm"
+     "BYGGSTEG_DB=/etc/byggsteg/byggsteg.db"
      "CARGO_INCREMENTAL=0"
      "CARGO_PROFILE_DEV_DEBUG=0"
      "CARGO_PROFILE_TEST_DEBUG=0")))

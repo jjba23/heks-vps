@@ -122,8 +122,6 @@ need the checkout to know what to fetch or what to check it against."
   (append
    (list
     (directory-entry "/usr/local/bin" #:mode #o755)
-    (directory-entry "/etc/byggsteg" #:mode #o2775
-                     #:owner "root" #:group "users")
     (directory-entry "/var/lib/prometheus/node-exporter" #:mode #o755)
     (file-entry "/etc/heks-vps/jobs/create-accounts.scm"
                 (accounts-script)
@@ -158,6 +156,12 @@ need the checkout to know what to fetch or what to check it against."
      (command-entry (list "/etc/heks-vps/jobs/configure-host.scm")
                     #:fatal? #f)
      (command-entry (list "/etc/heks-vps/jobs/clone-applications.scm")
+                    #:fatal? #f)
+     ;; After the checkouts exist: a database or an env.scm still in one is
+     ;; moved into the application's /etc state directory, which its image
+     ;; mounts.  Before the restart below, so the daemon comes back on the new
+     ;; path.
+     (command-entry (list "/etc/heks-vps/jobs/app-state.scm")
                     #:fatal? #f)
      (command-entry (list "/etc/heks-vps/jobs/secrets-apply.scm")
                     #:fatal? #f)

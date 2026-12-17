@@ -135,8 +135,7 @@
       (let ((specs (rt:account-ownership-specs
                     "backer-upper" "byggsteg-runner"
                     "/srv/clone" "/srv/checkout" "/srv/gfs")))
-        (let ((etc (find-spec specs 'chown-dir "/etc/byggsteg"))
-              (clone (find-spec specs 'chown-dir "/srv/clone"))
+        (let ((clone (find-spec specs 'chown-dir "/srv/clone"))
               (checkout (find-spec specs 'chown-tree "/srv/checkout"))
               (gfs (find-spec specs 'chown-tree "/srv/gfs"))
               (log-dir (find-spec specs 'chown-tree "/var/log/heks-vps"))
@@ -147,9 +146,6 @@
               (backup-log (find-spec specs 'chown-file
                                      "/var/log/heks-vps/backup-upload.log"))
               (password-mode (find-spec specs 'chmod "/root/.backup-password")))
-          (assert-equal #:expect '("root" "users" #o2775)
-            #:got (and etc (cddr etc))
-            #:name "/etc/byggsteg belongs to root:users")
           (assert-equal #:expect '("root" "users" #o2775)
             #:got (and clone (cddr clone))
             #:name "The clone root belongs to root:users")
@@ -196,7 +192,6 @@
               (list 'chown-tree "/var/lib/icecast" "icecast" "icecast" #f)
               (list 'chown-tree "/var/log/icecast" "icecast" "icecast" #f)
               (list 'chown-tree "/var/log/heks-vps" "root" "alloy" #o2755)
-              (list 'chown-dir "/etc/byggsteg" "root" "users" #o2775)
               (list 'chown-dir "/srv/clone" "root" "users" #o2775)
               (list 'chown-tree "/srv/checkout" "root" "root" #f)
               (list 'chmod "/root/.backup-password" #f #f #o600)
@@ -308,6 +303,68 @@
                 #:got (stat:gid (stat second))
                 #:name "The service directory group is applied"))
             (lambda () (remove-directory-tree directory))))))
+    (test "An Application's State Moves Into Its /etc Directory Once"
+      (let* ((directory (make-temporary-directory "heks-vps-app-state"))
+             (checkout (string-append directory "/clone/demo/trunk"))
+             (state (string-append directory "/etc/demo"))
+             (log (string-append directory "/log")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p checkout)
+            (core:write-file-atomic (string-append checkout "/env.scm")
+                                    "(demo-key \"from-the-checkout\")\n")
+            (core:write-file-atomic (string-append checkout "/demo.db") "db\n")
+            (core:write-file-atomic (string-append checkout "/demo.db-wal") "wal\n")
+            (core:write-file-atomic (string-append checkout "/unrelated.txt") "x\n")
+            (let ((status (rt:prepare-app-state
+                           #:log-file log
+                           #:apps (list (list "demo-daemon" "demo" checkout state))
+                           #:owner "root")))
+              (assert-equal #:expect 0 #:got status
+                #:name "The job succeeds")
+              (assert-equal #:expect #o750
+                #:got (logand (stat:mode (stat state)) #o777)
+                #:name "The state directory is 0750, the deployment's own")
+              (assert-equal #:expect "(demo-key \"from-the-checkout\")\n"
+                #:got (rt:read-file-safe (string-append state "/env.scm"))
+                #:name "env.scm moves into the state directory")
+              (assert-equal #:expect #o600
+                #:got (logand (stat:mode (stat (string-append state "/env.scm"))) #o777)
+                #:name "and only its owner can read it")
+              (assert-equal #:expect "db\n"
+                #:got (rt:read-file-safe (string-append state "/demo.db"))
+                #:name "The SQLite database moves into the state directory")
+              (assert-true (file-exists? (string-append state "/demo.db-wal"))
+                #:name "with its write-ahead file")
+              (assert-equal #:expect #f
+                #:got (file-exists? (string-append checkout "/demo.db"))
+                #:name "and is no longer in the checkout")
+              (assert-equal #:expect #f
+                #:got (file-exists? (string-append checkout "/env.scm"))
+                #:name "and is no longer in the checkout, so one copy of the keys exists")
+              (assert-true (file-exists? (string-append checkout "/unrelated.txt"))
+                #:name "Nothing but the database and env.scm is touched")
+              (assert-equal #:expect #f
+                #:got (contains? (rt:read-file-safe log) "cannot move")
+                #:name "A checkout without write-ahead files is not reported as a failure")
+              ;; A second apply must not overwrite keys an operator changed, and
+              ;; a checkout that carries a database again must not fork the one
+              ;; the daemon is using.
+              (core:write-file-atomic (string-append state "/env.scm")
+                                      "(demo-key \"edited-in-place\")\n")
+              (core:write-file-atomic (string-append checkout "/demo.db") "old\n")
+              (rt:prepare-app-state
+               #:log-file log
+               #:apps (list (list "demo-daemon" "demo" checkout state))
+               #:owner "root")
+              (assert-equal #:expect "(demo-key \"edited-in-place\")\n"
+                #:got (rt:read-file-safe (string-append state "/env.scm"))
+                #:name "A state directory that is already filled is left alone")
+              (assert-equal #:expect "db\n"
+                #:got (rt:read-file-safe (string-append state "/demo.db"))
+                #:name "and the database in use is not replaced")))
+          (lambda () (remove-directory-tree directory)))))
     (test "The Subordinate Id Files Hold What the Plan Declared"
       (let* ((directory (make-temporary-directory "heks-vps-subid-spec"))
              (subuid (string-append directory "/subuid"))

@@ -91,6 +91,7 @@
             install-monitoring-binaries
             create-accounts
             write-subid-files
+            prepare-app-state
             account-ownership-specs
             apply-account-ownership-spec
             enable-sshd-include
@@ -2188,8 +2189,10 @@ account and mode 0700."
           ("/var/lib/mpd" "mpd" "mpd")
           ("/var/lib/icecast" "icecast" "icecast")
           ("/var/log/icecast" "icecast" "icecast")))
+   ;; /etc/byggsteg itself is an application's state directory and the plan
+   ;; gives it to the admin account; the clone root inside it stays root's, so
+   ;; a container cannot rewrite the checkouts it only reads.
    (list (list 'chown-tree "/var/log/heks-vps" "root" "alloy" #o2755)
-         (list 'chown-dir "/etc/byggsteg" "root" "users" #o2775)
          (list 'chown-dir clone-root "root" "users" #o2775))
    (if checkout-directory
        (list (list 'chown-tree checkout-directory "root" "root" #f))
@@ -2256,6 +2259,96 @@ account and mode 0700."
              (chmod path mode)))
           (else #f)))
       (lambda args #f))))
+
+(define (sqlite-files-in directory)
+  "Return the SQLite databases of DIRECTORY.
+
+A database is a `*.db' file there - the name each project's own
+`conf/production.conf' gives it - and its `-wal' and `-shm' files belong to
+it."
+  (let ((names (catch #t (lambda () (scandir directory)) (lambda args '()))))
+    (filter-map
+     (lambda (name)
+       (let ((path (string-append directory "/" name)))
+         (and (string-suffix? ".db" name)
+              (file-exists? path)
+              path)))
+     names)))
+
+(define* (prepare-app-state #:key
+                            (log-file "/var/log/heks-vps/app-state.log")
+                            (apps '())
+                            (owner "joe"))
+  "Give every containerized application its own state directory.
+
+Each entry of APPS is (NAME PROJECT CHECKOUT STATE): the daemon's name for the
+log, the project, its checkout, and the `/etc/<project>' directory that holds
+the deployment's `env.scm' and SQLite database.  STATE is created - mode 0750,
+owned by OWNER, which is whom the containers run as - and filled once: an
+`env.scm' and every SQLite database (with its `-wal' and `-shm' files) still
+in the checkout are moved into it.  Anything already in STATE is left alone: it
+is the deployment's, and a later `apply' must not overwrite keys an operator
+changed or replace a database a daemon is writing.
+
+A move and not a copy: the two directories are under /etc on one filesystem, so
+it is a rename, and a daemon holding the old path open keeps writing the same
+inode that the daemon restarted after `apply' opens at the new path.  The state
+does not belong in the checkout anyway - a `git pull' replacing the tree, a
+freshly unpacked tarball or a replaced image would each have to be told where
+the database was, and the images look in `/etc/<project>'.  Returns 0."
+  (run-job
+   log-file
+   (lambda ()
+     (let* ((account (catch #t (lambda () (getpwnam owner)) (lambda args #f)))
+            (uid (and account (passwd:uid account)))
+            (gid (and account (passwd:gid account))))
+       (format #t "== application state ==========================================~%")
+       (unless account
+         (format (current-error-port)
+                 "no account named ~a; the state directories stay root's~%"
+                 owner))
+       (for-each
+        (lambda (app)
+          (let ((name (car app))
+                (checkout (caddr app))
+                (state (cadddr app)))
+            (define (take-into-state! source)
+              "Move SOURCE into the state directory unless it is there already."
+              (let* ((base (basename source))
+                     (target (string-append state "/" base)))
+                (when (and (file-exists? source) (not (file-exists? target)))
+                  (catch #t
+                    (lambda ()
+                      (rename-file source target)
+                      (when (string=? base "env.scm")
+                        (catch #t (lambda () (chmod target #o600))
+                          (lambda args #f)))
+                      (when (and uid gid)
+                        (catch #t (lambda () (chown target uid gid))
+                          (lambda args #f)))
+                      (format #t "~a: moved ~a into ~a~%" name base state))
+                    (lambda (key . args)
+                      (format (current-error-port)
+                              "~a: cannot move ~a into ~a: ~a~%"
+                              name source state key))))))
+            (mkdir-p state #o750)
+            (catch #t (lambda () (chmod state #o750)) (lambda args #f))
+            (when (and uid gid)
+              (catch #t (lambda () (chown state uid gid)) (lambda args #f)))
+            (format #t "~a: state directory ~a~%" name state)
+            ;; env.scm carries the keys the instance seals its sessions with, so
+            ;; only its owner reads it.
+            (take-into-state! (string-append checkout "/env.scm"))
+            (for-each
+             take-into-state!
+             (append-map
+              (lambda (path)
+                (list path
+                      (string-append path "-wal")
+                      (string-append path "-shm")))
+              (sqlite-files-in checkout)))))
+        apps)
+       0))))
 
 (define* (write-subid-files text #:key (files '("/etc/subuid" "/etc/subgid")))
   "Write TEXT to every file in FILES as root's, mode 0644, and return #t.

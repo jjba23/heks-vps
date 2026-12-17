@@ -29,6 +29,7 @@
             make-backups-script
             make-dump-backups-script
             clean-backups-script
+            backup-project-spec
             backup-jobs
             backup-upload-script
             restart-apps-script
@@ -81,12 +82,15 @@
   "Return the backup spec for PROJECT: (PWD ARCHIVE INCLUDES SQLITE
 BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
   (cond
+   ;; A containerized application's database is in its /etc state directory,
+   ;; not in its checkout: a backup that looked in the checkout would archive
+   ;; an empty directory and call it a backup.
    ((string=? project "wikimusic")
-    (list (join-path clone "wikimusic" "trunk")
+    (list (core:app-state-directory "wikimusic")
           "wikimusic-backup" '() '("wikimusic.db")
           "0 */12 * * *" "15 * * * *" 6 45))
    ((string=? project "byggsteg")
-    (list (join-path clone "byggsteg" "trunk")
+    (list (core:app-state-directory "byggsteg")
           "byggsteg-backup" '() '("byggsteg.db")
           "45 */12 * * *" "50 * * * *" 6 45))
    ((string=? project "static-sites")
@@ -95,7 +99,7 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
             "static-sites-backup" (list (basename web-root)) '()
             "0 */12 * * *" "10 * * * *" 6 90)))
    ((string=? project "lucidplan")
-    (list (join-path clone "lucidplan" "trunk")
+    (list (core:app-state-directory "lucidplan")
           "lucidplan-backup" '() '("lucidplan.db")
           "15 */12 * * *" "25 * * * *" 6 45))
    ((string=? project "torikomi")

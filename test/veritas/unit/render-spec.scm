@@ -1480,10 +1480,10 @@
           #:name "The daemon runs in a container")
         (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
           #:name "The run script names the image")
-        (assert-true (contains? script "BYGGSTEG_ENV=/etc/byggsteg/job-clone/byggsteg/trunk/env.scm")
-          #:name "The container loads the deployment's env.scm")
-        (assert-true (contains? script "BYGGSTEG_DB=/etc/byggsteg/job-clone/byggsteg/trunk/byggsteg.db")
-          #:name "And the deployment's byggsteg SQLite database")
+        (assert-true (contains? script "BYGGSTEG_ENV=/etc/byggsteg/env.scm")
+          #:name "The container loads the deployment's env.scm from its state directory")
+        (assert-true (contains? script "BYGGSTEG_DB=/etc/byggsteg/byggsteg.db")
+          #:name "And the deployment's byggsteg SQLite database from the same place")
         (assert-true (contains? script "BYGGSTEG_CONTAINER_RUNTIME=podman")
           #:name "Its builds still run in containers")
         (assert-equal #:expect #f
@@ -1507,10 +1507,11 @@
           #:name "wikimusic runs in its image")
         (assert-true (contains? wikimusic "localhost/heks-vps-wikimusic:latest")
           #:name "under the local tag the pull job fills")
-        (assert-true
-         (contains? wikimusic
-                    "/etc/byggsteg/job-clone/wikimusic/trunk:/etc/wikimusic")
-         #:name "with its checkout mounted where its image links env.scm and the database from")
+        (assert-true (contains? wikimusic "/etc/wikimusic:/etc/wikimusic")
+         #:name "with its state directory mounted where its image links env.scm and the database from")
+        (assert-equal #:expect #f
+          #:got (contains? wikimusic "/etc/byggsteg/job-clone/wikimusic/trunk:/etc/wikimusic")
+          #:name "and not the checkout, which a pull may replace")
         (assert-equal #:expect #f
           #:got (contains? wikimusic "BYGGSTEG_")
           #:name "and none of byggsteg's environment")
@@ -1521,12 +1522,57 @@
              (assert-true (contains? script "run-app-daemon-container")
                #:name (format #f "~a runs in its image" project))
              (assert-true
-              (contains? script
-                         (format #f "/etc/byggsteg/job-clone/~a/trunk:/etc/~a"
-                                 project project))
-              #:name (format #f "~a's checkout is mounted at /etc/~a, where its image reads its state"
-                             project project))))
+              (contains? script (format #f "/etc/~a:/etc/~a" project project))
+              #:name (format #f "~a's state directory is mounted at /etc/~a" project project))))
          (list (cons "lucidplan" lucidplan) (cons "torikomi" torikomi)))))
+    (test "Every Containerized Application Has Its Own State Directory"
+      (let* ((entries (apps-entries))
+             (state-dir (lambda (path)
+                          (find (lambda (entry)
+                                  (and (eq? (entry-kind entry) 'directory)
+                                       (string=? (entry-path entry) path)))
+                                entries)))
+             (script (read-entry "/etc/heks-vps/jobs/app-state.scm" entries)))
+        (for-each
+         (lambda (project)
+           (let ((entry (state-dir (format #f "/etc/~a" project))))
+             (assert-true (if entry #t #f)
+               #:name (format #f "/etc/~a is a directory the plan stages" project))
+             (assert-equal #:expect #o750 #:got (entry-mode entry)
+               #:name (format #f "/etc/~a is not readable by other accounts"
+                               project))
+             (assert-equal #:expect (set:admin-user) #:got (entry-owner entry)
+               #:name (format #f "/etc/~a belongs to the account its container runs as"
+                               project))))
+         '("byggsteg" "wikimusic" "lucidplan" "torikomi"))
+        (assert-true (contains? script "prepare-app-state")
+          #:name "The job that seeds them calls the runtime")
+        (for-each
+         (lambda (project)
+           (assert-true
+            (contains? script
+                       (format #f "/etc/byggsteg/job-clone/~a/trunk\" \"/etc/~a\""
+                               project project))
+            #:name (format #f "~a's checkout and state directory are named" project)))
+         '("byggsteg" "wikimusic" "lucidplan" "torikomi"))
+        (assert-true (contains? script (format #f "#:owner ~s" (set:admin-user)))
+          #:name "The state directories are given to the admin account")))
+    (test "Backups Read a Database From Its State Directory"
+      (for-each
+       (lambda (expected)
+         (let* ((project (car expected))
+                (spec (backup-project-spec project "/srv/clone")))
+           (assert-equal #:expect (cdr expected)
+             #:got (car spec)
+             #:name (format #f "~a's backup reads from where its database lives"
+                            project))))
+       '(("wikimusic" . "/etc/wikimusic")
+         ("byggsteg" . "/etc/byggsteg")
+         ("lucidplan" . "/etc/lucidplan")
+         ("pingwing" . "/srv/clone/pingwing/trunk")))
+      (assert-equal #:expect '("wikimusic.db")
+        #:got (cadddr (backup-project-spec "wikimusic" "/srv/clone"))
+        #:name "and still backs up the database file itself"))
     (test "The Image Job Pulls What the Daemons Run"
       (let* ((entries (jobs-entries))
              (script (read-entry "/etc/heks-vps/jobs/pull-app-images.scm" entries))
@@ -1580,19 +1626,22 @@
       (assert-equal #:expect '(("/etc/byggsteg" . "/etc/byggsteg"))
         #:got (core:app-container-mounts "byggsteg")
         #:name "byggsteg mounts its deployment state at /etc/byggsteg")
-      (assert-equal #:expect '(("." . "/etc/wikimusic"))
+      (assert-equal #:expect '(("/etc/wikimusic" . "/etc/wikimusic"))
         #:got (core:app-container-mounts "wikimusic")
-        #:name "wikimusic mounts its checkout where its image links its state from")
+        #:name "wikimusic mounts its own /etc state directory")
+      (assert-equal #:expect "/etc/lucidplan"
+        #:got (core:app-state-directory "lucidplan")
+        #:name "each application has one /etc subdirectory for its state")
       (assert-equal #:expect '()
         #:got (core:app-container-mounts "pingwing")
         #:name "A project with no image has no state to mount")
       (assert-true
-        (if (member "BYGGSTEG_ENV=/etc/byggsteg/job-clone/byggsteg/trunk/env.scm"
+        (if (member "BYGGSTEG_ENV=/etc/byggsteg/env.scm"
                     (core:app-container-environment "byggsteg"))
             #t #f)
-        #:name "The daemon is told where the deployment's env.scm is")
+        #:name "The daemon is told where its env.scm is, in its /etc state directory")
       (assert-true
-        (if (member "BYGGSTEG_DB=/etc/byggsteg/job-clone/byggsteg/trunk/byggsteg.db"
+        (if (member "BYGGSTEG_DB=/etc/byggsteg/byggsteg.db"
                     (core:app-container-environment "byggsteg"))
             #t #f)
         #:name "And where its SQLite database is")

@@ -11,6 +11,13 @@
 ;; project.  `heks-vps apps clone' and the generated
 ;; `/etc/heks-vps/jobs/clone-applications.scm' bootstrap missing
 ;; checkouts in Scheme, without a shell loop.
+;;
+;; Beside every containerized application's checkout there is its state
+;; directory, `/etc/<project>': the deployment's `env.scm' and its SQLite
+;; database live there rather than in the checkout, and the image mounts that
+;; directory where its entrypoint reads it.  `/etc/heks-vps/jobs/app-state.scm'
+;; creates them and moves a database or an `env.scm' that is still in a checkout
+;; into them, once.
 
 ;;; Code:
 
@@ -18,10 +25,13 @@
   #:use-module (ice-9 format)
   #:use-module (srfi srfi-1)
   #:use-module ((heks-vps settings) #:prefix set:)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps plan)
   #:export (application-repositories
             clone-applications-script
+            app-state-specs
+            app-state-script
             apps-entries))
 
 (define (application-repositories)
@@ -39,12 +49,49 @@
            (application-repositories)
            (set:admin-user))))
 
+(define (app-state-specs)
+  "Return (NAME PROJECT CHECKOUT STATE) for every containerized daemon.
+
+The daemons named in `containerized-apps' are the ones whose image mounts a
+state directory; a daemon that runs from its checkout keeps everything in it."
+  (filter-map
+   (lambda (daemon)
+     (let ((name (car daemon))
+           (project (cadr daemon)))
+       (and (member name (set:containerized-apps))
+            (list name
+                  project
+                  (join-path (set:clone-root) project "trunk")
+                  (core:app-state-directory project)))))
+   core:app-daemons))
+
+(define (app-state-script)
+  "Return the job script that gives every containerized app its state directory."
+  (call-script 'runtime "prepare-app-state"
+               (format #f "#:log-file ~s~%  #:apps '~s~%  #:owner ~s"
+                       (service-log-file 'app-state)
+                       (app-state-specs)
+                       (set:admin-user))))
+
 (define (apps-entries)
-  (list
-   (directory-entry (set:clone-root) #:mode #o2775
-                    #:owner "root" #:group "users")
-   (file-entry "/etc/heks-vps/jobs/clone-applications.scm"
-               (clone-applications-script)
-               #:mode #o755)))
+  (append
+   (list
+    (directory-entry (set:clone-root) #:mode #o2775
+                     #:owner "root" #:group "users")
+    (file-entry "/etc/heks-vps/jobs/clone-applications.scm"
+                (clone-applications-script)
+                #:mode #o755)
+    (file-entry (job-script-path 'app-state)
+                (app-state-script)
+                #:mode #o755))
+   ;; One /etc subdirectory per containerized application, owned by the account
+   ;; its containers run as: env.scm carries the keys an instance seals its
+   ;; sessions with, so nobody else has any business in it.
+   (map (lambda (spec)
+          (directory-entry (cadddr spec)
+                           #:mode #o750
+                           #:owner (set:admin-user)
+                           #:group "users"))
+        (app-state-specs))))
 
 ;;; apps.scm ends here
