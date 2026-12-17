@@ -4,6 +4,13 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.21.1 — 2026-12-17
+- *A host installed from the ISO can be upgraded.*  `heks-vps upgrade` refused the checkout the medium leaves behind with ~the checkout's files are not the tree of any commit in its history, so it has changes of its own; commit them or discard them before upgrading~, so neither the manual upgrade nor the Monday ~auto-upgrade~ could ever adopt the install.
+  - the ISO's copy of the checkout skipped ~test~ as if it were build output, and ~test~ is tracked (six files): ~git diff-files~ against the recorded commit reported the missing files as differences, and a tree that differs from the commit it claims to be matches no commit.  ~skip-checkout-entry?~ no longer skips it - the medium's copy leaves out only what the repository does not track - and the ISO render suite checks that the tracked test directory is carried.
+  - the refusal names the paths now: ~upgrade-checkout~ diffs the worktree against ~/etc/heks-vps/iso-commit~ when the adoption fails and appends them (~against <commit>: test/notes.org~), which is what the docstring had always promised.  ~checkout-base-commit~ also stops asking git about an empty revision, which printed ~Not a valid object name ^{commit}~ into the upgrade log of every failed adoption.
+  - tests: ~root-paths-spec~ adopts a copy with a tracked directory missing (refused, with the path) and the same copy with the directory in place (adopted and up to date).
+  - docs: ~docs/iso.org~ says what the copy leaves out and why, ~docs/operations.org~ and ~docs/deployment.org~ describe the paths in the refusal.
+
 * v3.21.0 — 2026-12-17
 - *A host installed from the ISO now boots into the plan it was installed with.*  A freshly provisioned VPS came up with nginx and icecast down, two application daemons in a restart loop and a security audit that crashed; each one was a plan-versus-host mismatch that only a real first boot shows.
   - *The packages were overwriting the plan's service definitions.*  ~apply~ stages every file and only then runs its commands, so ~xbps-install~ unpacked Void's ~/etc/sv/nginx/run~ and ~/etc/sv/mpd/run~ over the run scripts the plan had just written - and its install scripts created ~/var/log/icecast~ with the ~nobody:nogroup~ ownership the package recorded.  Void's nginx run script does not create ~/run/nginx~, so nginx exited on every start with ~open() "/run/nginx/nginx.pid" failed~, and icecast could not open its log (~could not open error logging: Permission denied~).

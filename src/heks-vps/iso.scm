@@ -174,9 +174,19 @@ instead of a checkout that cannot pull."
   "Return the ISO path used when --output is not given."
   (join-path "dist" (format #f "heks-vps-~a.iso" (iso-version))))
 
+;; What the medium's copy of the checkout leaves out.  Everything named here is
+;; something the repository does not track - build output, a work tree, a cache
+;; - because the copy is compared against the commit's tree when the installed
+;; host adopts it (`upgrade-checkout'): `git diff-files' against the recorded
+;; commit reports a tracked file the copy is missing as a difference, and a
+;; copy that differs from the commit it claims to be is a copy `heks-vps
+;; upgrade' refuses as having changes of its own.  `test' was in this list
+;; once, while it is tracked (six files, a few hundred kilobytes), and the
+;; first ISO install could not be upgraded at all: `the checkout's files are
+;; not the tree of any commit in its history'.
 (define (skip-checkout-entry? name)
   (member name '(".git" ".freebuff" ".jj" "reports" "dist" "result"
-                 "test" ".direnv" "target" "node_modules" ".cache")))
+                 ".direnv" "target" "node_modules" ".cache")))
 
 ;; A plan entry's content is text written through a UTF-8 port, so a picture
 ;; cannot travel through one: `read-file' on the boot menu's matrix.png raises

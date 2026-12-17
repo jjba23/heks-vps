@@ -23,7 +23,12 @@ The tree contains:
 - ~/usr/local/share/heks-vps/~, the checkout copied into the new system,
   including the boot theme's picture under ~resources/grub/matrix.png~.  It is
   a picture, so it is copied byte for byte beside the plan rather than written
-  through it - a plan entry's content is text.
+  through it - a plan entry's content is text.  The copy leaves out only what
+  the repository does not track (~.git~, ~dist~, ~reports~, caches): the
+  provisioner copies it to ~/etc/byggsteg/job-clone/heks-vps/trunk~ and the
+  new host compares that tree against ~/heks-vps/commit~ when it adopts it,
+  so a tracked directory left out of the copy would make the installed
+  checkout match no commit and ~heks-vps upgrade~ would refuse it.
 - ~/heks-vps/provision.conf~, with the target disk, after action, admin user
   and repository.
 - ~/heks-vps/authorized_keys~, the SSH public keys from ~ssh-authorized-keys~,

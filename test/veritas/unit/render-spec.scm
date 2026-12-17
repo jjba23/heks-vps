@@ -653,6 +653,14 @@
                (file-exists? (string-append
                               root "/usr/local/share/heks-vps/bin/heks-vps"))
                #:name "The checkout is copied into the ISO")
+              ;; The copy is compared against the commit's tree when the
+              ;; installed host adopts it, so a tracked directory left out of
+              ;; the copy makes the tree match no commit and `heks-vps
+              ;; upgrade' refuses it as having changes of its own.
+              (assert-true
+               (file-exists? (string-append
+                              root "/usr/local/share/heks-vps/test/veritas/unit/render-spec.scm"))
+               #:name "The copy carries the tracked test directory the checkout is compared with")
               (assert-true
                (file-exists? (string-append
                               root "/usr/local/lib/heks-vps/provision.scm"))

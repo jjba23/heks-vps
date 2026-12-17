@@ -1527,11 +1527,13 @@ finds the commit it was copied from.  A tree that matches no commit has
 changes of its own, and adopting it would lose them - the caller says so."
   (define index-file (string-append directory "/.git/heks-vps-index"))
   (define (usable? revision)
-    (let-values (((status _) (git-in directory "cat-file" "-e"
-                                     (string-append revision "^{commit}"))))
-      (and (zero? status)
-           (worktree-matches-commit? directory revision index-file)
-           revision)))
+    (and (string? revision)
+         (> (string-length revision) 0)
+         (let-values (((status _) (git-in directory "cat-file" "-e"
+                                          (string-append revision "^{commit}"))))
+           (and (zero? status)
+                (worktree-matches-commit? directory revision index-file)
+                revision))))
   (or (and hint (> (string-length hint) 0) (usable? hint))
       (let-values (((status output)
                     (git-in directory "rev-list" branch "--max-count"
@@ -1541,8 +1543,42 @@ changes of its own, and adopting it would lose them - the caller says so."
             (let loop ((candidates (string-split output #\newline)))
               (if (null? candidates)
                   #f
+                  ;; `string-split` answers (#f) for an empty string, and
+                  ;; asking git about an empty revision printed `Not a valid
+                  ;; object name ^{commit}' into the upgrade log for every
+                  ;; failed adoption.
                   (or (usable? (car candidates))
                       (loop (cdr candidates)))))))))
+
+(define (checkout-differences directory commit)
+  "Return the paths DIRECTORY's files differ from COMMIT in, or '().
+
+Used to say which files a refused adoption objects to, instead of only that
+something is not the tree of any commit.  An empty directory the commit tracks
+files in is reported as the directory, which is what a checkout copied without
+one of its directories looks like."
+  (define index-file (string-append directory "/.git/heks-vps-diff-index"))
+  (when (file-exists? index-file) (delete-file index-file))
+  (let ((previous (getenv "GIT_INDEX_FILE")))
+    (dynamic-wind
+      (lambda () (setenv "GIT_INDEX_FILE" index-file))
+      (lambda ()
+        (let-values (((read-status _) (git-in directory "read-tree" commit)))
+          (if (not (zero? read-status))
+              '()
+              (begin
+                (git-in directory "update-index" "--refresh")
+                (let-values (((status output)
+                              (git-in directory "diff-files" "--name-only")))
+                  (if (zero? status)
+                      (filter (lambda (line) (> (string-length line) 0))
+                              (string-split output #\newline))
+                      '()))))))
+      (lambda ()
+        (if previous
+            (setenv "GIT_INDEX_FILE" previous)
+            (unsetenv "GIT_INDEX_FILE"))
+        (when (file-exists? index-file) (delete-file index-file))))))
 
 (define (checkout-revision directory)
   "Return a short description of DIRECTORY's HEAD, or \"unknown\"."
@@ -1613,15 +1649,32 @@ rather than silently replaced."
             (let ((adopted
                    (if (not fresh?)
                        (cons #t "reused")
-                       (let ((base (checkout-base-commit
-                                    directory
-                                    (string-trim-both (read-file-safe commit-file))
-                                    remote search-depth)))
+                       (let* ((hint (string-trim-both (read-file-safe commit-file)))
+                              (base (checkout-base-commit
+                                     directory hint remote search-depth)))
                          (if base
                              (begin
                                (git-in directory "reset" "--quiet" "--mixed" base)
                                (cons #t "adopted"))
-                             (cons #f dirty-tree-message))))))
+                             (cons #f (format #f "~a~a"
+                                              dirty-tree-message
+                                              (let ((differences
+                                                     (and hint
+                                                          (> (string-length hint) 0)
+                                                          (checkout-differences
+                                                           directory hint))))
+                                                (if (pair? differences)
+                                                    (format #f " (against ~a: ~a~a)"
+                                                            (substring hint 0 9)
+                                                            (string-join
+                                                             (list-head
+                                                              differences
+                                                              (min 10 (length differences)))
+                                                             " ")
+                                                            (if (> (length differences) 10)
+                                                                " ..."
+                                                                ""))
+                                                    "")))))))))
               (if (not (car adopted))
                   (result 1 (cdr adopted))
                   (let ((before (checkout-revision directory)))

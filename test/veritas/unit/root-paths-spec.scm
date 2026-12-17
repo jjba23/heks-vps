@@ -837,6 +837,59 @@ to it, and the commit's full hash."
                   #:got (file-text (string-append checkout "/config.scm"))
                   #:name "The files are left as they were"))))
           (lambda () (remove-directory-tree base)))))
+    (test "A Copy Missing a Tracked Directory Is Refused With the Paths"
+      ;; The ISO's copy of the checkout used to leave out `test', which the
+      ;; branch tracks, so the installed tree matched no commit and the host
+      ;; could not be upgraded at all.  The refusal names the paths now.
+      (let ((base (make-temporary-directory "heks-vps-adopt-missing-dir")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (let* ((repo (string-append base "/remote.git"))
+                   (seed (string-append base "/seed"))
+                   (checkout (string-append base "/checkout"))
+                   (marker (string-append base "/iso-commit")))
+              (git! "init" "--bare" "--quiet" repo)
+              (git! "clone" "--quiet" repo seed)
+              (core:write-file-atomic (string-append seed "/config.scm") "v1\n")
+              (core:mkdir-p (string-append seed "/test"))
+              (core:write-file-atomic (string-append seed "/test/notes.org")
+                                      "notes\n")
+              (git! "-C" seed "add" "--all")
+              (git-commit! seed "one")
+              (git! "-C" seed "push" "--quiet" "origin" "HEAD:main")
+              (git! "-C" repo "symbolic-ref" "HEAD" "refs/heads/main")
+              (let* ((head (string-trim-both
+                            (let-values (((_ output)
+                                          (rt:run-capture (list "git" "-C" seed
+                                                                "rev-parse" "HEAD"))))
+                              output)))
+                     (copy-without-test
+                      (lambda ()
+                        (core:mkdir-p checkout)
+                        (core:write-file-atomic
+                         (string-append checkout "/config.scm") "v1\n")
+                        (core:write-file-atomic marker
+                                                (string-append head "\n")))))
+                (copy-without-test)
+                (let-values (((status message) (adopt base marker)))
+                  (assert-equal #:expect 1 #:got status
+                    #:name "A copy that is not the commit's tree is refused")
+                  (assert-true (contains? message "not the tree of any commit")
+                    #:name "with the reason it has always given")
+                  (assert-true (contains? message "test/notes.org")
+                    #:name "and the path the copy is missing"))
+                ;; The same copy with the tracked directory in place is the
+                ;; commit's tree, and is adopted.
+                (core:mkdir-p (string-append checkout "/test"))
+                (core:write-file-atomic (string-append checkout "/test/notes.org")
+                                        "notes\n")
+                (let-values (((status message) (adopt base marker)))
+                  (assert-equal #:expect 0 #:got status
+                    #:name "The complete copy is adopted")
+                  (assert-true (contains? message "already at")
+                    #:name "and sits on the branch's history")))))
+          (lambda () (remove-directory-tree base)))))
     (test "Without a Repository the Upgrade Says So"
       (let ((directory (make-temporary-directory "heks-vps-adopt-norepo")))
         (dynamic-wind
