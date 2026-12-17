@@ -82,7 +82,11 @@ that knows the account's uid."
                             (if (string=? (car mount) ".")
                                 (string-append checkout ":" (cdr mount))
                                 (string-append (car mount) ":" (cdr mount))))
-                          (core:app-container-mounts project)))
+                          (core:app-container-mounts project))
+                     ;; The host's package stores and their daemon sockets, for
+                     ;; a project whose jobs build with them (byggsteg: nix and
+                     ;; guix at the same path on both sides).
+                     (core:app-container-host-mount-paths project))
              (core:app-container-environment project)
              (core:app-container-argv-tail project)
              (if (core:app-container-privileged? project) "#t" "#f")))))

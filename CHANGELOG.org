@@ -4,6 +4,14 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.23.0 — 2026-12-17
+- *byggsteg's container gets the host's Nix and Guix stores, and this host carries Guix again.*
+  - A byggsteg job is a project's own ~maak~ task, and the failing one was ~guile-dokgen~'s ~deploy~, which runs ~guix time-machine --channels=channels.scm -- shell -m manifest.scm -- makeinfo ...~: inside the Alpine image that answered ~sh: guix: not found~.  ~core:app-container-host-mounts~ mounts the host's stores into byggsteg's container at the same paths (~/nix~, ~/var/nix~, ~/gnu~, ~/var/guix~, ~/usr/local/bin/guix~) - a store path carries its own loader, so a nix from ~/nix/store~ and a guix from ~/gnu/store~ run in an Alpine container - and its environment starts ~PATH~ at ~/nix/var/nix/profiles/default/bin~ with ~SSL_CERT_FILE~ set so both can fetch substitutes.
+  - Void's ~nix-daemon~ binds its socket at ~/var/nix/daemon-socket/socket~ while a nix from a store profile looks in ~/nix/var/nix/daemon-socket~: ~stores-entries~ links the second at the first, which is what lets the container's nix talk to the host's daemon (the host itself needed the same link).
+  - ~config.scm~ sets ~enable-guix?~ to ~#t~: the store is installed by the plan's ~install-guix~ job, ~guix-daemon~ runs, and an ISO build carries the Guix archive on the medium.  Void's own ~/usr/bin/nix~ does not travel (a glibc binary of the host's); the nix that does is a profile install - ~nix profile install nixpkgs#nix~, documented in ~docs/operations.org~.
+  - docs: "byggsteg's container needs the host's package stores" beside the daemon section, the ~enable-guix?~ row in ~docs/configuration.org~.
+  - tests: byggsteg's run script mounts the five host paths and carries the ~PATH~ and ~SSL_CERT_FILE~; the plan links the nix daemon socket.
+
 * v3.22.3 — 2026-12-17
 - *The server line counts runit services for root only, and `render' prints UTF-8.*  The login line said ~services 37 down~ in the admin account's shell: ~runsv~'s ~supervise/ok~ is root's, so a non-root shell read ~access denied~ for every service - it now gets uptime, load and disk, and root gets the service count too.  ~heks-vps render~ sets its output port to UTF-8, as ~stage-entry!~ sets the file it writes: a machine without the locale installed printed the prompt's lambda and box frame as question marks.
   - tests and docs follow (~docs/operations.org~'s shell section says which account gets the service count).

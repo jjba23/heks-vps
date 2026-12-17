@@ -81,6 +81,8 @@
             app-container-environment
             app-container-arguments
             app-container-argv-tail
+            app-container-host-mounts
+            app-container-host-mount-paths
             app-container-privileged
             app-container-privileged?
             default-podman-users
@@ -577,6 +579,11 @@ it knows the clone root."
 ;; The state stays on the host, in the project's own /etc subdirectory:
 ;; BYGGSTEG_ENV and BYGGSTEG_DB point the server at /etc/byggsteg/env.scm and
 ;; /etc/byggsteg/byggsteg.db, which is also where the image would look.
+;; byggsteg's PATH carries the nix profile (`nix profile install nixpkgs#nix'
+;; lands in /nix/var/nix/profiles/default/bin) and /usr/local/bin, where guix's
+;; launcher is; SSL_CERT_FILE is what lets both fetch from their substituters
+;; inside the image.  The image's PATH is Alpine's, and a job that runs `guix
+;; time-machine' or `nix develop' needs these first.
 (define app-container-environments
   '(("byggsteg" "BYGGSTEG_CONTAINER_RUNTIME=podman"
      "BYGGSTEG_CONTAINER_USER="
@@ -584,11 +591,40 @@ it knows the clone root."
      "BYGGSTEG_DB=/etc/byggsteg/byggsteg.db"
      "CARGO_INCREMENTAL=0"
      "CARGO_PROFILE_DEV_DEBUG=0"
-     "CARGO_PROFILE_TEST_DEBUG=0")))
+     "CARGO_PROFILE_TEST_DEBUG=0"
+     "PATH=/nix/var/nix/profiles/default/bin:/home/joe/.nix-profile/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
+     "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")))
 
 (define (app-container-environment project)
   "Return the extra environment of a containerized PROJECT's daemon."
   (let ((entry (assoc project app-container-environments)))
+    (if entry (cdr entry) '())))
+
+;; Paths a containerized project's container gets from the host at the same path
+;; on both sides, beyond what the plan mounts for it.
+;;
+;; byggsteg *builds* there: its jobs are the projects' own `maak' tasks, and
+;; those run `nix develop' (symbanta) and `guix time-machine' (guile-dokgen's
+;; manual, ggg) - commands that are the host's, not the image's.  A store path
+;; carries its own loader, so a nix from /nix/store and a guix from /gnu/store
+;; run inside an Alpine container as long as their stores are mounted at the
+;; same paths, and both CLIs talk to the daemon whose socket lives in their
+;; state directory.  /var/nix is Void's nix state directory (the daemon's socket
+;; is /var/nix/daemon-socket/socket there), /var/guix is guix's, and the guix
+;; launcher is the host's symlink into /gnu/store.
+;;
+;; A host with `enable-guix?' off has no /gnu or /var/guix: podman would create
+;; empty mountpoints, which is harmless - and an image that needs one gets it
+;; the day the store appears.  What the container cannot get this way is a nix
+;; from Void's package: that one is a glibc binary of the host's and does not
+;; run on the image's musl.  `nix profile install nixpkgs#nix' puts a nix into
+;; /nix/store, which is the one that travels.
+(define app-container-host-mounts
+  '(("byggsteg" "/nix" "/var/nix" "/gnu" "/var/guix" "/usr/local/bin/guix")))
+
+(define (app-container-host-mount-paths project)
+  "Return the host paths containerized PROJECT's container mounts as they are."
+  (let ((entry (assoc project app-container-host-mounts)))
     (if entry (cdr entry) '())))
 
 ;; What a containerized project's image is *started with*, after the image name.

@@ -1280,6 +1280,21 @@
         (assert-equal #:expect #f
           #:got (if (member "--user" options) #t #f)
           #:name "An application container has no --user: keep-id is its account")))
+    (test "The Nix Socket Is Reachable Where a Store Nix Looks For It"
+      ;; Void's nix-daemon binds /var/nix/daemon-socket/socket; a nix from a
+      ;; store profile (`nix profile install nixpkgs#nix', the one that runs
+      ;; inside byggsteg's container) looks in /nix/var/nix/daemon-socket.
+      (let* ((entries (stores-entries))
+             (link (find (lambda (entry)
+                           (and (eq? (entry-kind entry) 'symlink)
+                                (string=? (entry-path entry)
+                                          "/nix/var/nix/daemon-socket")))
+                         entries)))
+        (assert-true (if link #t #f)
+          #:name "The plan links /nix/var/nix/daemon-socket")
+        (assert-equal #:expect "/var/nix/daemon-socket"
+          #:got (and link (entry-target link))
+          #:name "to the socket the daemon binds")))
     (test "The Nonfree Packages Carry Their Repository and the Local One Wins"
       (assert-equal #:expect '() #:got (proprietary-package-list)
         #:name "With no nonfree packages asked for, the list is empty")
@@ -1564,6 +1579,19 @@
           #:name "byggsteg's container is privileged: it builds in containers")
         (assert-true (contains? script "run-app-daemon-container")
           #:name "and it is still the application's own image")
+        ;; byggsteg's jobs are the projects' own maak tasks, and those run nix
+        ;; develop (symbanta) and guix time-machine (guile-dokgen, ggg): the
+        ;; stores and their daemon sockets are the host's, mounted at the same
+        ;; path, and PATH finds both CLIs.
+        (for-each
+         (lambda (mount)
+           (assert-true (contains? script mount)
+             #:name (format #f "byggsteg's container mounts ~a" mount)))
+         '("/nix" "/var/nix" "/gnu" "/var/guix" "/usr/local/bin/guix"))
+        (assert-true (contains? script "PATH=/nix/var/nix/profiles/default/bin:")
+          #:name "its PATH starts with the nix profile")
+        (assert-true (contains? script "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")
+          #:name "and it has a trust store to fetch substitutes with")
         ;; ggg's image is its CLI, so the server flags are the arguments.
         (assert-true (contains? ggg "run-app-daemon-container")
           #:name "ggg runs in its published image")

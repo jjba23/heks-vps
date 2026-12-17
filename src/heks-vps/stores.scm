@@ -150,7 +150,15 @@ part of installing Guix."
    (if (set:enable-nix?)
        (list
         (directory-entry "/etc/nix" #:mode #o755)
-        (file-entry nix-conf-path (nix-conf-text) #:mode #o644))
+        (file-entry nix-conf-path (nix-conf-text) #:mode #o644)
+        ;; Void's nix-daemon binds its socket at /var/nix/daemon-socket/socket,
+        ;; while a nix that came from a store profile - `nix profile install
+        ;; nixpkgs#nix', which is the nix that runs inside a container - looks
+        ;; for it in its state directory, /nix/var/nix/daemon-socket.  The
+        ;; symlink is what lets the second one talk to the first: on the host,
+        ;; and through the mounts that carry /nix and /var/nix into byggsteg's
+        ;; container.
+        (symlink-entry "/nix/var/nix/daemon-socket" "/var/nix/daemon-socket"))
        '())
    (if (set:enable-guix?)
        (list

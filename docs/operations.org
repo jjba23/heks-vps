@@ -56,6 +56,21 @@ The archives stay encrypted: the passphrase is the host's, not the task's.
 Its own flags (~--dest~, ~--alias~, ~--remote-root~) go after a ~--~, the way
 maak hands a task its arguments: ~maak backup-fetch -- --dest /tmp/backups~.
 
+To decrypt a fetched copy locally, use the passphrase from the host's
+~/root/.backup-password~:
+
+#+begin_src sh
+openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
+  -in wikimusic-backup-<stamp>.tar.gz.enc \
+  -out wikimusic-backup-<stamp>.tar.gz
+tar tzf wikimusic-backup-<stamp>.tar.gz
+#+end_src
+
+The jobs write raw binary ciphertext, so no ~-a~ (base64) is involved -
+passing it fails with ~error reading input file~.  The ~-iter 100000~ is
+mandatory as well: OpenSSL's default for ~-pbkdf2~ is 10000 iterations,
+which fails with ~bad decrypt~ on a correct password.
+
 * Radio (MPD + Icecast)
 
 The radio renders ~/etc/mpd.conf~ and ~/etc/icecast.xml~ using the four
@@ -353,6 +368,29 @@ is the list that runs with ~--privileged~.  byggsteg is on that list: it builds
 in containers, its own documentation asks a container that runs podman inside
 it for the privilege, and a job has to reach the clones, the artifacts and the
 runtime its builds start in.
+
+*byggsteg's container needs the host's package stores.*  A byggsteg job is a
+project's own ~maak~ task, and those run ~nix develop~ (symbanta) and ~guix
+time-machine~ (guile-dokgen's manual, ggg) - commands of the host's, not of the
+Alpine image.  ~core:app-container-host-mounts~ mounts the host's stores into
+byggsteg's container at the same paths: ~/nix~, ~/var/nix~, ~/gnu~, ~/var/guix~
+and ~/usr/local/bin/guix~, with ~PATH~ starting at
+~/nix/var/nix/profiles/default/bin~ and ~SSL_CERT_FILE~ set so both can fetch
+substitutes.  A store path carries its own loader, so a nix from ~/nix/store~
+and a guix from ~/gnu/store~ run inside an Alpine container; what does *not*
+travel is Void's own ~/usr/bin/nix~, a glibc binary of the host's.  The nix
+that travels is the one a profile installs:
+
+#+begin_src sh
+nix profile install nixpkgs#nix              # lands in /nix/var/nix/profiles/default/bin
+nix profile add /tmp/nixpkgs#nix             # the same from an unpacked nixpkgs tarball
+#+end_src
+
+Void's ~nix-daemon~ binds its socket at ~/var/nix/daemon-socket/socket~ while a
+store nix looks for it in ~/nix/var/nix/daemon-socket~: the plan links the
+second at the first (~stores-entries~), which is what lets a container's nix
+talk to the host's daemon.  Guix travels as it is installed by ~enable-guix?~ -
+~/gnu/store~, ~/var/guix~ and the launcher ~/usr/local/bin/guix~.
 
 *Where an application's state lives: one /etc directory per app.*  What a
 deployment owns - the ~env.scm~ an instance seals its sessions with, the SQLite

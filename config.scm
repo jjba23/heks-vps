@@ -172,11 +172,15 @@
 ;; installation (pinned by version and digest); the ISO build carries that
 ;; archive on the medium and the provisioner copies it into the new system,
 ;; so a machine installed from the medium gets both stores without the
-;; network.  Set either to #f to keep the host XBPS-only.  Guix is off here:
-;; the containerised daemon's image is pulled from the registry, so nothing on
-;; this server builds with it.
+;; network.
+;;
+;; Guix is on here because byggsteg's jobs build with it: guile-dokgen's
+;; `maak deploy' runs `guix time-machine --channels=channels.scm -- shell -m
+;; manifest.scm -- makeinfo ...', and without the store on the host that job
+;; failed with `sh: guix: not found'.  The store reaches the byggsteg
+;; container through `app-container-host-mounts'.
 (enable-nix? #t)
-(enable-guix? #f)
+(enable-guix? #t)
 
 ;; Every domain that gets a vhost and a Let's Encrypt certificate.  A
 ;; `:www' suffix adds the `www.' alias to the certificate and redirects
