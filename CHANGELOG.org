@@ -4,6 +4,12 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.25.4 — 2026-12-17
+- *The web root stays the admin account's through a re-stage.*  v3.25.3 gave ~/srv/http~ to the admin account in ~create-accounts~, and ~heks-vps apply~ on heks-vps showed the next minute taking it back: ~xbps-install~ is marked for a re-stage, the whole plan is staged again after it, and nginx's plan entries are ~directory-entry~ nodes for the very directories it serves from - chowned to ~root:root~ whenever they are staged.  So the run went ~create-accounts~ (~/srv/http~ joe:users), then re-stage (~/srv/http~ root:root, two seconds apart on the clock), and a deploy would have found it root's again.
+  - ~nginx-entries~ writes those directories with the admin account as owner and ~users~ as group: they are where a project's deploy puts what it built, so the ownership belongs to the entry and not only to the job.
+  - tests: every directory nginx serves from is the admin account's in ~nginx-entries~, and the web root is one of them.
+  - also checked on the host: ~apply~ now leaves ~/srv/http~ joe:users after the re-stage, and a byggsteg job can write into it.
+
 * v3.25.3 — 2026-12-17
 - *byggsteg's container gets the web root, and the sites' directory is the admin account's.*  With the store (v3.23.3) and the build accounts (v3.25.2) fixed, jointhefreeworld's ~maak deploy~ ran its whole pipeline - ~guile~, ~npm ci~, ~esbuild~, the site in ~public/~, twelve minutes - and failed on its last line: ~cp -r -v public/* /srv/http/jointhefreeworld.org/~ answered ~No such file or directory~, because byggsteg's container has no ~/srv~ at all, and on the host the site directory is ~root:root~ mode 0755, which the admin account a job runs as cannot write either.
   - ~core:app-container-host-mounts~ lists ~/srv/http~ beside the stores (the web root, at the same path on both sides); ~create-accounts~ gives that tree to the admin account, leaving the mode - nginx reads it as its worker and needs no ownership of it - so what a job leaves there is what nginx serves next.

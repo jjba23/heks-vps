@@ -122,6 +122,33 @@
         (assert-equal #:expect #f
           #:got (contains? conf (format #f "/srv/symbanta.~a" (set:primary-domain)))
           #:name "and /srv/symbanta.<primary> is no longer a web root")))
+    (test "The Directories Nginx Serves From Are the Admin Account's"
+      ;; A project's deploy writes the site it built into them: jointhefreeworld's
+      ;; `maak deploy' ends in `cp -r public/* /srv/http/jointhefreeworld.org/'.
+      ;; The entries are chowned when they are staged, and `apply' stages the
+      ;; whole plan again after `xbps-install' - so a root-owned entry here put
+      ;; root back on the web root a minute after `create-accounts' had given
+      ;; it to the deploy's account.
+      (let* ((served (cons (set:web-root) (nginx-static-roots)))
+             (directories (filter (lambda (entry)
+                                    (and (eq? (entry-kind entry) 'directory)
+                                         (member (entry-path entry) served)))
+                                  (nginx-entries))))
+        (assert-true (> (length directories) 1)
+          #:name "nginx's plan entries include the directories it serves from")
+        (for-each
+         (lambda (entry)
+           (assert-equal #:expect (set:admin-user)
+             #:got (entry-owner entry)
+             #:name (format #f "~a belongs to the admin account"
+                            (entry-path entry)))
+           (assert-equal #:expect "users"
+             #:got (entry-group entry)
+             #:name (format #f "~a's group is users" (entry-path entry))))
+         directories)
+        (assert-true
+         (if (member (set:web-root) (map entry-path directories)) #t #f)
+         #:name "The web root a deploy writes into is one of them")))
     (test "Minimal nginx Keeps Only the Core Vhosts"
       (let ((full (nginx-conf-text))
             (minimal (nginx-conf-text #:minimal-conf #t)))
@@ -1919,6 +1946,48 @@
               #:name (format #f "~a's state directory is mounted at /etc/~a" project project))))
          (list (cons "lucidplan" lucidplan) (cons "torikomi" torikomi)
                (cons "pingwing" pingwing)))))
+    (test "Container Images Migrate Before a Daemon Restarts"
+      ;; A release can bring a schema its new code reads: the image's own
+      ;; `migrate' entry point applies it with the image about to run, before
+      ;; the daemon is restarted.  An image that migrates itself or keeps no
+      ;; SQLite database has no step here.
+      (assert-equal #:expect '("migrate" "--lock-timeout" "30")
+        #:got (core:app-container-migration-arguments "wikimusic")
+        #:name "wikimusic's migrations are applied with the image's own mutastructura")
+      (for-each
+       (lambda (project)
+         (assert-equal #:expect '("migrate" "--lock-timeout" "30")
+           #:got (core:app-container-migration-arguments project)
+           #:name (format #f "~a's image ships the same migrate command" project)))
+       '("byggsteg" "lucidplan"))
+      (for-each
+       (lambda (project)
+         (assert-equal #:expect '()
+           #:got (core:app-container-migration-arguments project)
+           #:name (format #f "~a has no separate migration step" project)))
+       '("symbanta" "torikomi" "pingwing" "ggg"))
+      (let* ((entries (jobs-entries))
+             (restart (read-entry "/etc/heks-vps/jobs/restart-app-daemons.scm"
+                                  entries))
+             (migrate-script (read-entry "/etc/heks-vps/jobs/migrate-app-daemons.scm"
+                                         entries)))
+        (assert-true
+         (contains? restart "#:migrations '((\"byggsteg-daemon\" \"byggsteg\") (\"lucidplan-daemon\" \"lucidplan\") (\"wikimusic-daemon\" \"wikimusic\"))")
+         #:name "the hourly restart names exactly the daemons whose images migrate")
+        (assert-true (if migrate-script #t #f)
+          #:name "a job runs the migrations on their own, without a restart")
+        (assert-true (contains? migrate-script "migrate-app-daemons")
+          #:name "the migration job calls the runtime")
+        (assert-true (contains? migrate-script "(\"wikimusic-daemon\" \"wikimusic\")")
+          #:name "and names the applications whose images migrate")
+        (assert-true (contains? migrate-script (format #f "#:user ~s" (set:admin-user)))
+          #:name "as the admin account whose rootless Podman holds the images"))
+      (let ((restart (parameterize ((set:disabled-app-daemons '("wikimusic-daemon")))
+                       (read-entry "/etc/heks-vps/jobs/restart-app-daemons.scm"
+                                   (jobs-entries)))))
+        (assert-equal #:expect #f
+          #:got (contains? restart "wikimusic-daemon")
+          #:name "a disabled daemon is not among the migrated ones")))
     (test "Every Containerized Application Has Its Own State Directory"
       (let* ((entries (apps-entries))
              (state-dir (lambda (path)

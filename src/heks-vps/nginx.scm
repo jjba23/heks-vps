@@ -646,7 +646,17 @@ Includes sift, which is requested before its vhost exists."
   (let ((full (nginx-conf-text #:minimal-conf minimal-conf))
         (bootstrap (nginx-bootstrap-conf-text)))
     (append
-     (map (lambda (dir) (directory-entry dir #:mode #o755))
+     ;; The directories nginx serves from are the admin account's, because a
+     ;; project's deploy writes the site it built into them: jointhefreeworld's
+     ;; `maak deploy' ends in `cp -r public/* /srv/http/jointhefreeworld.org/'
+     ;; and ran as that account.  This entry is what *keeps* them so: a
+     ;; directory entry is chowned when it is staged, and `apply' stages the
+     ;; whole plan again after `xbps-install' - `create-accounts' had given
+     ;; /srv/http to the admin account a minute earlier and the re-stage put
+     ;; root back on it, so the next deploy would have found it root's again.
+     (map (lambda (dir)
+            (directory-entry dir #:mode #o755
+                             #:owner (set:admin-user) #:group "users"))
           (cons (set:web-root) (nginx-static-roots)))
      (list (file-entry "/etc/nginx/nginx.conf"
                        full
