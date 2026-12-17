@@ -273,15 +273,20 @@
      (directory-entry "/var/lib/icecast" #:mode #o755 #:owner "icecast" #:group "icecast")
      (directory-entry "/var/log/icecast" #:mode #o755 #:owner "icecast" #:group "icecast")
      (directory-entry (set:radio-state-directory) #:mode #o755)
+     ;; The two daemons read these as themselves, and the plan says so: the
+     ;; ownership used to live only in `create-accounts', which ran before the
+     ;; packages were installed - a pass that stages the plan again (the one
+     ;; after `xbps-install') wrote the files back as root:root 0640 and both
+     ;; daemons answered `Failed to open "/etc/mpd.conf": Permission denied'.
      (file-entry "/etc/mpd.conf"
                  (radio-mpd-config-text #:source-password source
                                         #:admin-password mpd-admin
                                         #:read-password mpd-read)
-                 #:mode #o640)
+                 #:mode #o640 #:owner "mpd" #:group "mpd")
      (file-entry "/etc/icecast.xml"
                  (icecast-config-text #:source-password source
                                       #:admin-password admin)
-                 #:mode #o640)
+                 #:mode #o640 #:owner "icecast" #:group "icecast")
      (file-entry "/etc/heks-vps/jobs/radio-health.scm"
                  (radio-health-script)
                  #:mode #o755)

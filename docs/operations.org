@@ -41,7 +41,12 @@ totals, newest timestamps and GFS age metrics to
 The radio renders ~/etc/mpd.conf~ and ~/etc/icecast.xml~ using the four
 secrets in ~/etc/secrets~ (~mpd-admin~, ~mpd-read~, ~icecast-source~,
 ~icecast-admin~).  ~heks-vps secrets bootstrap~ generates them when missing.
-MPD listens on 6600 and Icecast on 6690; the firewall opens both.
+MPD listens on 6600 and Icecast on 6690; the firewall opens both.  Both files
+are staged mode 0640 owned by the daemon that reads them (~mpd:mpd~ and
+~icecast:icecast~) - the ownership is in the plan, not only in
+~create-accounts~, so a pass that stages the plan again keeps them readable
+and the daemons do not answer ~Failed to open "/etc/mpd.conf": Permission
+denied~.
 
 Two streams are encoded:
 
@@ -268,12 +273,14 @@ default the five containerized daemons are ~byggsteg-daemon~,
 
 A daemon named in ~disabled-app-daemons~ is not a service on this host at all:
 no ~/etc/sv~ directory, no enable link, nothing for ~restart-app-daemons~ to
-restart.  ~config.scm~ disables ~ggg-daemon~, because ggg publishes no
-container image and its ~maak production-server~ runs ~guix time-machine~, and
-this host has ~enable-guix?~ at ~#f~: supervised, the service exited every
-second with ~guix: not found~ and its log was that line and nothing else.  A
-host with Guix on drops the entry from ~disabled-app-daemons~ and gets the
-daemon back.
+restart - and an apply *removes* the directory and the link an earlier apply
+left, because removing a name from the plan does not remove what is on the
+disk (~absent-entry~ is the one plan entry that deletes).  ~config.scm~
+disables ~ggg-daemon~, because ggg publishes no container image and its ~maak
+production-server~ runs ~guix time-machine~, and this host has ~enable-guix?~
+at ~#f~: supervised, the service exited every second with ~guix: not found~
+and its log was that line and nothing else.  A host with Guix on drops the
+entry from ~disabled-app-daemons~ and gets the daemon back.
 
 A containerized daemon's image is the project's own published, self-contained
 release, so this server needs neither Guix nor the project's manifest to run

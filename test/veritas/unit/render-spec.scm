@@ -226,6 +226,34 @@
           #:name "Quotes and backslashes in the admin password are escaped")
         (assert-true (contains? conf "password \"r\\\"q@read,add,control\"")
           #:name "Quotes in the read password are escaped")))
+    (test "Each Daemon Can Read Its Own Configuration"
+      ;; The plan is what stages the files, so the plan says whose they are:
+      ;; staged as root:root 0640 mpd answered `Failed to open
+      ;; "/etc/mpd.conf": Permission denied' and icecast `I/O error:
+      ;; Permission denied: /etc/icecast.xml' on every start.
+      (let* ((entries (radio-entries #:source-password "src"
+                                     #:admin-password "adm"
+                                     #:mpd-password "m"
+                                     #:read-password "r"))
+             (file (lambda (path)
+                     (find (lambda (entry)
+                             (and (eq? (entry-kind entry) 'file)
+                                  (string=? (entry-path entry) path)))
+                           entries))))
+        (for-each
+         (lambda (spec)
+           (let* ((path (car spec))
+                  (owner (cadr spec))
+                  (group (caddr spec))
+                  (entry (file path)))
+             (assert-equal #:expect owner #:got (entry-owner entry)
+               #:name (format #f "~a belongs to ~a" path owner))
+             (assert-equal #:expect group #:got (entry-group entry)
+               #:name (format #f "and its group is ~a" group))
+             (assert-equal #:expect #o640 #:got (entry-mode entry)
+               #:name (format #f "~a is mode 0640" path))))
+         '(("/etc/mpd.conf" "mpd" "mpd")
+           ("/etc/icecast.xml" "icecast" "icecast")))))
     (test "Icecast Reads the Passwords and Port"
       (let ((xml (icecast-config-text #:source-password "src"
                                        #:admin-password "adm")))
@@ -1539,7 +1567,12 @@
           #:got (if (member "/etc/sv/ggg-daemon/run" paths) #t #f)
           #:name "The disabled daemon has no run script")
         (assert-equal #:expect #f
-          #:got (if (member "/etc/runit/runsvdir/default/ggg-daemon" paths) #t #f)
+          #:got (if (find (lambda (entry)
+                            (and (eq? (entry-kind entry) 'symlink)
+                                 (string=? (entry-path entry)
+                                           "/etc/runit/runsvdir/default/ggg-daemon")))
+                          entries)
+                    #t #f)
           #:name "and no enable link")
         (assert-true (contains? restart
                                 "#:daemons '(\"byggsteg-daemon\" \"torikomi-daemon\" \"lucidplan-daemon\" \"symbanta-api-daemon\" \"wikimusic-daemon\" \"pingwing-daemon\")")
@@ -1549,7 +1582,27 @@
           #:name "and not the disabled one")
         (assert-true (contains? (read-entry "/etc/sv/symbanta-api-daemon/run" entries)
                                 "run-app-daemon")
-          #:name "The daemons that stay are still services")))
+          #:name "The daemons that stay are still services")
+        ;; The plan writes and never deletes, so the service an earlier apply
+        ;; created has to be removed by an entry of its own: runsv would keep
+        ;; starting a daemon the plan no longer renders.
+        (for-each
+         (lambda (path)
+           (assert-true
+            (if (find (lambda (entry)
+                        (and (eq? (entry-kind entry) 'absent)
+                             (string=? (entry-path entry) path)))
+                      entries)
+                #t #f)
+            #:name (format #f "~a is removed from the host" path)))
+         '("/etc/runit/runsvdir/default/ggg-daemon" "/etc/sv/ggg-daemon"))
+        (assert-equal #:expect 0
+          #:got (length (filter (lambda (entry)
+                                  (and (eq? (entry-kind entry) 'absent)
+                                       (string=? (entry-path entry)
+                                                 "/etc/runit/runsvdir/default/nginx")))
+                                entries))
+          #:name "A service the plan still renders is not removed")))
     (test "The Artanis Daemons Run From Their Published Images"
       (let ((wikimusic (read-entry "/etc/sv/wikimusic-daemon/run" (services-entries)))
             (lucidplan (read-entry "/etc/sv/lucidplan-daemon/run" (services-entries)))

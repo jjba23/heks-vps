@@ -23,6 +23,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps settings) #:prefix set:)
+  #:use-module ((heks-vps core) #:prefix core:)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps install)
   #:use-module (heks-vps services)
@@ -358,6 +359,33 @@
                     #:name "Two successful commands answer 0, not 2")
                   (assert-equal #:expect 0 #:got tolerated
                     #:name "A non-fatal command that fails is not a failure of the run")))
+              (test "An Absent Entry Removes What an Earlier Apply Wrote"
+                ;; A daemon the plan no longer renders (disabled-app-daemons)
+                ;; was a service of an earlier apply: the plan cannot just stop
+                ;; writing it, runsv would keep starting it from the /etc/sv
+                ;; directory and enable link that are already there.
+                (let* ((root (string-append fixture "/absent"))
+                       (link (string-append
+                              root "/etc/runit/runsvdir/default/ggg-daemon"))
+                       (service (string-append root "/etc/sv/ggg-daemon")))
+                  (core:mkdir-p (string-append root "/etc/runit/runsvdir/default"))
+                  (core:mkdir-p service)
+                  (call-with-output-file (string-append service "/run")
+                    (lambda (port) (display "old run script\n" port)))
+                  (symlink "/etc/sv/ggg-daemon" link)
+                  (stage-plan!
+                   (list (absent-entry "/etc/runit/runsvdir/default/ggg-daemon")
+                         (absent-entry "/etc/sv/ggg-daemon"))
+                   #:root root)
+                  (assert-true (not (file-exists? link))
+                    #:name "The enable link is gone")
+                  (assert-true (not (file-exists? service))
+                    #:name "The service directory and its run script are gone")
+                  (assert-equal #:expect 1
+                    #:got (stage-plan!
+                           (list (absent-entry "/etc/sv/never-existed"))
+                           #:root root)
+                    #:name "Removing what is not there is not an error")))
               (test "The CLI Wrapper Points at the Checkout"
                 (assert-true
                  (contains? (read-all (format #f "~a/usr/local/bin/heks-vps" root))

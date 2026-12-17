@@ -293,10 +293,23 @@ ClientAliveCountMax 3
           (map (lambda (name)
                  (symlink-entry (format #f "/etc/runit/runsvdir/default/~a" name)
                                 (format #f "/etc/sv/~a" name)))
-               (package-services))))
+               (package-services)))
+         ;; A daemon in `disabled-app-daemons' was a service of an earlier
+         ;; apply: its enable link and its /etc/sv directory have to go, or
+         ;; runsv keeps starting a service the plan no longer renders.  Only
+         ;; names that are daemons are removed - a typo in the setting does not
+         ;; delete an unrelated service.
+         (disabled-entries
+          (append-map
+           (lambda (name)
+             (list (absent-entry (format #f "/etc/runit/runsvdir/default/~a" name))
+                   (absent-entry (format #f "/etc/sv/~a" name))))
+           (filter (lambda (name) (member name (core:app-daemon-names)))
+                   (set:disabled-app-daemons)))))
     (append
      service-entries
      package-links
+     disabled-entries
      ;; The cluster's directory is staged only when it is on the local disk;
      ;; on the Storage Box the run script creates it after it has waited for
      ;; the mount.

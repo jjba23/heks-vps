@@ -26,6 +26,7 @@
             file-entry
             directory-entry
             symlink-entry
+            absent-entry
             command-entry
             entry?
             entry-kind
@@ -73,6 +74,30 @@
 
 (define (symlink-entry path target)
   (entry 'symlink path #:target target))
+
+(define (absent-entry path)
+  "Return the entry that removes PATH from the host.
+
+The plan writes and only writes - with one exception: a path it no longer
+renders has to leave the host, or what was there stays.  A daemon named in
+`disabled-app-daemons' is exactly that: its `/etc/sv/<name>' directory and its
+enable link were written by an earlier apply, and removing them from the plan
+alone would leave runsv supervising a service the plan no longer knows."
+  (entry 'absent path))
+
+(define (remove-path! path)
+  "Remove PATH - a file, a symlink or a directory tree.  Missing is fine."
+  (let ((st (catch #t (lambda () (lstat path)) (lambda args #f))))
+    (when st
+      (if (eq? (stat:type st) 'directory)
+          (begin
+            (for-each (lambda (name)
+                        (unless (member name '("." ".."))
+                          (remove-path! (string-append path "/" name))))
+                      (catch #t (lambda () (scandir path)) (lambda args '())))
+            (catch #t (lambda () (rmdir path)) (lambda args #f)))
+          (catch #t (lambda () (delete-file path)) (lambda args #f)))))
+  (values))
 
 (define* (command-entry argv #:key (fatal? #t) (restage? #f))
   "Return the command entry for ARGV.
@@ -169,6 +194,8 @@ what the package said."
              (delete-file path))
            (symlink (entry-target item) path)))
        (chown-if-root path (entry-owner item) (entry-group item)))
+      ((absent)
+       (remove-path! path))
       (else
        (error "unknown plan entry kind" (entry-kind item))))))
 

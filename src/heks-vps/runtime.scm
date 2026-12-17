@@ -442,6 +442,23 @@ directory, with the same origin, that a clone would have left."
                (else (cons (format #f "~s" entry) ""))))
        assignments))
 
+(define (user-group-spec user)
+  "Return \"USER:GROUP\" for USER, both by name.
+
+`chpst -u' resolves its argument with `getpwnam' and `getgrnam': a numeric gid
+is not a group name, and `chpst: fatal: unknown user/group: joe:100' is what a
+service given one prints on every start.  The group is USER's primary one, and
+a user that cannot be looked up is handed on as it came."
+  (let ((account (catch #t (lambda () (getpwnam user)) (lambda args #f))))
+    (if (not account)
+        user
+        (let* ((gid (passwd:gid account))
+               (group (catch #t (lambda () (group:name (getgrgid gid)))
+                             (lambda args #f))))
+          (if group
+              (format #f "~a:~a" (passwd:name account) group)
+              (passwd:name account))))))
+
 (define* (drop-exec user argv #:key nice)
   "Replace this process with ARGV under chpst, optionally as USER and
 under nice.  Used by runit run scripts so runsv supervises the daemon
@@ -469,10 +486,13 @@ chpst.  This is the shared tail of every runit run script."
             (env-list env))
   (when directory (chdir directory))
   (redirect-to-log! log-file)
+  ;; A USER with no `:group' gets its own primary group by name - `chpst -u'
+  ;; reads both halves with `getpwnam' and `getgrnam', so a bare name repeated
+  ;; (`joe:joe') or a numeric gid (`joe:100') names a group that is not there.
   (drop-exec (and user
                   (if (string-index user #\:)
                       user
-                      (format #f "~a:~a" user user)))
+                      (user-group-spec user)))
              argv
              #:nice nice))
 
@@ -628,12 +648,11 @@ caches and their wrapper there."
   (let* ((account (and user
                        (catch #t (lambda () (getpwnam user)) (lambda args #f))))
          (name (if account (passwd:name account) "root"))
-         (home (if account (passwd:dir account) "/root"))
-         (gid (if account (passwd:gid account) 0)))
+         (home (if account (passwd:dir account) "/root")))
     (umask #o002)
     (run-supervised-service
      #:log-file log-file
-     #:user (format #f "~a:~a" name gid)
+     #:user (if account (user-group-spec name) "root:root")
      #:directory directory
      #:env (append
             (list '("LANG" . "en_US.utf8")
@@ -678,7 +697,7 @@ every account."
                 (list (format #f "HOME=~a" home)
                       (format #f "XDG_RUNTIME_DIR=~a" runtime-dir)
                       "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")))
-          (thunk (lambda (argv) (append (list "chpst" "-u" (format #f "~a:~a" user gid)
+          (thunk (lambda (argv) (append (list "chpst" "-u" (user-group-spec user)
                                                "env")
                                         env-list argv)))))))
 
@@ -819,7 +838,7 @@ times."
             (umask #o002)
             (run-supervised-service
              #:log-file log-file
-             #:user (format #f "~a:~a" user gid)
+             #:user (user-group-spec user)
              #:directory directory
              #:env (list (cons "HOME" home)
                          (cons "XDG_RUNTIME_DIR" runtime-dir)
@@ -1064,7 +1083,7 @@ rather than exiting into a runit restart every second."
             (umask #o002)
             (run-supervised-service
              #:log-file log-file
-             #:user (format #f "~a:~a" user gid)
+             #:user (user-group-spec user)
              #:directory home
              #:env (list (cons "HOME" home)
                          (cons "XDG_RUNTIME_DIR" runtime-dir)
