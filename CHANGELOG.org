@@ -4,6 +4,10 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.22.3 — 2026-12-17
+- *The server line counts runit services for root only, and `render' prints UTF-8.*  The login line said ~services 37 down~ in the admin account's shell: ~runsv~'s ~supervise/ok~ is root's, so a non-root shell read ~access denied~ for every service - it now gets uptime, load and disk, and root gets the service count too.  ~heks-vps render~ sets its output port to UTF-8, as ~stage-entry!~ sets the file it writes: a machine without the locale installed printed the prompt's lambda and box frame as question marks.
+  - tests and docs follow (~docs/operations.org~'s shell section says which account gets the service count).
+
 * v3.22.2 — 2026-12-17
 - *The PostgreSQL dump job names the socket the cluster listens on.*  `backup-postgres` ran ~sudo -u postgres pg_dumpall --clean --if-exists~ and libpq looked in ~/tmp~, while the rendered ~postgresql.conf~ sets ~unix_socket_directories = '/run/postgresql'~: the job failed with ~connection to server on socket "/tmp/.s.PGSQL.5432" failed~ and wrote no backup at all.  The dump argv (and the ~psql~ the symbanta event retention uses) carry ~-h /run/postgresql~ now.
   - tests: the dump job's script names the socket.

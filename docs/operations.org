@@ -638,8 +638,10 @@ file.  It is the minimal, server-shaped relative of ~heks-bash~:
   accent in red (196) for root and 99 for everybody else;
 - a Lispy greeting from a small pool (~(display "hello from the metal")~,
   ~;; a server is a function from requests to answers~, ~(map + (list 1 2 3))~)
-  and one line about the machine: uptime, load, the root filesystem and how
-  many runit services are not running;
+  and one line about the machine: uptime, load and the root filesystem - and,
+  in root's shell only, how many runit services are not running (~runsv~'s
+  ~supervise/ok~ is root's, so another account cannot count them and would
+  read ~access denied~ for every one);
 - a big, timestamped, de-duplicated history; readline completion that ignores
   case and completes ambiguous names; ~less~ as pager with ~-F -I -M -R~;
   ~mg~ as editor;

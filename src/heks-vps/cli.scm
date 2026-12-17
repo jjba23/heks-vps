@@ -90,6 +90,11 @@ Environment:
         (set:secrets-directory override)))))
 
 (define (render-command arguments port)
+  ;; A plan entry is UTF-8 text - the shell configuration's prompt wears a
+  ;; lambda and a box frame - and a machine without the locale installed
+  ;; prints those as question marks unless the port says UTF-8, the way
+  ;; `stage-entry!' writes it.
+  (catch #t (lambda () (set-port-encoding! port "UTF-8")) (lambda args #f))
   (let* ((missing (secrets:missing-generated-secrets))
          (plan (if (null? missing)
                    (install-plan)

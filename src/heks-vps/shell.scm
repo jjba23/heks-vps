@@ -228,24 +228,29 @@ _hv_say () {
         \"$_hv_DIM_OUT\" \"$q\" \"$_hv_RESET_OUT\"
 }
 
-# What this machine is, once per login: uptime, load, root filesystem, and how
-# many runit services are not running.  A couple of forks, at login only.
+# What this machine is, once per login: uptime, load, the root filesystem and -
+# for root only - how many runit services are not running.  runsv's
+# supervise/ok is root's, so a non-root shell cannot count them: it gets the
+# first three, not a number that is really `access denied`.
 _hv_motd () {
     local up load disk down svc
     up=$(uptime -p 2>/dev/null | sed 's/^up //')
     load=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)
     disk=$(df -P / 2>/dev/null | awk 'NR==2 {print $5}')
-    down=$(sv status /var/service/* 2>/dev/null | grep -vc '^run:')
-    if [[ ${down:-0} == 0 ]]; then
-        svc='all up'
-    else
-        svc=\"$down down\"
-    fi
-    printf '  %suptime%s %s  %sload%s %s  %sdisk%s %s  %sservices%s %s\\n\\n' \\
+    printf '  %suptime%s %s  %sload%s %s  %sdisk%s %s' \\
         \"$_hv_DIM_OUT\" \"$_hv_RESET_OUT\" \"$up\" \\
         \"$_hv_DIM_OUT\" \"$_hv_RESET_OUT\" \"$load\" \\
-        \"$_hv_DIM_OUT\" \"$_hv_RESET_OUT\" \"$disk\" \\
-        \"$_hv_DIM_OUT\" \"$_hv_RESET_OUT\" \"$svc\"
+        \"$_hv_DIM_OUT\" \"$_hv_RESET_OUT\" \"$disk\"
+    if [[ $EUID == 0 ]]; then
+        down=$(sv status /var/service/* 2>/dev/null | grep -vc '^run:')
+        if [[ ${down:-0} == 0 ]]; then
+            svc='all up'
+        else
+            svc=\"$down down\"
+        fi
+        printf '  %sservices%s %s' \"$_hv_DIM_OUT\" \"$_hv_RESET_OUT\" \"$svc\"
+    fi
+    printf '\\n\\n'
 }
 
 # ---- verbs ------------------------------------------------------------------
