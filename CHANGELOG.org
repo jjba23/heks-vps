@@ -4,6 +4,9 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.21.4 — 2026-12-17
+- *The job that waits for the Storage Box now says so in its log.*  ~run-postgresql-service~ opened ~/var/log/heks-vps/postgresql.log~ only after the mount wait, so a host whose CIFS mount was not there yet had no log at all - runsv restarted the waiting script every three minutes and the line the documentation promises (`is not mounted after 180 seconds; not starting ...') went to a service with no log behind it.  The redirect is the first thing the script does now.
+
 * v3.21.3 — 2026-12-17
 - *Podman could not be run from a cron job, and two tools painted the terminal.*  The v3.21.2 `chpst` fix got ~podman~ to start, and it then refused the directory the job ran in.
   - *~cannot chdir to /root: Permission denied~.*  ~podman-as-user~ dropped to the admin account but left the working directory alone, so the hourly ~pull-app-images~ job - cron, as root, from ~/root~ - pulled nothing: every image answered ~cannot chdir to /root~ and ~podman pull failed (exit 1)~.  The prefix is ~chpst -u joe:users env -C /home/joe~ now, and ~podman-prune~ and ~cache-clean~ (which run ~sudo -u~ from the same directory) get the same ~env -C~.

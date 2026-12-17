@@ -586,6 +586,12 @@ and why in the service's own log instead."
   ;; cover that cluster for good.  So the service waits for the mount and
   ;; refuses to start without it - runsv retries, and the log says which mount
   ;; it is waiting for rather than a cluster appearing in the wrong place.
+  ;;
+  ;; The log is opened first: the whole point of the wait is the line it
+  ;; writes, and a redirect that happens after the wait is a message that goes
+  ;; to a runit service with no log service behind it - an operator looking at
+  ;; /var/log/heks-vps/postgresql.log found no file at all.
+  (redirect-to-log! log-file)
   (when (and required-mount
              (not (wait-for-mount required-mount
                                   #:seconds mount-wait-seconds)))
