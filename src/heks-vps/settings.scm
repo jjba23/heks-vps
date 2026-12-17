@@ -38,6 +38,7 @@
             iso-after-action
             iso-ssh-key-files
             iso-offline?
+            iso-cache-directory
             kernel-package
             proprietary-packages
             secrets-directory
@@ -181,6 +182,23 @@
 ;; target can reach the internet - at the cost of a medium of several
 ;; gigabytes and a build that downloads all of that first.
 (define iso-offline? (make-parameter #f))
+
+;; Where `iso build' keeps what it would otherwise fetch again for every medium:
+;; void-mklive's two XBPS caches (its own `-c' and the host's `-H'), the pinned
+;; Guix binary archive, the verified release archives of the collection's tools
+;; and of the monitoring stack, the shallow checkouts of the application
+;; repositories, and the local XBPS repository an offline medium carries.  A
+;; build reuses what is there and downloads only what changed, so the second
+;; `sudo maak iso-build' is minutes instead of the downloads the first one
+;; waited on.  `--cache-dir DIR' overrides it for one build.
+;;
+;; It is a cache and never a source of truth: a file is only reused when its
+;; digest is the pinned one, the application checkouts fetch the commit they
+;; would clone, and the offline repository is resolved against the repository
+;; it names, so the medium a warm build produces is the medium a cold build
+;; would produce.  Removing the directory starts cold.
+(define iso-cache-directory
+  (make-parameter "/var/cache/heks-vps/iso"))
 
 ;; The kernel installed on the target.  Void's kernel packages carry their
 ;; version - `linux6.18' is a package, not an alias - so `linux' is the

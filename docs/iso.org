@@ -174,6 +174,10 @@ download, so a machine with no network is provisioned to the end:
   A checkout that could not be fetched is reported and skipped.
 - The Guix binary archive, when ~enable-guix?~ is on (carried either way).
 
+Those four are fetched through the build cache (see "The build cache"): a
+rebuild reuses the repository's packages, the verified archives and the
+application checkouts it already has.
+
 The provisioner copies those directories into the target's
 ~/var/cache/heks-vps/~ and points the chroot's ~apply~ at the local repository
 (~HEKS_VPS_XBPS_REPOSITORY~, which makes ~xbps-install~ run with ~-i -R~).
@@ -256,10 +260,46 @@ Options:
 | ~--ssh-key FILE~ | Add a public key file (repeatable) for root and the admin user, beside the keys in ~iso-ssh-key-files~.  A missing file is an error. |
 | ~--after ACTION~ | ~reboot~, ~poweroff~ or ~none~; default comes from ~iso-after-action~. |
 | ~--work-dir DIR~ | Keep the build files under DIR for inspection.  A relative path is resolved from the current directory. |
+| ~--cache-dir DIR~ | Keep what builds reuse under DIR instead of ~iso-cache-directory~ (~/var/cache/heks-vps/iso~).  A relative path is resolved from the current directory. |
 | ~--guix-archive FILE~ | Carry this Guix binary archive on the medium instead of downloading the pinned release.  Only with ~enable-guix?~; its SHA-256 must match ~guix-binary-checksum~. |
 
 The work directory is removed after a successful build unless ~--work-dir~
 is given; it is always kept when the build fails.
+
+* The build cache
+
+A build keeps what it would otherwise fetch again in ~iso-cache-directory~
+(~/var/cache/heks-vps/iso~ by default, or ~--cache-dir DIR~), so the second
+~sudo maak iso-build~ is minutes rather than the downloads the first one
+waited on.  What is cached:
+
+- *void-mklive's two XBPS caches.*  The build passes ~-c <cache>/cache~ and
+  ~-H <cache>/host-cache~ to ~void-mklive~, so the live rootfs's packages and
+  the host tools it uses are downloaded once instead of for every medium.
+- *The Guix archive*, under ~<cache>/guix/~, verified against
+  ~guix-binary-checksum~ every build.  A partial download is resumed from there
+  rather than started over.
+- *The verified release archives* of the collection's tools and of the
+  monitoring stack, under ~<cache>/downloads/~: each file is kept only when its
+  SHA-256 is the pinned digest, and is copied into the include tree from the
+  cache.
+- *The application checkouts*, under ~<cache>/apps/<name>~: the first build
+  makes the shallow clone, and a later build updates that checkout with
+  ~git fetch --depth 1~ instead of cloning the repository again, then tars it
+  as before.
+- *The offline XBPS repository*, under ~<cache>/xbps/~: ~xbps-install -c~ is
+  that directory, so packages an earlier build downloaded are reused and only
+  changed versions travel; ~xbps-rindex -r~ drops the versions the rolling
+  repository has moved past, and the include tree is filled from the cache
+  (hard-linked when the two are on one filesystem).  The closure is still
+  resolved against the repository ~iso-repository~ names, so a rebuild picks
+  up the repository's current package set.
+
+It is a cache and never a source of truth: a file is reused only when its
+digest is the pinned one, the checkouts fetch the commit they would clone and
+the offline repository is re-resolved from its repository.  Removing the
+directory (or pointing ~--cache-dir~ elsewhere) starts cold; a build whose
+cache is nowhere near full prints which directory it is using.
 
 * What the live service does
 

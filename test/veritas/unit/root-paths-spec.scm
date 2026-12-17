@@ -866,7 +866,9 @@ to it, and the commit's full hash."
           (lambda ()
             (chdir base)
             (parameterize ((current-output-port out)
-                           (current-error-port err))
+                           (current-error-port err)
+                           (set:iso-cache-directory
+                            (string-append base "/relative-work")))
               (set! status
                 (build-iso-command
                  (list "--work-dir" "ignored-work"
@@ -937,6 +939,95 @@ to it, and the commit's full hash."
           (lambda ()
             (chdir old-cwd)
             (remove-directory-tree base)))))
+    (test "ISO Build Keeps Its Cache Where --cache-dir Names It"
+      (let* ((base (make-temporary-directory "heks-vps-iso-cache-dir"))
+             (output (string-append base "/out.iso"))
+             (work (string-append base "/work"))
+             (cache-dir (string-append base "/iso-cache"))
+             (unused (string-append base "/unused-cache"))
+             (calls '())
+             (out (open-output-string))
+             (err (open-output-string))
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (let ((status
+                   (parameterize ((current-output-port out)
+                                  (current-error-port err)
+                                  (set:iso-cache-directory unused))
+                     (build-iso-command
+                      (list "--output" output "--work-dir" work
+                            "--cache-dir" cache-dir "--after" "poweroff")
+                      #:uid 0
+                      #:command-runner
+                      (iso-fake-runner
+                       (lambda (argv) (set! calls (cons argv calls)))
+                       0)))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The build with an explicit cache directory succeeds")
+              (let ((build (find (lambda (argv) (string=? (car argv) "bash"))
+                                 (reverse calls))))
+                (assert-equal
+                  #:expect (string-append cache-dir "/cache")
+                  #:got (cadr (member "-c" build))
+                  #:name "void-mklive's package cache lives under --cache-dir")
+                (assert-equal
+                  #:expect (string-append cache-dir "/host-cache")
+                  #:got (cadr (member "-H" build))
+                  #:name "and so does its host cache"))
+              (assert-true
+                (contains? (get-output-string out)
+                           (string-append "build cache is " cache-dir))
+                #:name "The build says which cache directory it uses")
+              (assert-equal #:expect #f #:got (file-exists? unused)
+                #:name "The configured default cache is not touched")))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
+    (test "A Cached Guix Archive Is Not Downloaded Again"
+      (let* ((base (make-temporary-directory "heks-vps-iso-guix-cache"))
+             (work (string-append base "/work"))
+             (cache (string-append base "/cache"))
+             (name "guix-binary-1.5.0.x86_64-linux.tar.xz")
+             (content "cached guix archive\n")
+             (calls '())
+             (old-cwd (getcwd)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (chdir base)
+            (core:write-file-atomic (string-append cache "/guix/" name) content)
+            (let ((digest (rt:sha256-of-file (string-append cache "/guix/" name))))
+              (parameterize ((current-output-port (open-output-string))
+                             (current-error-port (open-output-string))
+                             (set:enable-guix? #t)
+                             (set:iso-cache-directory cache)
+                             (set:guix-binary-checksum digest))
+                (assert-equal #:expect 0
+                  #:got (build-iso-command
+                         (list "--output" (string-append base "/out.iso")
+                               "--work-dir" work "--after" "poweroff")
+                         #:uid 0
+                         #:command-runner
+                         (iso-fake-runner
+                          (lambda (argv) (set! calls (cons argv calls)))
+                          0))
+                  #:name "The build with an archive already in the cache succeeds")
+                (assert-equal #:expect 0
+                  #:got (length (filter (lambda (argv)
+                                          (string=? (car argv) "curl"))
+                                        calls))
+                  #:name "No download runs for an archive the cache already has")
+                (assert-equal #:expect content
+                  #:got (call-with-input-file
+                            (string-append work "/include/heks-vps/guix/" name)
+                          get-string-all)
+                  #:name "The medium carries the cached archive"))))
+          (lambda ()
+            (chdir old-cwd)
+            (remove-directory-tree base)))))
     (test "ISO Build Removes the Default Work Directory on Success"
       (let* ((base (make-temporary-directory "heks-vps-iso-success"))
              (output (string-append base "/out.iso"))
@@ -951,7 +1042,8 @@ to it, and the commit's full hash."
             (chdir base)
             (let ((status
                    (parameterize ((current-output-port out)
-                                  (current-error-port err))
+                                  (current-error-port err)
+                                  (set:iso-cache-directory work))
                      (build-iso-command
                       (list "--output" output "--after" "poweroff")
                       #:uid 0
@@ -985,7 +1077,8 @@ to it, and the commit's full hash."
             (chdir base)
             (let ((status
                    (parameterize ((current-output-port out)
-                                  (current-error-port err))
+                                  (current-error-port err)
+                                  (set:iso-cache-directory work))
                      (build-iso-command
                       (list "--output" output "--after" "poweroff")
                       #:uid 0
@@ -1044,6 +1137,7 @@ to it, and the commit's full hash."
               (parameterize ((current-output-port out)
                              (current-error-port err)
                              (set:enable-guix? #t)
+                             (set:iso-cache-directory work)
                              (set:guix-binary-checksum digest))
                 (assert-equal #:expect 0
                   #:got (build-iso-command
@@ -1066,6 +1160,7 @@ to it, and the commit's full hash."
               (parameterize ((current-output-port (open-output-string))
                              (current-error-port (open-output-string))
                              (set:enable-guix? #t)
+                             (set:iso-cache-directory work)
                              (set:guix-binary-checksum (make-string 64 #\0)))
                 (let ((caught
                        (catch #t
@@ -1123,6 +1218,7 @@ to it, and the commit's full hash."
               (parameterize ((current-output-port out)
                              (current-error-port err)
                              (set:enable-guix? #t)
+                             (set:iso-cache-directory work)
                              (set:guix-binary-checksum digest))
                 (assert-equal #:expect 0
                   #:got (build-iso-command
@@ -1181,6 +1277,7 @@ to it, and the commit's full hash."
           (lambda ()
             (chdir base)
             (parameterize ((set:enable-guix? #t)
+                           (set:iso-cache-directory work)
                            (set:guix-binary-checksum digest))
               ;; First attempt: curl writes half the archive and dies.
               (let ((err (open-output-string)))
@@ -1268,6 +1365,7 @@ to it, and the commit's full hash."
             (parameterize ((current-output-port out)
                            (current-error-port (open-output-string))
                            (set:enable-guix? #t)
+                           (set:iso-cache-directory work)
                            (set:guix-binary-checksum digest))
               (assert-equal #:expect 0
                 #:got (build-iso-command
@@ -1342,6 +1440,7 @@ to it, and the commit's full hash."
             (parameterize ((current-output-port (open-output-string))
                            (current-error-port (open-output-string))
                            (set:enable-guix? #t)
+                           (set:iso-cache-directory work)
                            (set:guix-binary-checksum (make-string 64 #\0)))
               (let ((caught
                      (catch #t
@@ -1385,7 +1484,8 @@ to it, and the commit's full hash."
                    (err (open-output-string))
                    (caught
                     (parameterize ((current-output-port out)
-                                   (current-error-port err))
+                                   (current-error-port err)
+                                   (set:iso-cache-directory work))
                       (catch #t
                         (lambda ()
                           (build-iso-command
@@ -1423,7 +1523,8 @@ to it, and the commit's full hash."
                    (err (open-output-string))
                    (status
                     (parameterize ((current-output-port out)
-                                   (current-error-port err))
+                                   (current-error-port err)
+                                   (set:iso-cache-directory work))
                       (build-iso-command
                        (list "--output" (string-append base "/out.iso")
                              "--after" "poweroff")
@@ -1475,7 +1576,8 @@ to it, and the commit's full hash."
                    (err (open-output-string))
                    (caught
                     (parameterize ((current-output-port out)
-                                   (current-error-port err))
+                                   (current-error-port err)
+                                   (set:iso-cache-directory work))
                       (catch #t
                         (lambda ()
                           (build-iso-command
@@ -1525,7 +1627,8 @@ to it, and the commit's full hash."
                    (err (open-output-string))
                    (caught
                     (parameterize ((current-output-port out)
-                                   (current-error-port err))
+                                   (current-error-port err)
+                                   (set:iso-cache-directory work))
                       (catch #t
                         (lambda ()
                           (build-iso-command
@@ -2418,6 +2521,203 @@ prefix - is then tested over a local file: URL, with no network."
             (let ((clone (find (lambda (argv) (string=? (car argv) "git")) calls)))
               (assert-true (if (member "--depth" clone) #t #f)
                 #:name "The carried clone is shallow")))
+          (lambda () (remove-directory-tree base)))))
+    (test "Verified Downloads Reuse the Build Cache"
+      (let* ((base (make-temporary-directory "heks-vps-iso-download-cache"))
+             (cache (string-append base "/cache"))
+             (dest1 (string-append base "/dest1"))
+             (dest2 (string-append base "/dest2"))
+             (content "archive bytes\n")
+             (digest (begin
+                       (core:mkdir-p base)
+                       (core:write-file-atomic (string-append base "/probe") content)
+                       (rt:sha256-of-file (string-append base "/probe"))))
+             (calls '())
+             (runner (lambda (argv)
+                       (set! calls (cons argv calls))
+                       (if (string=? (car argv) "curl")
+                           (begin
+                             (core:mkdir-p
+                              (dirname (cadr (member "--output" argv))))
+                             (core:write-file-atomic
+                              (cadr (member "--output" argv))
+                              content)
+                             0)
+                           0)))
+             (entries (list (list "demo" "demo.tar.gz"
+                                  "https://example.org/demo.tar.gz" digest))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (parameterize ((current-output-port (open-output-string)))
+              (carry-verified-downloads! entries dest1
+                                         #:cache-directory cache
+                                         #:command-runner runner)
+              (assert-true (file-exists? (string-append cache "/demo.tar.gz"))
+                #:name "The verified archive stays in the build cache")
+              (assert-true (file-exists? (string-append dest1 "/demo.tar.gz"))
+                #:name "The first medium gets the downloaded archive")
+              (set! calls '())
+              (carry-verified-downloads! entries dest2
+                                         #:cache-directory cache
+                                         #:command-runner runner)
+              (assert-equal #:expect '() #:got calls
+                #:name "A later build copies from the cache instead of downloading")
+              (assert-equal #:expect content
+                #:got (call-with-input-file (string-append dest2 "/demo.tar.gz")
+                        get-string-all)
+                #:name "and the medium carries the cached archive")))
+          (lambda () (remove-directory-tree base)))))
+    (test "A Cached Application Checkout Is Updated Instead of Cloned"
+      (let* ((base (make-temporary-directory "heks-vps-iso-app-cache"))
+             (upstream (string-append base "/upstream"))
+             (cache (string-append base "/apps"))
+             (dest1 (string-append base "/dest1"))
+             (dest2 (string-append base "/dest2"))
+             (calls '())
+             (runner (lambda (argv)
+                       (set! calls (cons argv calls))
+                       (rt:run-command argv))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p upstream)
+            (rt:run-command (list "git" "init" "-q" "-b" "trunk" upstream))
+            (core:write-file-atomic (string-append upstream "/one.txt") "one\n")
+            (rt:run-command (list "git" "-C" upstream "add" "one.txt"))
+            (rt:run-command (list "git" "-C" upstream
+                                  "-c" "user.name=Test"
+                                  "-c" "user.email=test@example.org"
+                                  "-c" "commit.gpgsign=false"
+                                  "commit" "-q" "-m" "one"))
+            (parameterize ((current-output-port (open-output-string))
+                           (current-error-port (open-output-string)))
+              (assert-equal #:expect 1
+                #:got (carry-app-checkouts!
+                       (list (cons "demo" upstream))
+                       dest1 #:cache-directory cache #:work base
+                       #:command-runner runner)
+                #:name "The first build clones the checkout into the cache")
+              (assert-true (file-exists? (string-append cache "/demo/.git/HEAD"))
+                #:name "The cached checkout is a git repository")
+              (let-values (((code listing)
+                            (rt:run-capture
+                             (list "tar" "-tzf"
+                                   (string-append dest1 "/demo.tar.gz")))))
+                (assert-true (and (zero? code) (contains? listing "one.txt"))
+                  #:name "The medium carries the checkout's files"))
+              ;; A new commit upstream; the second build updates the cache.
+              (core:write-file-atomic (string-append upstream "/two.txt") "two\n")
+              (rt:run-command (list "git" "-C" upstream "add" "two.txt"))
+              (rt:run-command (list "git" "-C" upstream
+                                    "-c" "user.name=Test"
+                                    "-c" "user.email=test@example.org"
+                                    "-c" "commit.gpgsign=false"
+                                    "commit" "-q" "-m" "two"))
+              (set! calls '())
+              (assert-equal #:expect 1
+                #:got (carry-app-checkouts!
+                       (list (cons "demo" upstream))
+                       dest2 #:cache-directory cache #:work base
+                       #:command-runner runner)
+                #:name "The second build updates the cached checkout")
+              (assert-equal #:expect 0
+                #:got (length (filter (lambda (argv)
+                                        (and (member "clone" argv) #t))
+                                      calls))
+                #:name "and does not clone the repository again")
+              (assert-true
+                (if (find (lambda (argv) (and (member "fetch" argv) #t)) calls)
+                    #t #f)
+                #:name "It fetches the commit the remote answers with")
+              (let-values (((code listing)
+                            (rt:run-capture
+                             (list "tar" "-tzf"
+                                   (string-append dest2 "/demo.tar.gz")))))
+                (assert-true (and (zero? code) (contains? listing "two.txt"))
+                  #:name "The second medium carries the new commit's files"))))
+          (lambda () (remove-directory-tree base)))))
+    (test "The Offline Repository Cache Reuses Packages Across Builds"
+      (let* ((base (make-temporary-directory "heks-vps-iso-xbps-cache"))
+             (cache (string-append base "/cache"))
+             (dest1 (string-append base "/include1"))
+             (dest2 (string-append base "/include2"))
+             (work (string-append base "/work"))
+             (keys (string-append base "/keys"))
+             (calls '())
+             (runner (lambda (argv)
+                       (set! calls (cons argv calls))
+                       (cond
+                        ((string=? (basename (car argv)) "xbps-install")
+                         (let ((repo (cadr (member "-c" argv))))
+                           (core:mkdir-p repo)
+                           (core:write-file-atomic
+                            (string-append repo "/demo-1_1.x86_64.xbps")
+                            "pkg\n"))
+                         0)
+                        ((string=? (basename (car argv)) "xbps-rindex")
+                         (when (member "-a" argv)
+                           (core:write-file-atomic
+                            (string-append (dirname (list-ref argv 2))
+                                           "/x86_64-repodata")
+                            "index\n"))
+                         0)
+                        (else 0)))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p keys)
+            (core:write-file-atomic (string-append keys "/void.pub") "key\n")
+            (parameterize ((current-output-port (open-output-string))
+                           (current-error-port (open-output-string))
+                           (set:proprietary-packages '()))
+              (assert-equal #:expect 1
+                #:got (carry-xbps-repository!
+                       #:destination dest1 #:work work
+                       #:cache-directory cache
+                       #:repository "https://repo.example/current"
+                       #:kernel-package "linux"
+                       #:keys-directory keys
+                       #:xbps-install "xbps-install"
+                       #:xbps-rindex "xbps-rindex"
+                       #:command-runner runner)
+                #:name "The closure is resolved into the cache")
+              (assert-true
+                (file-exists? (string-append cache "/demo-1_1.x86_64.xbps"))
+                #:name "The package stays in the build cache")
+              (assert-true (file-exists? (string-append dest1 "/demo-1_1.x86_64.xbps"))
+                #:name "The medium's include tree is filled from the cache")
+              (assert-true (file-exists? (string-append dest1 "/x86_64-repodata"))
+                #:name "and carries the repository index")
+              (let ((install (find (lambda (argv)
+                                     (string=? (basename (car argv))
+                                               "xbps-install"))
+                                   calls)))
+                (assert-equal #:expect cache
+                  #:got (cadr (member "-c" install))
+                  #:name "xbps-install is pointed at the persistent cache"))
+              (assert-true
+                (if (find (lambda (argv)
+                            (and (string=? (basename (car argv)) "xbps-rindex")
+                                 (member "-r" argv)))
+                          calls)
+                    #t #f)
+                #:name "Versions the repository moved past are pruned")
+              (set! calls '())
+              (assert-equal #:expect 1
+                #:got (carry-xbps-repository!
+                       #:destination dest2 #:work work
+                       #:cache-directory cache
+                       #:repository "https://repo.example/current"
+                       #:kernel-package "linux"
+                       #:keys-directory keys
+                       #:xbps-install "xbps-install"
+                       #:xbps-rindex "xbps-rindex"
+                       #:command-runner runner)
+                #:name "A second build resolves the closure against the same cache")
+              (assert-true
+                (file-exists? (string-append dest2 "/demo-1_1.x86_64.xbps"))
+                #:name "and its own include tree is filled from it")))
           (lambda () (remove-directory-tree base)))))))
 
 (define (spec)

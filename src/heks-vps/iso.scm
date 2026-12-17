@@ -420,7 +420,7 @@ Each counts as one entry when it is there."
             (cons (cons 'help #t) options))
            ((member argument '("--output" "-o" "--disk" "--repository" "-r"
                                "--ssh-key" "--after" "--work-dir"
-                               "--guix-archive"))
+                               "--cache-dir" "--guix-archive"))
             (if (null? more)
                 (format #f "missing value for ~a" argument)
                 (let* ((key (case (string->symbol argument)
@@ -430,6 +430,7 @@ Each counts as one entry when it is there."
                               ((--ssh-key) 'ssh-key)
                               ((--after) 'after)
                               ((--work-dir) 'work-dir)
+                              ((--cache-dir) 'cache-dir)
                               ((--guix-archive) 'guix-archive)
                               (else (string->symbol argument))))
                        (value (car more)))
@@ -453,6 +454,8 @@ Each counts as one entry when it is there."
             (loop more (cons (cons 'ssh-key (string-drop argument 10)) options)))
            ((string-prefix? "--work-dir=" argument)
             (loop more (cons (cons 'work-dir (string-drop argument 11)) options)))
+           ((string-prefix? "--cache-dir=" argument)
+            (loop more (cons (cons 'cache-dir (string-drop argument 12)) options)))
            ((string-prefix? "--guix-archive=" argument)
             (loop more (cons (cons 'guix-archive (string-drop argument 15)) options)))
            (else
@@ -476,9 +479,10 @@ Each counts as one entry when it is there."
 
 ARCHIVE is the file the caller already has - `--guix-archive' or the
 `guix-archive' setting - and it is used as it is.  Without one, the pinned
-release is downloaded into WORK: a build has the network for void-mklive and
-for XBPS, and asking for a 130 MiB download by hand before every build is the
-step this removes.
+release is downloaded into WORK - the build cache, so a build after the first
+only verifies the archive it already has - because a build has the network for
+void-mklive and for XBPS, and asking for a 130 MiB download by hand before
+every build is the step this removes.
 
 The download is a thing a person watches for minutes, so it says where it is
 going and lets curl draw its own progress, and it is a thing a connection can
@@ -606,9 +610,30 @@ care which list named a package."
            (system-packages))
    string=?))
 
+(define (sync-repository! source destination command-runner)
+  "Copy the repository SOURCE into DESTINATION, linking files when it can.
+
+The offline repository is kept in the build cache between builds and the medium
+needs it under its own include tree: a hard link is the same bytes with no
+copy, and a destination on another filesystem (or one that cannot be linked)
+gets a copy instead."
+  (rt:rm-rf destination)
+  (rt:mkdir-p destination)
+  (for-each
+   (lambda (entry)
+     (let* ((name (cdr entry))
+            (from (join-path source name))
+            (to (join-path destination name)))
+       (catch #t
+         (lambda () (link from to))
+         (lambda args (rt:copy-file-mode from to #o644)))))
+   (core:regular-file-entries source))
+  (values))
+
 (define* (carry-xbps-repository! #:key
                                  (destination "/heks-vps/xbps")
                                  (work "/tmp/heks-vps-iso")
+                                 (cache-directory #f)
                                  (repository (set:iso-repository))
                                  (kernel-package (set:kernel-package))
                                  (proprietary (set:proprietary-packages))
@@ -624,19 +649,24 @@ The closure is resolved for an empty root - `xbps-install -r' on a fresh
 directory - so it is the set a machine starts from and not whatever the build
 host happens to have installed.  `-D' downloads without installing, `-i'
 keeps the build host's own repositories out of it, `-c' puts every downloaded
-`.xbps' into DESTINATION and `xbps-rindex -a' indexes that directory as a
-local repository (`<arch>-repodata').  The build host's XBPS keys are copied
-into the empty root first, so the repository's signature is verified instead
-of the run stopping at a key-import prompt.
+`.xbps' into the repository directory and `xbps-rindex -a' indexes that
+directory as a local repository (`<arch>-repodata').  The build host's XBPS
+keys are copied into the empty root first, so the repository's signature is
+verified instead of the run stopping at a key-import prompt.
 
 A transaction that fails is tried again, up to ATTEMPTS times, each time from
-a fresh index and an empty destination.  Void's rolling repository moves
-several times a day and a CDN edge can serve an index whose packages are not
-all in its pool yet: the run then reports `failed to download <pkg> signature
-... Not Found' and exits, and one retry resolves the newer closure.  What is
-never retried is a repository the keys do not match or no network at all - the
-sentence the last failure raises says which repository it was and that the
-mirror may be behind.
+a fresh index.  Void's rolling repository moves several times a day and a CDN
+edge can serve an index whose packages are not all in its pool yet: the run
+then reports `failed to download <pkg> signature ... Not Found' and exits, and
+one retry resolves the newer closure.  What is never retried is a repository
+the keys do not match or no network at all - the sentence the last failure
+raises says which repository it was and that the mirror may be behind.
+
+With CACHE-DIRECTORY the repository itself lives there between builds: the
+packages an earlier build downloaded are `-c' `xbps-install''s cache, so a
+later build downloads only the versions that changed, versions the repository
+has moved past are dropped by `xbps-rindex -r', and the medium's include tree
+is filled from the cache (hard-linked when the two are on one filesystem).
 
 With nonfree packages asked for (`proprietary-packages'), the nonfree
 repository is added beside the configured one.  Returns the number of
@@ -651,25 +681,31 @@ Void."
     (unless (and install rindex)
       (error "iso build: xbps-install and xbps-rindex are needed to carry an offline repository; build the medium on a Void host"))
     (let* ((root (join-path work "xbps-root"))
+           (cached? (and cache-directory #t))
+           (repo (if cached? cache-directory destination))
            (packages (offline-target-packages kernel-package)))
       (define (fresh-root!)
-        "Lay down the empty root the closure is resolved against, and DESTINATION."
+        "Lay down the empty root the closure is resolved against, and REPO."
         (rt:rm-rf root)
         (rt:mkdir-p (join-path root "var/db/xbps"))
-        (rt:rm-rf destination)
-        (rt:mkdir-p destination)
+        (unless cached?
+          (rt:rm-rf repo))
+        (rt:mkdir-p repo)
         (rt:copy-tree keys-directory (join-path root "var/db/xbps/keys")))
       (if (not (core:directory? keys-directory))
           (error (format #f "iso build: no XBPS repository keys at ~a; run `xbps-install -S' once on the build host so the repository it downloads from can be verified" keys-directory)))
       (format port "heks-vps: downloading the target's package closure (~a package(s) named)~%"
               (length packages))
+      (when cached?
+        (format port "heks-vps: reusing the packages already in ~a; only what changed is downloaded~%"
+                repo))
       (force-output port)
       (let resolve ((attempt 1))
         (fresh-root!)
         (let ((status
                (command-runner
                 (append (list install "-S" "-y" "-D" "-i"
-                              "-r" root "-c" destination
+                              "-r" root "-c" repo
                               "-R" repository)
                         (if (null? proprietary)
                             '()
@@ -691,26 +727,35 @@ Void."
                            repository status attempts))))))
       (let* ((files (filter (lambda (name) (string-suffix? ".xbps" name))
                             (catch #t
-                              (lambda () (scandir destination))
+                              (lambda () (scandir repo))
                               (lambda args '()))))
              (index-status (if (null? files)
                                1
                                (command-runner
                                 (append (list rindex "-a")
                                         (map (lambda (name)
-                                               (join-path destination name))
+                                               (join-path repo name))
                                              files))))))
         (unless (and (pair? files) (zero? index-status))
           (error "iso build: could not index the offline repository" (length files)))
+        (when cached?
+          ;; A rolling repository has moved to newer versions: drop the ones no
+          ;; package index asks for any more so the cache neither grows without
+          ;; end nor carries two versions of a package on the medium.
+          (command-runner (list rindex "-r" repo)))
         (unless (any (lambda (name) (string-suffix? "-repodata" name))
-                     (scandir destination))
-          (error "iso build: the offline repository has no repodata" destination))
+                     (scandir repo))
+          (error "iso build: the offline repository has no repodata" repo))
+        (when cached?
+          (sync-repository! repo destination command-runner))
         (format port "heks-vps: carried the target's package closure as a local repository in ~a~%"
                 destination)
         (length files)))))
 
 (define* (carry-verified-downloads! entries destination-directory
-                                    #:key (command-runner rt:run-command)
+                                    #:key
+                                    (cache-directory #f)
+                                    (command-runner rt:run-command)
                                     (port (current-output-port)))
   "Download ENTRIES into DESTINATION-DIRECTORY, each verified by its SHA-256.
 
@@ -719,51 +764,67 @@ matches is kept; anything else is downloaded to FILENAME.part (resumable, with
 curl's progress bar and the same stall guard as the Guix archive) and renamed
 into place only after its digest matched.  The digest is what makes a release
 archive from GitHub or a CDN trusted for content, as it is when the install
-job fetches one itself.  Returns the number of entries."
-  (rt:mkdir-p destination-directory)
-  (for-each
-   (lambda (entry)
-     (let* ((name (car entry))
-            (filename (cadr entry))
-            (url (caddr entry))
-            (digest (string-downcase (cadddr entry)))
-            (path (join-path destination-directory filename))
-            (partial (string-append path ".part")))
-       (if (and (file-exists? path)
-                (equal? (rt:sha256-of-file path) digest))
-           (begin
-             (format port "heks-vps: carrying ~a from ~a~%" name path)
-             (force-output port))
-           (begin
-             (format port "heks-vps: downloading ~a from ~a~%" name url)
-             (force-output port)
-             (let ((status (command-runner
-                            (list "curl" "--fail" "--location" "--show-error"
-                                  "--progress-bar"
-                                  "--connect-timeout" "30"
-                                  "--speed-limit" "1024" "--speed-time" "60"
-                                  "--retry" "3" "--retry-delay" "5"
-                                  "--continue-at" "-"
-                                  "--output" partial
-                                  url))))
-               (unless (zero? status)
-                 (error (format #f "iso build: cannot download ~a from ~a (curl exit ~a); the partial file is kept at ~a"
-                                name url status partial)
-                        status))
-               (let ((actual (rt:sha256-of-file partial)))
-                 (unless (equal? actual digest)
-                   (catch #t (lambda () (delete-file partial)) (lambda args #f))
-                   (error (format #f "iso build: ~a does not match the pinned digest (sha256 ~a)"
-                                  name actual)
-                          actual digest)))
-               (when (file-exists? path)
-                 (catch #t (lambda () (delete-file path)) (lambda args #f)))
-               (rename-file partial path))))))
-   entries)
-  (length entries))
+job fetches one itself.
+
+With CACHE-DIRECTORY the verified archives live there between builds and are
+copied into DESTINATION-DIRECTORY from it: a build whose cache already holds a
+release fetches nothing, and a fresh work directory costs a copy rather than
+the download.  The digest is checked either way.  Returns the number of
+entries."
+  (let ((cache (or cache-directory destination-directory)))
+    (rt:mkdir-p destination-directory)
+    (rt:mkdir-p cache)
+    (for-each
+     (lambda (entry)
+       (let* ((name (car entry))
+              (filename (cadr entry))
+              (url (caddr entry))
+              (digest (string-downcase (cadddr entry)))
+              (cached (join-path cache filename))
+              (path (join-path destination-directory filename))
+              (partial (string-append cached ".part")))
+         (define (deliver!)
+           "Copy the verified archive into the medium's include tree."
+           (unless (string=? cached path)
+             (rt:copy-file-mode cached path #o644)))
+         (if (and (file-exists? cached)
+                  (equal? (rt:sha256-of-file cached) digest))
+             (begin
+               (deliver!)
+               (format port "heks-vps: carrying ~a from ~a~%" name path)
+               (force-output port))
+             (begin
+               (format port "heks-vps: downloading ~a from ~a~%" name url)
+               (force-output port)
+               (let ((status (command-runner
+                              (list "curl" "--fail" "--location" "--show-error"
+                                    "--progress-bar"
+                                    "--connect-timeout" "30"
+                                    "--speed-limit" "1024" "--speed-time" "60"
+                                    "--retry" "3" "--retry-delay" "5"
+                                    "--continue-at" "-"
+                                    "--output" partial
+                                    url))))
+                 (unless (zero? status)
+                   (error (format #f "iso build: cannot download ~a from ~a (curl exit ~a); the partial file is kept at ~a"
+                                  name url status partial)
+                          status))
+                 (let ((actual (rt:sha256-of-file partial)))
+                   (unless (equal? actual digest)
+                     (catch #t (lambda () (delete-file partial)) (lambda args #f))
+                     (error (format #f "iso build: ~a does not match the pinned digest (sha256 ~a)"
+                                    name actual)
+                            actual digest)))
+                 (when (file-exists? cached)
+                   (catch #t (lambda () (delete-file cached)) (lambda args #f)))
+                 (rename-file partial cached)
+                 (deliver!))))))
+     entries)
+    (length entries)))
 
 (define* (carry-app-checkouts! repositories destination #:key
                                 (work "/tmp/heks-vps-iso")
+                                (cache-directory #f)
                                 (command-runner rt:run-command)
                                 (port (current-output-port)))
   "Carry each application checkout as a tarball in DESTINATION.
@@ -772,8 +833,16 @@ Each tarball is a shallow clone with its `.git' - the files and the commit,
 not the history - which the target's `apps clone' unpacks instead of cloning.
 A checkout that cannot be cloned or archived is reported and skipped: the
 install's own clone step is non-fatal for the same reason, and a medium that
-is missing one application is still a medium.  Returns the number carried."
+is missing one application is still a medium.  Returns the number carried.
+
+With CACHE-DIRECTORY each repository is a shallow checkout kept there between
+builds: a build after the first updates that checkout to the commit the remote
+answers with (`git fetch --depth 1') instead of cloning the repository again,
+so only what changed travels.  The tarball is still made from the checkout, and
+a checkout that cannot be fetched is reported and skipped like a clone that
+failed."
   (rt:mkdir-p destination)
+  (when cache-directory (rt:mkdir-p cache-directory))
   (let loop ((rest repositories) (carried 0) (failed 0))
     (if (null? rest)
         (begin
@@ -786,36 +855,78 @@ is missing one application is still a medium.  Returns the number carried."
         (let* ((name (caar rest))
                (url (cdar rest))
                (tarball (join-path destination (string-append name ".tar.gz")))
-               (checkout (join-path work "apps" name)))
-          (rt:rm-rf checkout)
-          (rt:mkdir-p (dirname checkout))
-          (let ((clone-status (command-runner
-                               (rt:git-clone-argv url checkout #:depth 1))))
-            (if (not (zero? clone-status))
-                (begin
-                  (format (current-error-port)
-                          "heks-vps: could not clone ~a from ~a (exit ~a); not carried~%"
-                          name url clone-status)
-                  (rt:rm-rf checkout)
-                  (loop (cdr rest) carried (+ failed 1)))
-                (let ((tar-status (command-runner
-                                   (list "tar" "-czf" tarball "-C" checkout "."))))
-                  (rt:rm-rf checkout)
-                  (if (zero? tar-status)
-                      (loop (cdr rest) (+ carried 1) failed)
-                      (begin
-                        (format (current-error-port)
-                                "heks-vps: could not archive ~a (exit ~a); not carried~%"
-                                name tar-status)
-                        (catch #t
-                          (lambda ()
-                            (when (file-exists? tarball) (delete-file tarball)))
-                          (lambda args #f))
-                        (loop (cdr rest) carried (+ failed 1)))))))))))
+               (cached? (and cache-directory #t))
+               (checkout (if cached?
+                             (join-path cache-directory name)
+                             (join-path work "apps" name)))
+               (clone-failed
+                (if (and cached?
+                         (core:directory? (string-append checkout "/.git")))
+                    ;; Already a checkout: point it at the URL this tree names
+                    ;; and bring it to the commit the remote answers with.  The
+                    ;; cached clone is this build's own, so git may read it as
+                    ;; root without the safe.directory refusal.
+                    (let* ((safe (list "git" "-c" "safe.directory=*" "-C" checkout))
+                           (set-url (command-runner
+                                     (append safe (list "remote" "set-url"
+                                                        "origin" url))))
+                           (fetch (if (zero? set-url)
+                                      (command-runner
+                                       (append
+                                        (list "git"
+                                              "-c" "http.lowSpeedLimit=1000"
+                                              "-c" "http.lowSpeedTime=60"
+                                              "-c" "safe.directory=*"
+                                              "-C" checkout)
+                                        (list "fetch" "--depth" "1" "origin"
+                                              "HEAD")))
+                                      1))
+                           (reset (if (zero? fetch)
+                                      (command-runner
+                                       (append safe (list "reset" "--hard"
+                                                          "FETCH_HEAD")))
+                                      1)))
+                      (if (zero? reset)
+                          (begin
+                            (command-runner (append safe (list "clean" "-fdx")))
+                            #f)
+                          reset))
+                    (begin
+                      (rt:rm-rf checkout)
+                      (rt:mkdir-p (dirname checkout))
+                      (let ((clone-status
+                             (command-runner
+                              (rt:git-clone-argv url checkout #:depth 1))))
+                        (if (zero? clone-status)
+                            #f
+                            (begin
+                              (rt:rm-rf checkout)
+                              clone-status)))))))
+          (if clone-failed
+              (begin
+                (format (current-error-port)
+                        "heks-vps: could not clone ~a from ~a (exit ~a); not carried~%"
+                        name url clone-failed)
+                (loop (cdr rest) carried (+ failed 1)))
+              (let ((tar-status (command-runner
+                                 (list "tar" "-czf" tarball "-C" checkout "."))))
+                (unless cached? (rt:rm-rf checkout))
+                (if (zero? tar-status)
+                    (loop (cdr rest) (+ carried 1) failed)
+                    (begin
+                      (format (current-error-port)
+                              "heks-vps: could not archive ~a (exit ~a); not carried~%"
+                              name tar-status)
+                      (catch #t
+                        (lambda ()
+                          (when (file-exists? tarball) (delete-file tarball)))
+                        (lambda args #f))
+                      (loop (cdr rest) carried (+ failed 1))))))))))
 
 (define* (carry-offline-payload! #:key
                                  (include "/tmp/heks-vps-iso/include")
                                  (work "/tmp/heks-vps-iso")
+                                 (cache-directory #f)
                                  (repository (set:iso-repository))
                                  (kernel-package (set:kernel-package))
                                  (command-runner rt:run-command)
@@ -825,27 +936,37 @@ is missing one application is still a medium.  Returns the number carried."
 Writes, under <include>/heks-vps/: `xbps' (the local repository),
 `tools' and `monitoring' (the pinned release archives) and `apps' (the
 checkout tarballs).  Returns 0; a failure to carry something is an error
-except for an application checkout, which is reported and skipped."
-  (let ((base (join-path include "heks-vps")))
+except for an application checkout, which is reported and skipped.
+
+With CACHE-DIRECTORY what each of those carries comes from its own directory
+under the build cache (`xbps', `downloads', `apps') when it is already there,
+so only what changed is fetched from the network."
+  (let ((base (join-path include "heks-vps"))
+        (cache (lambda (name)
+                 (and cache-directory (join-path cache-directory name)))))
     (rt:mkdir-p base)
     (carry-xbps-repository!
      #:destination (join-path base "xbps")
      #:work work
+     #:cache-directory (cache "xbps")
      #:repository repository
      #:kernel-package kernel-package
      #:command-runner command-runner
      #:port port)
     (carry-verified-downloads! (collection-tool-archive-entries)
                                (join-path base "tools")
+                               #:cache-directory (cache "downloads")
                                #:command-runner command-runner
                                #:port port)
     (carry-verified-downloads! (monitoring-archive-entries)
                                (join-path base "monitoring")
+                               #:cache-directory (cache "downloads")
                                #:command-runner command-runner
                                #:port port)
     (carry-app-checkouts! (set:application-repositories)
                           (join-path base "apps")
                           #:work work
+                          #:cache-directory (cache "apps")
                           #:command-runner command-runner
                           #:port port)
     (format port "heks-vps: the medium carries what the install needs; provisioning it needs no network~%")
@@ -861,7 +982,7 @@ except for an application checkout, which is reported and skipped."
   (let ((parsed (parse-iso-build-options arguments)))
     (cond
      ((and (list? parsed) (assoc 'help parsed))
-      (display "Usage: heks-vps iso build [OPTIONS]\n\nWith no options the build takes its disk, after-action, repository and SSH\nkeys from config.scm (iso-target-disk, iso-after-action, iso-repository,\niso-ssh-key-files), so `sudo maak iso-build' needs nothing after it.\n\n  -o, --output FILE       ISO output path (default dist/heks-vps-<version>.iso,\n                          the version being `git describe --tags --dirty')\n      --disk DEVICE       target disk on the new machine (default auto)\n      --repository URL    Void XBPS repository\n      --ssh-key FILE      add a public key file for root and the admin user,\n                          beside the keys in iso-ssh-key-files\n      --after ACTION      reboot, poweroff or none (default reboot)\n      --work-dir DIR      keep build files under DIR\n      --guix-archive FILE carry this Guix binary archive instead of downloading\n                          the pinned release (only with `enable-guix?')\n"
+      (display "Usage: heks-vps iso build [OPTIONS]\n\nWith no options the build takes its disk, after-action, repository and SSH\nkeys from config.scm (iso-target-disk, iso-after-action, iso-repository,\niso-ssh-key-files), so `sudo maak iso-build' needs nothing after it.\n\n  -o, --output FILE       ISO output path (default dist/heks-vps-<version>.iso,\n                          the version being `git describe --tags --dirty')\n      --disk DEVICE       target disk on the new machine (default auto)\n      --repository URL    Void XBPS repository\n      --ssh-key FILE      add a public key file for root and the admin user,\n                          beside the keys in iso-ssh-key-files\n      --after ACTION      reboot, poweroff or none (default reboot)\n      --work-dir DIR      keep build files under DIR\n      --cache-dir DIR     keep what builds reuse (void-mklive's XBPS caches, the\n                          Guix archive, release archives, application checkouts\n                          and the offline repository) under DIR\n                          (default: iso-cache-directory)\n      --guix-archive FILE carry this Guix binary archive instead of downloading\n                          the pinned release (only with `enable-guix?')\n"
                port)
       0)
      ((string? parsed)
@@ -893,9 +1014,16 @@ except for an application checkout, which is reported and skipped."
                  (work (if (string-prefix? "/" work-option)
                            work-option
                            (join-path (getcwd) work-option)))
+                 (cache-option (option-ref parsed 'cache-dir #f))
+                 (cache-root
+                  (if cache-option
+                      (if (string-prefix? "/" cache-option)
+                          cache-option
+                          (join-path (getcwd) cache-option))
+                      (set:iso-cache-directory)))
                  (include (join-path work "include"))
-                 (cache (join-path work "cache"))
-                 (host-cache (join-path work "host-cache"))
+                 (cache (join-path cache-root "cache"))
+                 (host-cache (join-path cache-root "host-cache"))
                  (mklive-dir (join-path work "mklive"))
                  (output-path (if (string-prefix? "/" output)
                                   output
@@ -909,9 +1037,10 @@ except for an application checkout, which is reported and skipped."
                 (begin
                   (rt:mkdir-p (dirname output-path))
                   (rt:mkdir-p work)
+                  (rt:mkdir-p cache-root)
                   (let* ((guix-archive (carry-guix-archive!
                                         #:archive guix-file
-                                        #:work work
+                                        #:work cache-root
                                         #:command-runner command-runner
                                         #:port port))
                          (count (render-iso include
@@ -922,11 +1051,13 @@ except for an application checkout, which is reported and skipped."
                                            #:guix-archive guix-archive)))
                     (format port "heks-vps: rendered ~a ISO include entries under ~a~%"
                             count include)
+                    (format port "heks-vps: build cache is ~a~%" cache-root)
                     (when (set:iso-offline?)
                       (format port "heks-vps: carrying the offline payload (packages, tools, monitoring, application checkouts)~%")
                       (force-output port)
                       (carry-offline-payload! #:include include
                                               #:work work
+                                              #:cache-directory cache-root
                                               #:repository repository
                                               #:kernel-package (set:kernel-package)
                                               #:command-runner command-runner
