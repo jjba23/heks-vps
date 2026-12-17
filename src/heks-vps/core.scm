@@ -655,7 +655,12 @@ it knows the clone root."
   ;; literal cannot resolve to ::1 first on a host that listens on 127.0.0.1
   ;; only.  User and password are the image's own defaults
   ;; (`postgres'/`postgres_password', the pair the cluster has).
-  ("symbanta" "SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/app_db")
+  ("symbanta" "SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/app_db"
+   ;; Spring Boot binds 0.0.0.0 unless told otherwise; the container shares
+   ;; the host's network namespace, so that would be a listener the firewall
+   ;; is the only thing keeping shut.  `server.address' puts it on loopback
+   ;; with the rest of the stack.
+   "SERVER_ADDRESS=127.0.0.1")
     ("byggsteg" "BYGGSTEG_CONTAINER_RUNTIME=podman"
      "BYGGSTEG_CONTAINER_USER="
      "BYGGSTEG_ENV=/etc/byggsteg/env.scm"
