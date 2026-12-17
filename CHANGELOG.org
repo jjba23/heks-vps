@@ -4,6 +4,14 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.21.5 — 2026-12-17
+- *Containers stop when they are told to, the CVE feed has a second URL, and a disabled daemon's vhost leaves with it.*  Found by walking the first host's services, vhosts and cron jobs after the restore.
+  - *`sv restart` timed out on every containerised daemon.*  The application is PID 1 inside the container, and the kernel delivers a signal without a handler to PID 1 only - SIGTERM was ignored, `podman run` never exited, and the hourly `restart-app-daemons` logged `timeout: run: wikimusic-daemon ... got TERM` and `restart wikimusic-daemon: exit 1` for a service that had not come back.  Every `podman run` this tree writes now carries `--init` (Void's `catatonit`, added to the package list), catatonit being PID 1 that forwards the signal and reaps the zombies; measured on the host, two seconds from TERM to the client exiting with `--init` and never without.  `podman-run-options` is the one place the shared options live, and `restart-services` gives `sv` thirty seconds (`sv -w 30`) instead of seven, which is short for a container closing its database.
+  - *The daily audit could not reach the CISA catalogue from a VPS.*  cisa.gov's CDN answers a datacenter address with `403 Access Denied`, so the audit wrote `heks_vps_cve_feed_up 0` every day; `kev-feed-urls` now tries CISA's own feed first and CISA's `kev-data` copy on GitHub second, `fetch-feed` keeps the first that answers and logs each failure with the URL it came from.
+  - *`ggg.jointhefreeworld.org` is out of `nginx-sites`.*  Its vhost proxied to the ggg-daemon that `disabled-app-daemons` takes off this host and answered 502 to every request; the comment in `config.scm` says so and explains why `sift.jointhefreeworld.org` stays (the tree keeps its certificate ready before its vhost exists).
+  - docs: the audit's two feeds, `--init`/`catatonit` and the `env -C` the cron jobs need in `docs/operations.org`, the `nginx-sites` note in `docs/configuration.org`.
+  - tests: `podman-run-options` carries `--init`, `--network=host` and the right account per container shape; catatonit is in the package list; `fetch-feed` falls back to the mirror and reports when nothing answers; `restart-services` passes `sv -w 30`.
+
 * v3.21.4 — 2026-12-17
 - *The job that waits for the Storage Box now says so in its log.*  ~run-postgresql-service~ opened ~/var/log/heks-vps/postgresql.log~ only after the mount wait, so a host whose CIFS mount was not there yet had no log at all - runsv restarted the waiting script every three minutes and the line the documentation promises (`is not mounted after 180 seconds; not starting ...') went to a service with no log behind it.  The redirect is the first thing the script does now.
 

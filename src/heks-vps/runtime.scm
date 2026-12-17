@@ -44,6 +44,7 @@
                find-in-path)
   #:export (wait->exit
             run-capture
+            podman-run-options
             with-quiet-stderr
             with-quiet-stdout
             capture-lines
@@ -469,6 +470,29 @@ directory, with the same origin, that a clone would have left."
                (else (cons (format #f "~s" entry) ""))))
        assignments))
 
+(define* (podman-run-options container-name #:key (userns? #f) (user #f))
+  "Return the `podman run' options every container of this tree shares.
+
+`--init' runs catatonit as PID 1 inside the container.  Without it the
+application *is* PID 1, and the kernel delivers a signal without a handler to
+PID 1 only: SIGTERM was ignored, `podman run' never exited, and the hourly
+`restart-app-daemons' reported `timeout: run: wikimusic-daemon ... got TERM'
+and `restart wikimusic-daemon: exit 1' for a service that never restarted.
+catatonit forwards the signal to the child and reaps the zombies; measured on
+the host, TERM to the client exited in two seconds with `--init' and never
+without it.  The behaviour needs the catatonit package, which is why
+`(heks-vps packages)' installs it.
+
+`--network=host' is what keeps every listener on the loopback address nginx
+proxies to; `--rm' with `--replace' makes the run script idempotent: a
+container left over from a run script that was killed is replaced, not
+refused."
+  (append (list "podman" "run" "--rm" "--replace" "--init"
+                "--name" container-name)
+          (if userns? (list "--userns=keep-id") '())
+          (if user (list "--user" user) '())
+          (list "--network=host")))
+
 (define (user-group-spec user)
   "Return \"USER:GROUP\" for USER, both by name.
 
@@ -840,11 +864,8 @@ times."
                            mounts
                            (list socket-dir))))
                  (argv (append
-                        (list "podman" "run" "--rm" "--replace"
-                              "--name" container-name
-                              "--userns=keep-id"
-                              "--network=host"
-                              "--tmpfs" "/tmp:rw,mode=1777")
+                        (podman-run-options container-name #:userns? #t)
+                        (list "--tmpfs" "/tmp:rw,mode=1777")
                         ;; DOCKER_HOST is what a job's container client
                         ;; and testcontainers read; CONTAINER_HOST is
                         ;; what the Podman client reads.  Both name the
@@ -1099,12 +1120,10 @@ rather than exiting into a runit restart every second."
               (sleep wait-seconds)
               (wait)))
           (let* ((argv (append
-                        (list "podman" "run" "--rm" "--replace"
-                              "--name" container-name
-                              "--userns=keep-id"
-                              "--network=host"
-                              "--user" (format #f "~a:~a" uid gid)
-                              "--tmpfs" "/tmp:rw,mode=1777"
+                        (podman-run-options container-name
+                                            #:userns? #t
+                                            #:user (format #f "~a:~a" uid gid))
+                        (list "--tmpfs" "/tmp:rw,mode=1777"
                               "--env-file" env-file
                               "--volume" "/etc/passwd:/etc/passwd:ro"
                               "--volume" "/etc/group:/etc/group:ro")
@@ -1531,7 +1550,12 @@ whole list, on a machine just installed that has not booted yet - makes
      (for-each
       (lambda (service)
         (let* ((name (if (string? service) service (format #f "~a" service)))
-               (status (run-command (list "sv" "restart" name))))
+               ;; `-w 30`: `sv restart` gives up after seven seconds, and a
+               ;; containerised daemon that is still closing its database -
+               ;; or a container runtime that was slow to stop it - made the
+               ;; hourly restart report `exit 1' for a service that did come
+               ;; back.  The default is short enough to be a false failure.
+               (status (run-command (list "sv" "-w" "30" "restart" name))))
           (format #t "restart ~a: exit ~a~%" name status)))
       services)
      0)))

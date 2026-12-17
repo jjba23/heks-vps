@@ -177,6 +177,13 @@
 ;; Every domain that gets a vhost and a Let's Encrypt certificate.  A
 ;; `:www' suffix adds the `www.' alias to the certificate and redirects
 ;; it to the bare domain.
+;; ~ggg.jointhefreeworld.org~ is not here: its vhost proxies to the ggg-daemon
+;; that `disabled-app-daemons' below takes off this host, and a vhost for a
+;; daemon the host does not run answers 502 to every visitor.  A host that
+;; turns Guix on adds the daemon back and the name with it.
+;; ~sift.jointhefreeworld.org~ stays: it is the one name this tree keeps a
+;; certificate for before its vhost exists (`nginx-server-blocks' renders no
+;; block for it yet), so the ACME challenge needs it in this list.
 (nginx-sites
  '("jointhefreeworld.org"
    "carvoeirowaterfun.com"
@@ -190,7 +197,6 @@
    "grafana.jointhefreeworld.org"
    "wikimusic.jointhefreeworld.org"
    "pingwing.jointhefreeworld.org"
-   "ggg.jointhefreeworld.org"
    "sift.jointhefreeworld.org"
    "wip-site.jointhefreeworld.org"
    "visus-aeternus.jointhefreeworld.org"

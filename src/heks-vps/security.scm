@@ -33,6 +33,7 @@
   #:use-module (heks-vps plan)
   #:use-module (heks-vps cve)
   #:export (audit-main
+            fetch-feed
             security-metrics-text
             security-entries))
 
@@ -149,16 +150,34 @@
               (if (null? exposed) 1 0)))
      "")))
 
+(define* (fetch-feed urls #:key (runner run-output))
+  "Return (STATUS . OUTPUT) of the first URL in URLS that answers.
+
+CISA's own site answers a VPS with `403 Access Denied' from its CDN, so the
+catalogue is tried at the mirror CISA publishes too; each failure is logged
+with the URL it came from, because a feed that never loads is a CVE check that
+never runs."
+  (let loop ((remaining urls) (last (cons 127 "")))
+    (if (null? remaining)
+        last
+        (let ((result (runner "curl" "-fsS" "--max-time" "90"
+                              (car remaining))))
+          (if (zero? (car result))
+              result
+              (begin
+                (log "security-audit: ~a did not answer (exit ~a): ~a~%"
+                     (car remaining) (car result)
+                     (string-trim-both (cdr result)))
+                (loop (cdr remaining) result)))))))
+
 (define* (audit-main #:key (port (current-output-port)))
   "Run the daily security audit and return its exit status."
   (setenv "SSL_CERT_FILE" "/etc/ssl/certs/ca-certificates.crt")
-  ;; `kev-feed-url' is a string in (heks-vps cve), not a procedure: calling it
-  ;; ended the daily audit in `Wrong type to apply' before it wrote anything.
-  (let* ((feed (run-output "curl" "-fsS" "--max-time" "90" kev-feed-url))
+  (let* ((feed (fetch-feed kev-feed-urls))
          (feed-up? (zero? (car feed)))
          (feed-text (if feed-up? (cdr feed) #f)))
     (unless feed-up?
-      (log "security-audit: could not fetch CISA's catalogue (exit ~a): ~a~%"
+      (log "security-audit: could not fetch CISA's catalogue from any feed (~a): ~a~%"
            (car feed) (cdr feed)))
     (let* ((pkg (run-output "xbps-query" "-l"))
            (packages (if (zero? (car pkg))

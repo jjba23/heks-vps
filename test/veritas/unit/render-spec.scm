@@ -1249,7 +1249,30 @@
                     #t #f)
           #:name "and does not carry it when `enable-nix?' is off")
         (assert-equal #:expect #f #:got (if (member "gcc" live) #t #f)
-          #:name "The live medium does not carry the development toolchain")))
+          #:name "The live medium does not carry the development toolchain")
+        ;; The container run scripts pass `--init'; podman needs catatonit for
+        ;; it and a host without the package cannot start a container at all.
+        (assert-true (if (member "catatonit" packages) #t #f)
+          #:name "catatonit is installed: `podman run --init' needs it")))
+    (test "The Container Run Options Ask for an Init"
+      ;; Without `--init' the application is PID 1 and SIGTERM is ignored, so
+      ;; the container never stops and `sv restart' times out every hour.
+      (let ((options (rt:podman-run-options "heks-vps-x" #:userns? #t))
+            (monitoring (rt:podman-run-options "heks-vps-y" #:userns? #t
+                                               #:user "1000:100")))
+        (for-each
+         (lambda (needed)
+           (assert-true (if (member needed options) #t #f)
+             #:name (format #f "The run options carry ~a" needed)))
+         '("podman" "run" "--rm" "--replace" "--init" "--name"
+           "--userns=keep-id" "--network=host"))
+        (assert-true (if (member "--init" monitoring) #t #f)
+          #:name "The monitoring containers get an init too")
+        (assert-true (if (member "1000:100" monitoring) #t #f)
+          #:name "and their own uid:gid")
+        (assert-equal #:expect #f
+          #:got (if (member "--user" options) #t #f)
+          #:name "An application container has no --user: keep-id is its account")))
     (test "The Nonfree Packages Carry Their Repository and the Local One Wins"
       (assert-equal #:expect '() #:got (proprietary-package-list)
         #:name "With no nonfree packages asked for, the list is empty")

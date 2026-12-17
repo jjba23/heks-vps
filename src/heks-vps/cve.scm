@@ -30,6 +30,8 @@
   #:use-module (srfi srfi-13)
   #:export (kev-window-days
             kev-feed-url
+            kev-feed-mirror-url
+            kev-feed-urls
             parse-json
             installed-package-names
             package-words
@@ -39,6 +41,17 @@
 
 (define kev-feed-url
   "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
+
+;; The audit tries these in order and keeps the first that answers.  CISA's own
+;; site is behind a CDN that answers a datacenter address - a VPS, which is
+;; what this tree deploys on - with `403 Access Denied', so the same catalogue
+;; as CISA publishes it in kev-data on GitHub is the second try: the audit then
+;; has a feed where it used to write `heks_vps_cve_feed_up 0' every day.
+(define kev-feed-mirror-url
+  "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json")
+
+(define kev-feed-urls
+  (list kev-feed-url kev-feed-mirror-url))
 
 (define minimum-word-length 3)
 

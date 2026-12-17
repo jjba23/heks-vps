@@ -46,6 +46,7 @@
 (define base-packages
   '("bash"
     "ca-certificates"
+    "catatonit"
     "certbot"
     "cifs-utils"
     "coreutils"

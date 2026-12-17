@@ -295,12 +295,15 @@ A daemon named in ~disabled-app-daemons~ is not a service on this host at all:
 no ~/etc/sv~ directory, no enable link, nothing for ~restart-app-daemons~ to
 restart - and an apply *removes* the directory and the link an earlier apply
 left, because removing a name from the plan does not remove what is on the
-disk (~absent-entry~ is the one plan entry that deletes).  ~config.scm~
-disables ~ggg-daemon~, because ggg publishes no container image and its ~maak
-production-server~ runs ~guix time-machine~, and this host has ~enable-guix?~
-at ~#f~: supervised, the service exited every second with ~guix: not found~
-and its log was that line and nothing else.  A host with Guix on drops the
-entry from ~disabled-app-daemons~ and gets the daemon back.
+disk (~absent-entry~ is the one plan entry that deletes).  Its vhost leaves
+~nginx-sites~ at the same time: a vhost whose daemon is not running answers
+502 to every visitor, which is what ~ggg.jointhefreeworld.org~ did until it
+came out of the list.  ~config.scm~ disables ~ggg-daemon~, because ggg
+publishes no container image and its ~maak production-server~ runs ~guix
+time-machine~, and this host has ~enable-guix?~ at ~#f~: supervised, the
+service exited every second with ~guix: not found~ and its log was that line
+and nothing else.  A host with Guix on drops the entry from
+~disabled-app-daemons~ and gets the daemon back.
 
 A containerized daemon's image is the project's own published, self-contained
 release, so this server needs neither Guix nor the project's manifest to run
@@ -516,6 +519,23 @@ A range that is missing or too small fails there with
   removes stopped containers, unused networks, dangling images and build
   containers older than 168 hours.  Volumes are not pruned: a named volume is
   data someone chose to keep.
+- Every container this tree runs is started with ~--init~ (Void's ~catatonit~
+  package, which the plan installs).  Without it the application is PID 1 in
+  the container, and the kernel delivers a signal that has no handler to PID 1
+  only: SIGTERM was ignored, ~podman run~ never exited, and the hourly
+  ~restart-app-daemons~ reported ~timeout: run: wikimusic-daemon ... got TERM~
+  and ~restart wikimusic-daemon: exit 1~ for a service that had not restarted.
+  ~catatonit~ as PID 1 forwards the signal and reaps the zombies - measured on
+  the host, two seconds from TERM to the client exiting with ~--init~ and never
+  without it.  ~restart-services~ gives ~sv~ thirty seconds (~sv -w 30~) rather
+  than its seven, which is short for a container that is still closing its
+  database.
+- Podman is run from the job's working directory, and it refuses to start in a
+  directory the account cannot read: cron runs as root from ~/root~, so
+  ~podman-as-user~ (and ~podman-prune~ and ~cache-clean~, which use ~sudo -u~)
+  change into the account's home with ~env -C~.  Without it the hourly pull and
+  the weekly prune answered ~cannot chdir to /root: Permission denied~ for
+  every image and every user.
 
 Secrets directory ~/etc/secrets~ must stay mode 0700 with files mode 0600.
 The cron derivation logs to ~/var/log/heks-vps/secrets-apply.log~.
@@ -525,7 +545,12 @@ The cron derivation logs to ~/var/log/heks-vps/secrets-apply.log~.
 ~/etc/cron.d/heks-vps-security~ runs ~/usr/local/bin/heks-vps audit~ daily at
 05:20 as root.  The audit:
 
-1. Fetches the CISA KEV JSON feed with ~curl~.
+1. Fetches the CISA KEV JSON feed with ~curl~.  CISA's own site sits behind a
+   CDN that answers a datacenter address - a VPS, which is what this tree
+   deploys on - with ~403 Access Denied~, so the audit tries the catalogue at
+   CISA's ~kev-data~ copy on GitHub as well and keeps the first that answers;
+   each failure is logged with the URL it came from.  A host where neither
+   answers writes ~heks_vps_cve_feed_up 0~.
 2. Parses ~xbps-query -l~ into installed package names (dropping version and
    revision) and matches KEV entries added within the recent window against
    package words (case-insensitive whole-word matches).

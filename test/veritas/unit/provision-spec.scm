@@ -636,10 +636,12 @@ BODY is extra shell text run after the argv is recorded."
                    (calls (read-text log)))
               (assert-equal #:expect 0 #:got status
                 #:name "The restart job succeeds with a symbol among its services")
-              (assert-true (contains? calls "sv restart nginx")
+              (assert-true (contains? calls "sv -w 30 restart nginx")
                 #:name "A service named by a string is restarted")
-              (assert-true (contains? calls "sv restart prometheus")
-                #:name "A service named by a symbol is restarted by its name")))
+              (assert-true (contains? calls "sv -w 30 restart prometheus")
+                #:name "A service named by a symbol is restarted by its name")
+              (assert-true (contains? calls "-w 30")
+                #:name "sv is given thirty seconds: seven is short for a container")))
           (lambda () (remove-directory-tree base)))))
     (test "A Generated Script Writes Through a Pipe Line by Line"
       (let* ((base (make-temporary-directory "heks-vps-provision-buffer"))
