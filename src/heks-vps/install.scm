@@ -140,8 +140,17 @@ need the checkout to know what to fetch or what to check it against."
   (append
    (list
     (command-entry (list "/etc/heks-vps/jobs/create-accounts.scm"))
+    ;; The packages bring files of their own at paths the plan also writes -
+    ;; Void's nginx and mpd ship `/etc/sv/<name>/run' - and their install
+    ;; scripts create directories with whatever ownership the package recorded
+    ;; (/var/log/icecast arrived as nobody:nogroup).  staging the plan again
+    ;; after them is what makes the plan's copies the ones that stay: without
+    ;; it the host ran Void's nginx run script, which does not create
+    ;; /run/nginx, so nginx exited on every start with `open()
+    ;; "/run/nginx/nginx.pid" failed', and icecast could not open its log.
     (let ((argv (install-packages-argv)))
-      (command-entry (cons "/usr/bin/xbps-install" (cdr argv))))
+      (command-entry (cons "/usr/bin/xbps-install" (cdr argv))
+                     #:restage? #t))
     (command-entry (list "/etc/heks-vps/jobs/install-tools.scm")))
    (stores-commands)
    (append

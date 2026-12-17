@@ -145,6 +145,14 @@
 (containerized-apps '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
                        "torikomi-daemon" "pingwing-daemon"))
 
+;; Daemons this host does not run at all.  ggg is the one project that
+;; publishes no container image and whose `maak production-server` starts the
+;; server inside `guix time-machine`, and `enable-guix?` is #f here: supervised
+;; anyway, the service exited every second with `guix: not found`, and its log
+;; was nothing but that line.  A host with Guix turned on drops this line and
+;; gets the daemon back.
+(disabled-app-daemons '("ggg-daemon"))
+
 ;; Rootless Podman's /etc/subuid and /etc/subgid: one block of
 ;; `podman-subuid-count' ids per container account (the admin login and the
 ;; build runner), starting at `podman-subuid-base', so the ranges are laid out

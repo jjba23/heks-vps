@@ -73,6 +73,7 @@
             postgresql-max-wal-size
             postgresql-min-wal-size
             containerized-apps
+            disabled-app-daemons
             podman-subuid-base
             podman-subuid-count
             enable-nix?
@@ -298,6 +299,18 @@
 (define containerized-apps
   (make-parameter '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
                     "torikomi-daemon" "pingwing-daemon")))
+
+;; Daemons this host does not run at all.  A daemon is a runit service, and a
+;; daemon whose toolchain the host deliberately does not carry cannot be one:
+;; ggg's `maak production-server' runs `guix time-machine', so a host with
+;; `enable-guix?' off can only supervise a service that exits every second,
+;; fills its log with the same line and sends `restart-app-daemons' round the
+;; loop for nothing.  Naming it here leaves it out of the plan: no /etc/sv
+;; directory, no enable link, no restart, no log to read.
+;;
+;; The names are the daemon names (`ggg-daemon'), and the ones that stay are
+;; the rest of `core:app-daemons'.
+(define disabled-app-daemons (make-parameter '()))
 
 ;; The subordinate UID and GID ranges rootless Podman maps a container's ids
 ;; into: /etc/subuid and /etc/subgid, one range per account that runs

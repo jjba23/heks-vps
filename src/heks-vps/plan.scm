@@ -37,6 +37,7 @@
             entry-target
             entry-argv
             entry-fatal?
+            entry-restage?
             plan-files
             plan-commands
             stage-plan!
@@ -46,7 +47,7 @@
             root-required!))
 
 (define-record-type <entry>
-  (%entry kind path content mode owner group target argv fatal?)
+  (%entry kind path content mode owner group target argv fatal? restage?)
   entry?
   (kind entry-kind)
   (path entry-path)
@@ -56,10 +57,12 @@
   (group entry-group)
   (target entry-target)
   (argv entry-argv)
-  (fatal? entry-fatal?))
+  (fatal? entry-fatal?)
+  (restage? entry-restage?))
 
-(define* (entry kind path #:key content mode owner group target argv (fatal? #t))
-  (%entry kind path content mode owner group target argv fatal?))
+(define* (entry kind path #:key content mode owner group target argv
+                (fatal? #t) (restage? #f))
+  (%entry kind path content mode owner group target argv fatal? restage?))
 
 (define* (file-entry path content #:key (mode #o644) (owner "root") (group "root"))
   (entry 'file path #:content content #:mode mode
@@ -71,8 +74,16 @@
 (define (symlink-entry path target)
   (entry 'symlink path #:target target))
 
-(define* (command-entry argv #:key (fatal? #t))
-  (entry 'command (car argv) #:argv argv #:fatal? fatal?))
+(define* (command-entry argv #:key (fatal? #t) (restage? #f))
+  "Return the command entry for ARGV.
+
+RESTAGE? marks a command that installs or replaces files under the paths the
+plan writes - `xbps-install' unpacks a package's own `/etc/sv/<name>/run' over
+the run script the plan rendered there, and a package's install script creates
+directories with the ownership its builder recorded.  A marked command is
+followed by one more pass of `stage-plan!', so what the plan says wins over
+what the package said."
+  (entry 'command (car argv) #:argv argv #:fatal? fatal? #:restage? restage?))
 
 (define (plan-files plan)
   (filter (lambda (item) (not (eq? (entry-kind item) 'command))) plan))
@@ -180,14 +191,20 @@ Return the number of entries staged."
             "heks-vps apply: run as root (current uid ~a)~%" (getuid))
     (exit 1)))
 
-(define* (apply-commands! plan #:key (port (current-output-port)))
+(define* (apply-commands! plan #:key (port (current-output-port)) (root ""))
   "Run the command entries of PLAN in order.  Return 0 when they all ran.
 
 The answer is a status and not a count, because it is what `apply' exits
 with: with a count, a completed install plan made `heks-vps apply' exit 11
 - the detail is in `apply-plan!'.  A failing non-fatal command is reported
 and skipped; a failing fatal command is reported, stops the rest and exits
-1."
+1.
+
+A command that carries `restage?' gets one more pass of `stage-plan!' after
+it, under ROOT: `xbps-install' unpacks the packages' own files - the
+`/etc/sv/nginx/run' and `/etc/sv/mpd/run' Void ships, and the directories a
+package's install script creates - over what the plan staged before the
+command ran."
   (let loop ((remaining (plan-commands plan)))
     (if (null? remaining)
         0
@@ -196,7 +213,11 @@ and skipped; a failing fatal command is reported, stops the rest and exits
           (format port "heks-vps: running ~a~%" (string-join argv " "))
           (let ((status (apply system* argv)))
             (if (and (integer? status) (zero? status))
-                (loop (cdr remaining))
+                (begin
+                  (when (entry-restage? item)
+                    (format port "heks-vps: re-staging the plan's files~%")
+                    (stage-plan! plan #:root root))
+                  (loop (cdr remaining)))
                 (begin
                   (format (current-error-port)
                           "heks-vps: command failed (status ~a): ~a~%"
@@ -220,6 +241,6 @@ succeed and did not exits 1 from inside `apply-commands!`; a command marked
 non-fatal that fails is reported there and is not a failure of the run."
   (root-required!)
   (stage-plan! plan #:root "")
-  (apply-commands! plan #:port port))
+  (apply-commands! plan #:port port #:root ""))
 
 ;;; plan.scm ends here

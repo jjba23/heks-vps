@@ -41,8 +41,11 @@
 ;;; ====== Application daemons ======
 
 ;; The canonical list lives in `(heks-vps core)' so the runtime restart
-;; job and these runit services use the same daemons.
-(define app-daemons core:app-daemons)
+;; job and these runit services use the same daemons.  A daemon named in
+;; `disabled-app-daemons' is not one of this host's services at all: no /etc/sv
+;; directory, no run script, no enable link, and nothing to restart.
+(define (app-daemons)
+  (core:enabled-app-daemons (set:disabled-app-daemons)))
 
 (define (containerized-daemon? name)
   "Return #t when the daemon NAME runs in a Podman container."
@@ -85,10 +88,15 @@ that knows the account's uid."
 (define (app-daemon-run-script name project extra-env)
   (if (containerized-daemon? name)
       (app-daemon-container-run-script name project)
+      ;; A daemon that runs from its checkout runs it as the admin account,
+      ;; which owns the checkout: as root it wrote root-owned build output
+      ;; into an admin-owned tree and git refused the repository outright
+      ;; (`repository path ... is not owned by current user').
       (call-script 'runtime "run-app-daemon"
-                   (format #f "#:log-file ~s~%  #:directory ~s~%  #:extra-env '~s"
+                   (format #f "#:log-file ~s~%  #:directory ~s~%  #:user ~s~%  #:extra-env '~s"
                            (service-log-file name)
                            (join-path (set:clone-root) project "trunk")
+                           (set:admin-user)
                            extra-env))))
 
 (define (simple-service-script service procedure)
@@ -236,7 +244,7 @@ ClientAliveCountMax 3
    (map (lambda (daemon)
           (cons (car daemon)
                 (app-daemon-run-script (car daemon) (cadr daemon) (caddr daemon))))
-        app-daemons)
+        (app-daemons))
    (if (set:enable-monitoring?)
        (monitoring-service-scripts)
        '())

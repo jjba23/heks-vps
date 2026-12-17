@@ -6,11 +6,18 @@
 ;;; Commentary:
 ;;
 ;; The radio: MPD reads the music library from the Storage Box over CIFS
-;; and encodes it into three Icecast mounts:
+;; and encodes it into two Icecast mounts:
 ;;
 ;;   /radio.opus      Opus 128 kbit/s
 ;;   /radio-low.opus  Opus  64 kbit/s (mobile)
-;;   /radio.mp3       MP3  96 kbit/s (fallback for Safari and car radios)
+;;
+;; There was a third mount, /radio.mp3.  It named `encoder "lame"', which is
+;; the one mpd output plugin Void's `mpd' package does not build: the package
+;; lists `null vorbis opus twolame wave flac', and MPD refuses to start on a
+;; configuration it cannot encode (`Error in block on line 58; Failed to
+;; configure output; No such encoder: lame').  twolame is MP2 and not a
+;; drop-in for an .mp3 mount, so the mount is gone rather than a second
+;; configuration that only fails on a host with the stock package.
 ;;
 ;; Icecast listens on 6690 (also proxied by nginx at /radio/), MPD on
 ;; 6600.  Passwords are read from the four secrets in /etc/secrets.
@@ -51,10 +58,12 @@
 (define (radio-library-directory)
   (join-path (radio-library-mount-point) "music"))
 
+;; Each stream is (MOUNT ENCODER BITRATE NAME) and every encoder named here is
+;; one of the plugins Void's mpd package carries: `null vorbis opus twolame
+;; wave flac'.  There is no `lame' among them - see the commentary above.
 (define radio-streams
   '(("radio.opus" "opus" "128000" "heks-vps radio")
-    ("radio-low.opus" "opus" "64000" "heks-vps radio (low, mobile data)")
-    ("radio.mp3" "lame" "96000" "heks-vps radio (MP3)")))
+    ("radio-low.opus" "opus" "64000" "heks-vps radio (low, mobile data)")))
 
 (define (stream-mount stream) (car stream))
 (define (stream-encoder stream) (cadr stream))

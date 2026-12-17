@@ -362,7 +362,69 @@
                 (assert-true
                  (contains? (read-all (format #f "~a/usr/local/bin/heks-vps" root))
                             "/etc/byggsteg/job-clone/heks-vps/trunk/bin/heks-vps")
-                  #:name "The installed wrapper runs the checkout's CLI"))))))
+                  #:name "The installed wrapper runs the checkout's CLI"))
+              (test "The Package Command Re-Stages What It Overwrote"
+                ;; `xbps-install' unpacks Void's own /etc/sv/nginx/run and
+                ;; /etc/sv/mpd/run over the plan's, and its install scripts
+                ;; create directories owned by nobody:nogroup.  The command
+                ;; that installs the packages is the one marked `restage?',
+                ;; and the pass after it puts the plan's copies back.
+                (let* ((plan (parameterize ((set:secrets-directory secrets))
+                               (install-plan)))
+                       (package-command
+                        (find (lambda (item)
+                                (and (eq? (entry-kind item) 'command)
+                                     (string=? (car (entry-argv item))
+                                               "/usr/bin/xbps-install")))
+                              plan))
+                       (other-commands
+                        (remove (lambda (item)
+                                  (and (eq? (entry-kind item) 'command)
+                                       (string=? (car (entry-argv item))
+                                                 "/usr/bin/xbps-install")))
+                                (plan-commands plan))))
+                  (assert-true (if package-command #t #f)
+                    #:name "The package install is a command in the plan")
+                  (assert-true (entry-restage? package-command)
+                    #:name "The package install is marked for a re-stage")
+                  (for-each
+                   (lambda (item)
+                     (assert-true (not (entry-restage? item))
+                       #:name (format #f "~a does not re-stage"
+                                      (string-join (entry-argv item) " "))))
+                   other-commands)
+                  (let* ((restage-root
+                          (string-append fixture "/restage"))
+                         (tiny (list (file-entry "/etc/thing" "planned\n")))
+                         (overwriting
+                          (command-entry
+                           (list "sh" "-c"
+                                 (format #f "printf 'package\\n' > ~a/etc/thing"
+                                         restage-root))
+                           #:restage? #t))
+                         (port (open-output-string)))
+                    (stage-plan! tiny #:root restage-root)
+                    (parameterize ((current-output-port port))
+                      (apply-commands!
+                       (append tiny (list overwriting))
+                       #:port port #:root restage-root))
+                    (assert-equal #:expect "planned\n"
+                      #:got (read-all (format #f "~a/etc/thing" restage-root))
+                      #:name "The plan's file is back after the re-stage")
+                    (let ((kept-root (string-append fixture "/kept"))
+                          (keeping (command-entry
+                                    (list "sh" "-c"
+                                          (format #f "printf 'package\\n' > ~a/etc/thing"
+                                                  (string-append fixture "/kept")))
+                                    #:restage? #f)))
+                      (stage-plan! tiny #:root kept-root)
+                      (parameterize ((current-output-port port))
+                        (apply-commands!
+                         (append tiny (list keeping))
+                         #:port port #:root kept-root))
+                      (assert-equal #:expect "package\n"
+                        #:got (read-all (format #f "~a/etc/thing" kept-root))
+                        #:name "A command without the mark leaves the file alone")))))))))
       (lambda ()
         (remove-directory-tree fixture)
         (remove-directory-tree (dirname secrets))))))

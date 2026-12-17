@@ -194,20 +194,30 @@
 (define (radio-suite)
   (suite "Radio"
     #:concurrent? #f
-    (test "Three Streams Are Encoded"
-      (assert-equal #:expect '("radio.opus" "radio-low.opus" "radio.mp3")
+    (test "Two Streams Are Encoded"
+      (assert-equal #:expect '("radio.opus" "radio-low.opus")
         #:got (map car radio-streams)
-        #:name "Opus high, Opus low and MP3"))
-    (test "MPD Sends to All Three Mounts"
+        #:name "Opus high and Opus low"))
+    (test "Every Stream Uses an Encoder Void's MPD Carries"
+      ;; Void's mpd package builds `null vorbis opus twolame wave flac' and no
+      ;; `lame': a stream naming an encoder the host does not have makes mpd
+      ;; refuse the whole configuration (`No such encoder: lame').
+      (let ((available '("null" "vorbis" "opus" "twolame" "wave" "flac")))
+        (for-each (lambda (stream)
+                    (assert-true (if (member (cadr stream) available) #t #f)
+                      #:name (format #f "~a encodes with ~a, which Void's mpd has"
+                                     (car stream) (cadr stream))))
+                  radio-streams)))
+    (test "MPD Sends to Both Mounts"
       (let ((conf (radio-mpd-config-text #:source-password "src"
                                           #:admin-password "adm"
                                           #:read-password "read")))
         (for-each (lambda (mount)
                     (assert-true (contains? conf (format #f "mount \"/~a\"" mount))
                       #:name (format #f "MPD encodes ~a" mount)))
-                  '("radio.opus" "radio-low.opus" "radio.mp3"))
-        (assert-true (contains? conf "encoder \"lame\"")
-          #:name "The MP3 stream uses lame")))
+                  '("radio.opus" "radio-low.opus"))
+        (assert-true (not (contains? conf "encoder \"lame\""))
+          #:name "No output asks for the lame encoder")))
     (test "MPD Passwords Are Escaped"
       (let ((conf (radio-mpd-config-text #:source-password "src"
                                           #:admin-password "a\"b\\c"
@@ -550,9 +560,11 @@
             (assert-equal #:expect "a\\\"b\\nc"
               #:got (core:escape-label "a\"b\nc")
               #:name "The shared metric label escaper escapes quotes and newlines")
-            (assert-true (equal? app-daemons core:app-daemons)
+            (assert-true (equal? (app-daemons) core:app-daemons)
               #:name "Services and core share the application daemon list")
-            (assert-equal #:expect (map car app-daemons)
+            (assert-true (equal? (app-daemons) (core:enabled-app-daemons '()))
+              #:name "With nothing disabled the services are the whole list")
+            (assert-equal #:expect (map car (app-daemons))
               #:got (core:app-daemon-names)
               #:name "Runtime restart names come from the same daemon list")
             (assert-equal #:expect '("joe" "byggsteg-runner")
@@ -1498,7 +1510,38 @@
           #:name "A daemon that is not containerized still runs from its checkout")
         (assert-equal #:expect #f
           #:got (contains? other "run-app-daemon-container")
-          #:name "and not in a container")))
+          #:name "and not in a container")
+        (assert-true (contains? other (format #f "#:user ~s" (set:admin-user)))
+          #:name "It runs as the admin account, which owns the checkout")
+        (assert-equal #:expect #f
+          #:got (contains? other "#:user \"root\"")
+          #:name "and not as root, whose git refuses an admin-owned repository")))
+    (test "A Disabled Daemon Is Not a Service"
+      ;; ggg's production-server runs `guix time-machine'; on a host with
+      ;; `enable-guix?' off the service exited every second.  Disabling the
+      ;; daemon takes it out of the plan rather than leaving a runit service
+      ;; that can only fail.
+      (let* ((entries (parameterize ((set:disabled-app-daemons '("ggg-daemon")))
+                        (services-entries)))
+             (restart (parameterize ((set:disabled-app-daemons '("ggg-daemon")))
+                        (read-entry "/etc/heks-vps/jobs/restart-app-daemons.scm"
+                                    (jobs-entries))))
+             (paths (map entry-path (plan-files entries))))
+        (assert-equal #:expect #f
+          #:got (if (member "/etc/sv/ggg-daemon/run" paths) #t #f)
+          #:name "The disabled daemon has no run script")
+        (assert-equal #:expect #f
+          #:got (if (member "/etc/runit/runsvdir/default/ggg-daemon" paths) #t #f)
+          #:name "and no enable link")
+        (assert-true (contains? restart
+                                "#:daemons '(\"byggsteg-daemon\" \"torikomi-daemon\" \"lucidplan-daemon\" \"symbanta-api-daemon\" \"wikimusic-daemon\" \"pingwing-daemon\")")
+          #:name "The hourly restart names the daemons this host runs")
+        (assert-equal #:expect #f
+          #:got (contains? restart "ggg-daemon")
+          #:name "and not the disabled one")
+        (assert-true (contains? (read-entry "/etc/sv/symbanta-api-daemon/run" entries)
+                                "run-app-daemon")
+          #:name "The daemons that stay are still services")))
     (test "The Artanis Daemons Run From Their Published Images"
       (let ((wikimusic (read-entry "/etc/sv/wikimusic-daemon/run" (services-entries)))
             (lucidplan (read-entry "/etc/sv/lucidplan-daemon/run" (services-entries)))

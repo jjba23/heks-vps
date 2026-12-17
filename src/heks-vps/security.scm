@@ -152,7 +152,9 @@
 (define* (audit-main #:key (port (current-output-port)))
   "Run the daily security audit and return its exit status."
   (setenv "SSL_CERT_FILE" "/etc/ssl/certs/ca-certificates.crt")
-  (let* ((feed (run-output "curl" "-fsS" "--max-time" "90" (kev-feed-url)))
+  ;; `kev-feed-url' is a string in (heks-vps cve), not a procedure: calling it
+  ;; ended the daily audit in `Wrong type to apply' before it wrote anything.
+  (let* ((feed (run-output "curl" "-fsS" "--max-time" "90" kev-feed-url))
          (feed-up? (zero? (car feed)))
          (feed-text (if feed-up? (cdr feed) #f)))
     (unless feed-up?

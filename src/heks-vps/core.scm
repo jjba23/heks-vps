@@ -70,6 +70,7 @@
             guix-archive-url
             app-daemons
             app-daemon-names
+            enabled-app-daemons
             app-containers
             app-container-registry-image
             app-container-mounts
@@ -469,6 +470,14 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 
 (define (app-daemon-names)
   (map car app-daemons))
+
+(define (enabled-app-daemons disabled)
+  "Return the entries of `app-daemons' that are not in DISABLED.
+
+DISABLED is `(disabled-app-daemons)': daemons this host does not run, because
+the toolchain they need is not on it."
+  (filter (lambda (daemon) (not (member (car daemon) disabled)))
+          app-daemons))
 
 ;; Containerized application daemons.  One entry per project whose daemon runs
 ;; in a Podman container: (project registry-image), where registry-image is the

@@ -43,11 +43,20 @@ secrets in ~/etc/secrets~ (~mpd-admin~, ~mpd-read~, ~icecast-source~,
 ~icecast-admin~).  ~heks-vps secrets bootstrap~ generates them when missing.
 MPD listens on 6600 and Icecast on 6690; the firewall opens both.
 
-Three streams are encoded:
+Two streams are encoded:
 
 - ~radio.opus~ (high bitrate Opus)
 - ~radio-low.opus~ (low bitrate Opus)
-- ~radio.mp3~ (MP3 via lame)
+
+There is no MP3 mount.  MPD's MP3 output is its ~lame~ plugin, and Void's
+~mpd~ package does not build it: ~mpd --version~ lists the encoder plugins
+~null vorbis opus twolame wave flac~, and a configuration naming an encoder
+the binary does not have is refused whole - mpd exits with ~Failed to
+configure output in line 58; No such encoder: lame~ and the radio never
+starts.  ~twolame~ is an MP2 encoder, not a drop-in for an ~.mp3~ mount, so
+the mount was removed rather than kept as a line that only works on a host
+whose mpd was built with libmp3lame.  A host that wants it back adds a stream
+to ~radio-streams~ in ~(heks-vps radio)~ and builds mpd with ~lame~.
 
 nginx proxies ~/radio/~ to Icecast on loopback.  Every five minutes the
 health check (~/etc/heks-vps/jobs/radio-health.scm~) publishes
@@ -240,7 +249,7 @@ machine that needs a second copy.
 
 * Application daemons and PostgreSQL
 
-Seven application runit services run from the checkouts under
+Seven application daemons can run from the checkouts under
 ~/etc/byggsteg/job-clone/<project>/trunk~:
 
 ~byggsteg-daemon~, ~torikomi-daemon~, ~lucidplan-daemon~,
@@ -249,9 +258,22 @@ Seven application runit services run from the checkouts under
 
 A daemon named in ~containerized-apps~ runs in a Podman container instead of as
 ~maak production-server~ in the checkout; the others (~symbanta-api-daemon~
-and ~ggg-daemon~ today) run the command directly.  By default the five
-containerized daemons are ~byggsteg-daemon~, ~wikimusic-daemon~,
-~lucidplan-daemon~, ~torikomi-daemon~ and ~pingwing-daemon~.
+and ~ggg-daemon~ today) run the command directly, as the admin account and out
+of its home directory - the checkouts are that account's, and a daemon run as
+root had root-owned build output in an admin-owned tree and made git refuse
+the repository (~repository path ... is not owned by current user~).  By
+default the five containerized daemons are ~byggsteg-daemon~,
+~wikimusic-daemon~, ~lucidplan-daemon~, ~torikomi-daemon~ and
+~pingwing-daemon~.
+
+A daemon named in ~disabled-app-daemons~ is not a service on this host at all:
+no ~/etc/sv~ directory, no enable link, nothing for ~restart-app-daemons~ to
+restart.  ~config.scm~ disables ~ggg-daemon~, because ggg publishes no
+container image and its ~maak production-server~ runs ~guix time-machine~, and
+this host has ~enable-guix?~ at ~#f~: supervised, the service exited every
+second with ~guix: not found~ and its log was that line and nothing else.  A
+host with Guix on drops the entry from ~disabled-app-daemons~ and gets the
+daemon back.
 
 A containerized daemon's image is the project's own published, self-contained
 release, so this server needs neither Guix nor the project's manifest to run
@@ -505,3 +527,44 @@ cat /var/lib/prometheus/node-exporter/heks_vps_security.prom
 - ~/etc/sysctl.d/heks-vps.conf~ enables SYN cookies, harder BPF/kptr
   restrictions, backlog tuning and other network hardening from
   ~(heks-vps firewall)~.
+
+* Getting root
+
+Root is reached over SSH with the same key as the admin account, not through
+~sudo~:
+
+#+begin_src sh
+ssh -p 2323 root@heks-vps       # the key in iso-ssh-key-files does both
+ssh -p 2323 joe@heks-vps        # the admin account: containers, checkouts
+#+end_src
+
+The provisioner writes the keys from ~iso-ssh-key-files~ (and
+~ssh-authorized-keys~, and any ~--ssh-key~ a build named) into
+~/root/.ssh/authorized_keys~ and into ~/home/<admin>/.ssh/authorized_keys~, and
+~PermitRootLogin prohibit-password~ is what lets the first of those in while
+refusing a password.  Every command in these docs that is written with ~sudo~
+is one to run in that root session.
+
+The admin account is deliberately not in ~wheel~ and the tree writes no
+~/etc/sudoers~ rule for it: a ~sudo~ from ~joe~ answers ~joe is not in the
+sudoers file~, which is the intended answer and not a broken install.  The
+checkout is root's so that the weekly ~auto-upgrade~ cron job cannot be
+pointed at code the account that runs the applications also writes, and
+someone who can become root from ~joe~ can change that code anyway.  The
+monitoring rules treat a ~NOT in sudoers~ line in the auth log as something
+worth reading: it is a service account reaching for root, or a person typing
+~sudo~ into the wrong session, and the fix is to log in as root.
+
+If root's key is missing - a host installed by hand rather than from the ISO -
+boot a Void medium, mount the root filesystem and copy the admin account's key
+in:
+
+#+begin_src sh
+mkdir -p /mnt/root/.ssh
+cp /mnt/home/joe/.ssh/authorized_keys /mnt/root/.ssh/authorized_keys
+chmod 700 /mnt/root/.ssh && chmod 600 /mnt/root/.ssh/authorized_keys
+#+end_src
+
+and then keep it that way by putting the public key in ~ssh-authorized-keys~
+(or its file in ~iso-ssh-key-files~) in ~config.scm~ and re-running
+~heks-vps apply~, so the next medium carries it too.

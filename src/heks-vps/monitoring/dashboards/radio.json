@@ -29,7 +29,7 @@
       "id": 1,
       "type": "stat",
       "title": "Mounts with a source",
-      "description": "How many of the three mounts (radio.opus, radio-low.opus, radio.mp3) have audio being pushed into them. Anything below three means some clients - for example phones on the low-bitrate mount - are getting nothing.",
+      "description": "How many of the two mounts (radio.opus, radio-low.opus) have audio being pushed into them. Anything below two means some clients - for example phones on the low-bitrate mount - are getting nothing.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

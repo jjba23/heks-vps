@@ -69,9 +69,14 @@ Keep ~/etc/secrets~ mode 0700 and its files mode 0600.
 3. Apply as root:
 
    #+begin_src sh
+   ssh -p 2323 root@heks-vps            # the admin account is not in wheel
    cd /etc/byggsteg/job-clone/heks-vps/trunk
-   sudo ./bin/heks-vps apply
+   ./bin/heks-vps apply
    #+end_src
+
+   The admin account is deliberately not a sudoer: the commands in this page
+   marked ~sudo~ are meant for that root session (see "Getting root" in
+   file:operations.org).
 
    ~apply~ writes every file, directory and symlink entry atomically under
    ~/~ (temporary file, mode/ownership, rename), then runs the command entries
@@ -86,7 +91,16 @@ Keep ~/etc/secrets~ mode 0700 and its files mode 0600.
      ~less~, ~mg~, ~yq~, ~github-cli~, ~nftables~, ...), the development
      toolchain (~gcc~, ~cargo~, ~rust~, ~llvm~, ~gradle~, ~ninja~, ~pandoc~,
      ~pkg-config~), the development utilities (~guile~, ~just~, ~passt~,
-     ~podman-compose~) and ~nix~ when ~enable-nix?~.
+     ~podman-compose~) and ~nix~ when ~enable-nix?~.  It is the one command
+     the plan marks for a re-stage: the packages carry files at paths the plan
+     writes (Void's ~nginx~ and ~mpd~ ship their own ~/etc/sv/<name>/run~) and
+     their install scripts create directories with the ownership the package
+     was built with (~/var/log/icecast~ arrived as ~nobody:nogroup~), so
+     ~apply~ stages the whole plan again right after it.  Without that pass a
+     fresh host ran Void's nginx run script - which does not create
+     ~/run/nginx~ - and nginx exited on every start with
+     ~open() "/run/nginx/nginx.pid" failed~, and icecast could not open its
+     log.
    - ~install-tools.scm~ installs the collection's own tools - ~maak~, ~sift~,
      ~mutastructura~ and ~bewaking~ - into ~/usr/local~ from the release
      archives their ~packaging/void/<name>/template~ names, verified against

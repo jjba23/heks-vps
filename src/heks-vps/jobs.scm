@@ -175,9 +175,14 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                        (set:gfs-marker-directory))))
 
 (define (restart-apps-script)
+  ;; The daemons this host runs, which is `core:app-daemons' minus the ones in
+  ;; `disabled-app-daemons': restarting a service that is not in the plan is a
+  ;; line in the log about a directory that does not exist.
   (call-script 'runtime "restart-app-daemons"
-               (format #f "#:log-file ~s"
-                       (service-log-file 'restart-app-daemons))))
+               (format #f "#:log-file ~s~%  #:daemons '~s"
+                       (service-log-file 'restart-app-daemons)
+                       (map car (core:enabled-app-daemons
+                                 (set:disabled-app-daemons))))))
 
 ;; Each entry is (name project source image): what the image of a
 ;; containerized daemon is pulled from.  A daemon in `containerized-apps'
@@ -196,7 +201,7 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                          project
                          source
                          (core:app-container-image project)))))))
-   core:app-daemons))
+   (core:enabled-app-daemons (set:disabled-app-daemons))))
 
 (define (image-pull-specs)
   "Return every (NAME PROJECT SOURCE IMAGE) the hourly job pulls.

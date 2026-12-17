@@ -496,7 +496,11 @@ chpst.  This is the shared tail of every runit run script."
   (drop-exec #f (list "/usr/bin/nginx" "-g" "daemon off;")))
 
 (define* (run-icecast-service #:key (log-file "/var/log/heks-vps/icecast.log"))
-  (prepare-owned-directories '("/run/icecast")
+  ;; /var/log/icecast is icecast's, and the service makes sure of it before it
+  ;; starts: Void's icecast package leaves the directory owned by
+  ;; nobody:nogroup, and icecast then exits with `could not open error logging
+  ;; (/var/log/icecast/error.log): Permission denied' on every start.
+  (prepare-owned-directories '("/run/icecast" "/var/log/icecast")
                              #:owner "icecast" #:group "icecast")
   (redirect-to-log! log-file)
   (drop-exec "icecast:icecast"
@@ -606,25 +610,40 @@ and why in the service's own log instead."
 (define* (run-app-daemon #:key
                          log-file
                          directory
+                         (user #f)
                          (extra-env '()))
+  "Run `maak production-server' in DIRECTORY as USER, the admin account.
+
+USER is the account the checkouts belong to - `clone-applications' hands every
+project directory to it - and the daemon has to be that account: running it as
+root put root-owned build output in an admin-owned checkout and made git
+refuse the repository outright (`repository path ... is not owned by current
+user'), which is how symbanta-api-daemon failed on a fresh install.  HOME is
+that account's home for the same reason: `nix develop' and `mvnw' keep their
+caches and their wrapper there."
   (unless (directory? directory)
     (format (current-error-port)
             "checkout ~a is missing~%" directory)
     (exit 1))
-  (umask #o002)
-  (run-supervised-service
-   #:log-file log-file
-   #:user "root:users"
-   #:directory directory
-   #:env (append
-          (list '("LANG" . "en_US.utf8")
-                '("LC_CTYPE" . "en_US.utf8")
-                '("SSL_CERT_FILE" . "/etc/ssl/certs/ca-certificates.crt")
-                '("GIT_SSL_CAINFO" . "/etc/ssl/certs/ca-certificates.crt")
-                '("PATH" . "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
-                '("HOME" . "/root"))
-          (env-list extra-env))
-   #:argv (list "maak" "production-server")))
+  (let* ((account (and user
+                       (catch #t (lambda () (getpwnam user)) (lambda args #f))))
+         (name (if account (passwd:name account) "root"))
+         (home (if account (passwd:dir account) "/root"))
+         (gid (if account (passwd:gid account) 0)))
+    (umask #o002)
+    (run-supervised-service
+     #:log-file log-file
+     #:user (format #f "~a:~a" name gid)
+     #:directory directory
+     #:env (append
+            (list '("LANG" . "en_US.utf8")
+                  '("LC_CTYPE" . "en_US.utf8")
+                  '("SSL_CERT_FILE" . "/etc/ssl/certs/ca-certificates.crt")
+                  '("GIT_SSL_CAINFO" . "/etc/ssl/certs/ca-certificates.crt")
+                  '("PATH" . "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+                  (cons "HOME" home))
+            (env-list extra-env))
+     #:argv (list "maak" "production-server"))))
 
 ;;; ====== Containerised application daemons ======
 ;;
@@ -748,6 +767,11 @@ times."
           (podman-user-dirs user)
           (mkdir-p home-dir)
           (catch #t (lambda () (chown home-dir uid gid)) (lambda args #f))
+          ;; The log is opened before the wait, not after the image appears:
+          ;; a machine whose images are still being pulled is a machine whose
+          ;; daemon has nothing else to say, and "waiting for the image" is
+          ;; the line an operator needs to read in the log while it waits.
+          (redirect-to-log! log-file)
           (let wait ()
             (unless (image-present?)
               (format #t "~a: waiting for the image ~a to be loaded into ~a's Podman storage; waiting ~a seconds - the pull-app-images job fetches it~%"
@@ -2591,7 +2615,7 @@ an object's first element is a pair whose car is a string."
                        (mpd-port 6600)
                        (mount-point "/mnt/wolkenschlosslagerung")
                        (secrets-directory "/etc/secrets")
-                       (streams '("radio.opus" "radio-low.opus" "radio.mp3"))
+                       (streams '("radio.opus" "radio-low.opus"))
                        (state-directory "/var/lib/heks-vps/radio")
                        (metrics-directory "/var/lib/prometheus/node-exporter")
                        (restart-after 3)
