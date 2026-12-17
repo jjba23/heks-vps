@@ -48,7 +48,7 @@
             cron-header
             cron-line))
 
-(define heks-vps-version "3.22.2")
+(define heks-vps-version "3.22.3")
 
 (define (join-path . parts)
   "Join path PARTS with a single slash, dropping empty pieces."
