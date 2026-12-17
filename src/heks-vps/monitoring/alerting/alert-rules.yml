@@ -574,6 +574,61 @@ groups:
           summary: "Alloy is not tailing symbanta-api-daemon's log"
           description: "The file /var/log/heks-vps/symbanta-api-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
 
+      - uid: runit-log-stream-missing-symbanta-dashboard
+        title: "Log stream missing: symbanta-dashboard-daemon"
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'absent(loki_source_file_file_bytes_total{path="/var/log/heks-vps/symbanta-dashboard-daemon.log"}) and on() (up{job="alloy"} == 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+          daemon: symbanta-dashboard-daemon
+        annotations:
+          summary: "Alloy is not tailing symbanta-dashboard-daemon's log"
+          description: "The file /var/log/heks-vps/symbanta-dashboard-daemon.log is not among Alloy's tailed files. The file was deleted, became unreadable, or the daemon stopped writing to it."
+
       - uid: runit-log-stream-missing-icecast
         title: "Log stream missing: icecast"
         condition: B

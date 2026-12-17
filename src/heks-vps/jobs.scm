@@ -86,9 +86,16 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
    ;; A containerized application's database is in its /etc state directory,
    ;; not in its checkout: a backup that looked in the checkout would archive
    ;; an empty directory and call it a backup.
+   ;;
+   ;; `upload' is wikimusic's own state beside the database - the image links
+   ;; /etc/wikimusic/upload into /app/pub/img/upload - and it was the one part
+   ;; of the deployment no archive held: a restored wikimusic came back with
+   ;; its database and none of the files its users had uploaded.  The tar is
+   ;; taken with the state directory as the working directory, so `upload' is
+   ;; the path it reads.
    ((string=? project "wikimusic")
     (list (core:app-state-directory "wikimusic")
-          "wikimusic-backup" '() '("wikimusic.db")
+          "wikimusic-backup" '("upload") '("wikimusic.db")
           "0 */12 * * *" "15 * * * *" 6 45))
    ((string=? project "byggsteg")
     (list (core:app-state-directory "byggsteg")

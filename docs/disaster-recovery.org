@@ -49,14 +49,14 @@ loss:
 - *_env.scm_* - each Artanis application's ~/etc/<project>/env.scm~ (the keys
   it seals sessions with) is not archived.  A restored host signs everybody
   out and starts new keys; nothing else breaks.
-- *_wikimusic's uploads_* - ~/etc/wikimusic/upload/~ is not in the
-  ~wikimusic~ archive (the job archives the SQLite database only).  Add
-  ~"upload"~ to the project's includes in ~src/heks-vps/jobs.scm~ if the
-  uploaded images matter.
 - *_the radio library_* - it lives on the box, not on the VPS, and is not
   backed up anywhere else.
 - *_the metrics_* - Prometheus, Loki, Tempo and Grafana are not archived:
   they are observability, not data.
+
+wikimusic's ~/etc/wikimusic/upload/~ used to be on this list - the job
+archived the database and none of the files users had uploaded - and is in
+the ~wikimusic~ archive since v3.24.1.
 
 * Getting in
 
@@ -170,7 +170,7 @@ project's state directory as the working directory:
 
 | Project | What the archive holds |
 |---------+------------------------|
-| ~wikimusic~ | ~wikimusic.db~ (a ~sqlite3 .backup~ snapshot) |
+| ~wikimusic~ | ~wikimusic.db~ (a ~sqlite3 .backup~ snapshot) and ~upload/~ |
 | ~byggsteg~ | ~byggsteg.db~ |
 | ~lucidplan~ | ~lucidplan.db~ |
 | ~pingwing~ | ~pingwing.db~ |
