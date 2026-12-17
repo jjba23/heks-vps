@@ -109,15 +109,17 @@
 ;; stack from the plan.
 (enable-monitoring? #t)
 
-;; Disk space.  The PostgreSQL cluster lives on the Storage Box by default
-;; (`postgresql-data-directory', which follows `storage-mount'); the mount has
-;; to present the directory as owned by the postgres account, and the run
-;; script waits for it and refuses to start without it.  The metric store keeps
-;; seven days and at most 2GB, which is the window the logs and traces keep.
-;; `enable-dev-toolchain?' installs gcc, rust/cargo, llvm, gradle, pandoc,
-;; ninja and pkg-config; a host that only runs the built applications saves
-;; about 1.5 GiB by setting it to #f.
-(postgresql-data-directory "/mnt/wolkenschlosslagerung/heks-vps/postgresql")
+;; Disk space.  The PostgreSQL cluster lives on the local disk on this host:
+;; the Storage Box's Samba service offers u600604 no share (`smbclient -L'
+;; answers IPC$ only and a tree connect on the account's own name answers
+;; NT_STATUS_BAD_NETWORK_NAME), so the CIFS mount the default names is not
+;; there to hold it.  The tree documents this as the alternative - the cluster
+;; gets a directory of its own, owned by the postgres account, mode 0700, and
+;; the run script no longer waits for a mount.  The radio's music library
+;; still comes from the box, over sshfs; the backups and GFS go over the SSH
+;; alias.  A host whose box does speak SMB sets this back to
+;; "/mnt/wolkenschlosslagerung/heks-vps/postgresql".
+(postgresql-data-directory "/var/lib/postgresql/heks-vps")
 ;; PostgreSQL's size, in memory and in write-ahead log.  The cluster is on the
 ;; box, so the log is sized for the database (fewer forced checkpoints) rather
 ;; than for a small local disk; the memory figures are for a machine carrying
@@ -142,16 +144,18 @@
 ;; `/etc/<project>' (env.scm, the SQLite database, torikomi's sunk/), mounted
 ;; where the image reads them.  Removing a daemon from this list puts it back on
 ;; `maak production-server' in its checkout.
+;; ggg-daemon is in the list now: ggg publishes `ghcr.io/jjba23/ggg' from its
+;; 2.5.0 release, so its server runs from an image like the other five and the
+;; host needs no Guix for it - the Guix requirement was the build's, not the
+;; server's.
 (containerized-apps '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
-                       "torikomi-daemon" "pingwing-daemon"))
+                       "torikomi-daemon" "pingwing-daemon" "ggg-daemon"))
 
-;; Daemons this host does not run at all.  ggg is the one project that
-;; publishes no container image and whose `maak production-server` starts the
-;; server inside `guix time-machine`, and `enable-guix?` is #f here: supervised
-;; anyway, the service exited every second with `guix: not found`, and its log
-;; was nothing but that line.  A host with Guix turned on drops this line and
-;; gets the daemon back.
-(disabled-app-daemons '("ggg-daemon"))
+;; Daemons this host does not run at all.  Empty: every daemon has an image it
+;; can run from.  The setting stays here because a host that cannot run one of
+;; them names it here and its service leaves (see `disabled-app-daemons' in
+;; docs/configuration.org).
+(disabled-app-daemons '())
 
 ;; Rootless Podman's /etc/subuid and /etc/subgid: one block of
 ;; `podman-subuid-count' ids per container account (the admin login and the
@@ -177,10 +181,11 @@
 ;; Every domain that gets a vhost and a Let's Encrypt certificate.  A
 ;; `:www' suffix adds the `www.' alias to the certificate and redirects
 ;; it to the bare domain.
-;; ~ggg.jointhefreeworld.org~ is not here: its vhost proxies to the ggg-daemon
-;; that `disabled-app-daemons' below takes off this host, and a vhost for a
-;; daemon the host does not run answers 502 to every visitor.  A host that
-;; turns Guix on adds the daemon back and the name with it.
+;; ~ggg.jointhefreeworld.org~ is back: ggg runs from its published image now,
+;; on the loopback port its nginx upstream already names (127.0.0.1:50055).
+;; A host that disables a daemon with `disabled-app-daemons' takes its vhost
+;; out of this list at the same time - a vhost for a daemon nobody runs answers
+;; 502 to every visitor.
 ;; ~sift.jointhefreeworld.org~ stays: it is the one name this tree keeps a
 ;; certificate for before its vhost exists (`nginx-server-blocks' renders no
 ;; block for it yet), so the ACME challenge needs it in this list.
@@ -197,6 +202,7 @@
    "grafana.jointhefreeworld.org"
    "wikimusic.jointhefreeworld.org"
    "pingwing.jointhefreeworld.org"
+   "ggg.jointhefreeworld.org"
    "sift.jointhefreeworld.org"
    "wip-site.jointhefreeworld.org"
    "visus-aeternus.jointhefreeworld.org"

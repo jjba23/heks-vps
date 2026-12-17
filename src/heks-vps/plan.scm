@@ -179,8 +179,15 @@ what the package said."
          (unless (eq? (stat:type (stat path)) 'regular)
            (error "cannot write a file over a non-file" path)))
        (let ((temporary (format #f "~a.heks-new.~a" path (getpid))))
+         ;; UTF-8 whatever the ambient locale says: a plan entry's content is
+         ;; UTF-8 text (the shell configuration's prompt is drawn with box and
+         ;; sign characters), and a cron job or an ISO build runs with LANG
+         ;; unset, where the default port encoding turns every one of them into
+         ;; a question mark.
          (call-with-output-file temporary
-           (lambda (port) (display (entry-content item) port)))
+           (lambda (port)
+             (set-port-encoding! port "UTF-8")
+             (display (entry-content item) port)))
          (chmod temporary (entry-mode item))
          (chown-if-root temporary (entry-owner item) (entry-group item))
          (rename-file temporary path)))

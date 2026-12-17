@@ -79,6 +79,10 @@
             app-container-state-mounts
             app-container-image
             app-container-environment
+            app-container-arguments
+            app-container-argv-tail
+            app-container-privileged
+            app-container-privileged?
             default-podman-users
             default-cache-users
             default-cache-paths
@@ -487,17 +491,24 @@ the toolchain they need is not on it."
 ;; project's manifest to run it: a job pulls the release into the admin
 ;; account's Podman storage under the local tag `app-container-image' names.
 ;;
-;; All five publish to GitHub Packages: every project's own container workflow
+;; All six publish to GitHub Packages: every project's own container workflow
 ;; builds its `Containerfile' on a push to trunk and pushes a `v*' tag to
 ;; `ghcr.io/jjba23/<project>:<version>' and `:latest', so the reference here is
 ;; the same one the project's README names.  A project that publishes nowhere
 ;; has no entry here and its daemon runs from its checkout.
+;;
+;; ggg published nowhere until its 2.5.0 image: its server was `maak
+;; production-server', which runs `guix time-machine', which is why a host
+;; with `enable-guix?' off could not run it at all.  The Guix requirement was
+;; the build's, not the server's - the image carries the compiled release, so
+;; ggg is a container like the rest now.
 (define app-containers
   '(("byggsteg" "ghcr.io/jjba23/byggsteg:latest")
     ("wikimusic" "ghcr.io/jjba23/wikimusic:latest")
     ("lucidplan" "ghcr.io/jjba23/lucidplan:latest")
     ("torikomi" "ghcr.io/jjba23/torikomi:latest")
-    ("pingwing" "ghcr.io/jjba23/pingwing:latest")))
+    ("pingwing" "ghcr.io/jjba23/pingwing:latest")
+    ("ggg" "ghcr.io/jjba23/ggg:latest")))
 
 (define (app-container-registry-image project)
   "Return the registry reference a containerized PROJECT's image is pulled from."
@@ -579,6 +590,33 @@ it knows the clone root."
   "Return the extra environment of a containerized PROJECT's daemon."
   (let ((entry (assoc project app-container-environments)))
     (if entry (cdr entry) '())))
+
+;; What a containerized project's image is *started with*, after the image name.
+;; Most images carry an ENTRYPOINT that needs no arguments; ggg's is `ggg'
+;; itself, so it wants the server's flags - the same ones the README's
+;; container example passes, on the loopback address and the port nginx's
+;; `ggg-proxy' upstream already names (127.0.0.1:50055).  An entry here is
+;; (PROJECT ARGUMENT ...).
+(define app-container-arguments
+  '(("ggg" "--serve" "--host" "127.0.0.1" "--port" "50055")))
+
+(define (app-container-argv-tail project)
+  "Return the arguments a containerized PROJECT's image is started with."
+  (let ((entry (assoc project app-container-arguments)))
+    (if entry (cdr entry) '())))
+
+;; The projects whose container needs more than an ordinary container's
+;; privileges: byggsteg builds in containers, and its own documentation names
+;; the two ways to give it a runtime - `privileged: true' (podman in podman,
+;; the image carries podman) or a mounted Docker socket.  This tree mounts the
+;; admin account's rootless Podman socket and runs the container privileged:
+;; the daemon's jobs clone, build and write into the deployment's own
+;; directories, which a container without that does not reach.
+(define app-container-privileged '("byggsteg"))
+
+(define (app-container-privileged? project)
+  "Return #t when containerized PROJECT's container runs with --privileged."
+  (and (member project app-container-privileged) #t))
 
 (define default-podman-users '("joe" "byggsteg-runner"))
 (define default-cache-users '("joe" "byggsteg-runner" "root"))

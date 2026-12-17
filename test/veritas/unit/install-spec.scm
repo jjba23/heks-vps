@@ -27,6 +27,7 @@
   #:use-module (heks-vps plan)
   #:use-module (heks-vps install)
   #:use-module (heks-vps services)
+  #:use-module (heks-vps shell)
   #:export (spec))
 
 (define (contains? text needle)
@@ -68,6 +69,17 @@
 
 (define (read-all path)
   (call-with-input-file path get-string-all))
+
+(define (read-all-utf8 path)
+  "Read PATH as UTF-8, whatever the locale this test runs under says.
+
+A plan entry is written as UTF-8 on purpose (the shell configuration's prompt
+is drawn with a sigil and a box), and a machine without the locale installed
+reads a file back as ASCII - the test says which encoding it means."
+  (call-with-input-file path
+    (lambda (port)
+      (set-port-encoding! port "UTF-8")
+      (get-string-all port))))
 
 (define (guile-syntax-ok? path)
   (zero? (system* "guile" "--no-auto-compile" "-c"
@@ -123,7 +135,8 @@
                     #:name "The core configuration files are present")))
               (test "Every Service Has a Run Script and an Enable Link"
                 (let ((services '("nginx" "icecast" "mpd" "postgresql"
-                                  "heks-vps-network" "heks-vps-node-exporter"
+                                  "heks-vps-network" "heks-vps-storage"
+                                  "heks-vps-node-exporter"
                                   "byggsteg-daemon" "torikomi-daemon"
                                   "lucidplan-daemon" "symbanta-api-daemon"
                                   "wikimusic-daemon" "pingwing-daemon"
@@ -154,15 +167,31 @@
                    links)))
               (test "Every Generated Script Is Guile Scheme and Parses"
                 (let* ((all (staged-files root))
+                       ;; The server's bash configuration is the one .sh file
+                       ;; the plan stages: it *is* bash, and Void's
+                       ;; /etc/bash/bashrc sources /etc/bash/bashrc.d/*.sh.
                        (shell-files (filter (lambda (path)
-                                              (string-suffix? ".sh" path)) all))
+                                              (and (string-suffix? ".sh" path)
+                                                   (not (string=? path
+                                                                  (string-append
+                                                                   root shell-rc-path)))))
+                                            all))
                        (scripts (filter (lambda (path)
                                           (and (not (string-prefix? "/var/cache" path))
                                                (or (guile-script? path)
                                                    (string-suffix? ".scm" path))))
                                         all)))
                   (assert-equal #:expect '() #:got shell-files
-                    #:name "No .sh file is staged")
+                    #:name "No .sh file is staged except the shell configuration")
+                  (assert-true (file-exists? (string-append root shell-rc-path))
+                    #:name "The bash configuration is staged where Void's bashrc looks")
+                  (assert-true
+                   (zero? (system* "bash" "-n" (string-append root shell-rc-path)))
+                   #:name "and bash parses it")
+                  (assert-true
+                   (contains? (read-all-utf8 (string-append root shell-rc-path))
+                              (string (integer->char #x3bb)))
+                   #:name "it is UTF-8: the prompt wears the sigil")
                   (assert-true (> (length scripts) 40)
                     #:name "The Guile scripts were found")
                   (for-each (lambda (path)
@@ -301,9 +330,13 @@
                     "GUIX_LOCPATH")
                    #:name "The installer job carries the login shell's locales")
                   (assert-equal #:expect '()
-                    #:got (filter (lambda (path) (string-suffix? ".sh" path))
+                    #:got (filter (lambda (path)
+                                    (and (string-suffix? ".sh" path)
+                                         (not (string=? path
+                                                        (string-append
+                                                         guix-root shell-rc-path)))))
                                   (staged-files guix-root))
-                    #:name "No shell file is staged, even with Guix enabled")
+                    #:name "No shell file is staged, even with Guix enabled, but the shell configuration")
                   (assert-true
                    (guile-syntax-ok?
                     (format #f "~a/etc/sv/guix-daemon/run" guix-root))

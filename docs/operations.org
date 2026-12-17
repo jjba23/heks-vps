@@ -272,6 +272,37 @@ A tool whose launcher is already on ~PATH~ is left alone: a machine that
 already has one from a distribution package or a Guix profile is not a
 machine that needs a second copy.
 
+* The Storage Box mount (heks-vps-storage)
+
+The radio's music library and, on a host that keeps the cluster on the box, the
+PostgreSQL data directory live on the Hetzner Storage Box under ~storage-mount~
+(~/mnt/wolkenschlosslagerung~).  The mount itself is the operator's - an entry
+in ~/etc/fstab~, CIFS or sshfs - but *something has to mount it*: Void's boot
+mounts with ~mount -a -O no_netdev~, so an entry that needs the network is left
+for whoever comes after, and nothing came.  mpd exited with ~Failed to access
+/mnt/wolkenschlosslagerung/music~ and PostgreSQL waited out its three minutes
+and refused to start, on every retry.
+
+The ~heks-vps-storage~ service (~(heks-vps runtime)'s ~run-storage-service~) is
+that whoever: it runs ~mount -a~ when it starts and again every five minutes,
+quietly unless the command failed.  ~mount -a~ mounts what is not mounted yet
+and leaves what is, so the same service puts a dropped network mount back.
+
+Two forms of fstab entry work; this host uses the second:
+
+- *CIFS*, the default: ~//u600604.your-storagebox.de/u600604 /mnt/wolkenschlosslagerung cifs credentials=/etc/cifs-credentials,uid=postgres,gid=postgres,...~
+  - the cluster's directory has to be the postgres account's, and the account's
+  CIFS password lives in a mode-0600 credentials file.  Hetzner's Samba service
+  has to offer the account a share; when it does not, ~smbclient -L~ shows only
+  ~IPC$~ and a tree connect answers ~NT_STATUS_BAD_NETWORK_NAME~, which is the
+  state this host's box was in.
+- *sshfs*, which needs nothing from the box but SFTP: ~wolkenschlosslagerung:music /mnt/wolkenschlosslagerung/music fuse.sshfs _netdev,allow_other,Port=23,IdentityFile=/root/.ssh/wolk_id,...~
+  - the path after the colon is *relative*: the box's SFTP is chrooted to the
+  home directory, so ~/music~ names a directory that is not there.  ~allow_other~
+  is what lets mpd (not root) read the mount.  PostgreSQL is not put on sshfs -
+  it wants POSIX locks and fsync - so a host that mounts over sshfs keeps the
+  cluster on its own disk (see ~postgresql-data-directory~ in ~config.scm~).
+
 * Application daemons and PostgreSQL
 
 Seven application daemons can run from the checkouts under
@@ -283,13 +314,14 @@ Seven application daemons can run from the checkouts under
 
 A daemon named in ~containerized-apps~ runs in a Podman container instead of as
 ~maak production-server~ in the checkout; the others (~symbanta-api-daemon~
-and ~ggg-daemon~ today) run the command directly, as the admin account and out
-of its home directory - the checkouts are that account's, and a daemon run as
-root had root-owned build output in an admin-owned tree and made git refuse
-the repository (~repository path ... is not owned by current user~).  By
-default the five containerized daemons are ~byggsteg-daemon~,
-~wikimusic-daemon~, ~lucidplan-daemon~, ~torikomi-daemon~ and
-~pingwing-daemon~.
+today) run the command directly, as the admin account and out of its home
+directory - the checkouts are that account's, and a daemon run as root had
+root-owned build output in an admin-owned tree and made git refuse the
+repository (~repository path ... is not owned by current user~).  By default
+the six containerized daemons are ~byggsteg-daemon~, ~wikimusic-daemon~,
+~lucidplan-daemon~, ~torikomi-daemon~, ~pingwing-daemon~ and ~ggg-daemon~;
+~ggg-daemon~ was the last one to get an image (2.5.0), and until it had one it
+was what ~disabled-app-daemons~ was for.
 
 A daemon named in ~disabled-app-daemons~ is not a service on this host at all:
 no ~/etc/sv~ directory, no enable link, nothing for ~restart-app-daemons~ to
@@ -297,26 +329,30 @@ restart - and an apply *removes* the directory and the link an earlier apply
 left, because removing a name from the plan does not remove what is on the
 disk (~absent-entry~ is the one plan entry that deletes).  Its vhost leaves
 ~nginx-sites~ at the same time: a vhost whose daemon is not running answers
-502 to every visitor, which is what ~ggg.jointhefreeworld.org~ did until it
-came out of the list.  ~config.scm~ disables ~ggg-daemon~, because ggg
-publishes no container image and its ~maak production-server~ runs ~guix
-time-machine~, and this host has ~enable-guix?~ at ~#f~: supervised, the
-service exited every second with ~guix: not found~ and its log was that line
-and nothing else.  A host with Guix on drops the entry from
-~disabled-app-daemons~ and gets the daemon back.
+502 to every visitor, which is what ~ggg.jointhefreeworld.org~ did while ggg
+had no image.  The list is empty in ~config.scm~ now that every daemon has one.
 
 A containerized daemon's image is the project's own published, self-contained
 release, so this server needs neither Guix nor the project's manifest to run
 it: each project's ~Containerfile~ is built by its container workflow on a push
 to trunk and published to GitHub Packages from a ~v*~ tag, so the reference is
 ~ghcr.io/jjba23/byggsteg~, ~ghcr.io/jjba23/wikimusic~, ~ghcr.io/jjba23/lucidplan~,
-~ghcr.io/jjba23/torikomi~ or ~ghcr.io/jjba23/pingwing~ (the ~:version~ tag of
-the release and ~:latest~).  A project that publishes nowhere has no entry in
-~core:app-containers~ and its daemon keeps running from its checkout; a daemon
-whose image is not in the registry yet waits for it, logging what it is
-waiting for once a minute, until ~pull-app-images~ has fetched it.  A registry
-that wants a login (a private GitHub package, say) is logged into once as the
-admin account: ~podman login ghcr.io~.
+~ghcr.io/jjba23/torikomi~, ~ghcr.io/jjba23/pingwing~ or ~ghcr.io/jjba23/ggg~
+(the ~:version~ tag of the release and ~:latest~).  A project that publishes
+nowhere has no entry in ~core:app-containers~ and its daemon keeps running from
+its checkout; a daemon whose image is not in the registry yet waits for it,
+logging what it is waiting for once a minute, until ~pull-app-images~ has
+fetched it.  A registry that wants a login (a private GitHub package, say) is
+logged into once as the admin account: ~podman login ghcr.io~.
+
+Two images need more than an ordinary container, and ~core.scm~ says so:
+~core:app-container-argv-tail~ is what the image's entrypoint is started with
+(ggg's image *is* its CLI, so it gets ~--serve --host 127.0.0.1 --port 50055~ -
+the port nginx's ~ggg-proxy~ upstream names) and ~core:app-container-privileged~
+is the list that runs with ~--privileged~.  byggsteg is on that list: it builds
+in containers, its own documentation asks a container that runs podman inside
+it for the privilege, and a job has to reach the clones, the artifacts and the
+runtime its builds start in.
 
 *Where an application's state lives: one /etc directory per app.*  What a
 deployment owns - the ~env.scm~ an instance seals its sessions with, the SQLite
@@ -586,6 +622,39 @@ cat /var/lib/prometheus/node-exporter/heks_vps_security.prom
 - ~/etc/sysctl.d/heks-vps.conf~ enables SYN cookies, harder BPF/kptr
   restrictions, backlog tuning and other network hardening from
   ~(heks-vps firewall)~.
+
+* The shell (bash configuration)
+
+Every interactive bash on the host is dressed by
+~/etc/bash/bashrc.d/heks-vps.sh~, rendered from ~(heks-vps shell)~.  Void's
+~/etc/bash/bashrc~ sources ~/etc/bash/bashrc.d/*.sh~ for any interactive shell,
+so root and the admin account get the same prompt without either account's
+dotfiles being written, and an ISO install carries it like every other plan
+file.  It is the minimal, server-shaped relative of ~heks-bash~:
+
+- the prompt is the two-line frame heks-bash draws - ~╭─ user@host λ void/vps
+  ~/path~ above, ~╰─ branch ✚2 ↑1  λ~ below - with the path trimmed to three
+  components, the git branch, its dirty count and its divergence, and the
+  accent in red (196) for root and 99 for everybody else;
+- a Lispy greeting from a small pool (~(display "hello from the metal")~,
+  ~;; a server is a function from requests to answers~, ~(map + (list 1 2 3))~)
+  and one line about the machine: uptime, load, the root filesystem and how
+  many runit services are not running;
+- a big, timestamped, de-duplicated history; readline completion that ignores
+  case and completes ambiguous names; ~less~ as pager with ~-F -I -M -R~;
+  ~mg~ as editor;
+- the verbs a server wants: ~about~, ~svs~ (the services that are not running),
+  ~ports~ (~ss -tlnp~), ~logs~ (a heks-vps job log), ~mkcd~, ~up~, ~hgrep~,
+  ~gst~, ~cdvps~ (the heks-vps checkout) and ~reload~;
+- what it leaves out is everything that only makes sense at a workstation: the
+  editor client, the notification and JSON helpers, the pager keymap, the REPL
+  verbs.
+
+~promptvars~ is turned *off*: nothing in ~PS1~ is expanded, so a directory
+named ~$(cmd)~ reaches the prompt as text and no escaping is needed - a server
+has no terminal hook that wants a command substitution in its prompt.  The
+colour fallback is the usual one: ~NO_COLOR~, ~TERM=dumb~ or ~CC_PLAIN=1~ gives
+the same prompt without escapes.
 
 * Getting root
 

@@ -70,7 +70,7 @@ that knows the account's uid."
   (let ((checkout (join-path (set:clone-root) project "trunk")))
     (call-script
      'runtime "run-app-daemon-container"
-     (format #f "#:log-file ~s~%  #:name ~s~%  #:image ~s~%  #:directory ~s~%  #:user ~s~%  #:state-directory ~s~%  #:mounts '~s~%  #:extra-env '~s"
+     (format #f "#:log-file ~s~%  #:name ~s~%  #:image ~s~%  #:directory ~s~%  #:user ~s~%  #:state-directory ~s~%  #:mounts '~s~%  #:extra-env '~s~%  #:arguments '~s~%  #:privileged? ~a"
              (service-log-file name)
              name
              (core:app-container-image project)
@@ -83,7 +83,9 @@ that knows the account's uid."
                                 (string-append checkout ":" (cdr mount))
                                 (string-append (car mount) ":" (cdr mount))))
                           (core:app-container-mounts project)))
-             (core:app-container-environment project)))))
+             (core:app-container-environment project)
+             (core:app-container-argv-tail project)
+             (if (core:app-container-privileged? project) "#t" "#f")))))
 
 (define (app-daemon-run-script name project extra-env)
   (if (containerized-daemon? name)
@@ -224,6 +226,15 @@ ClientAliveCountMax 3
                        (service-log-file 'node-exporter)
                        (set:metrics-directory))))
 
+(define (storage-run-script)
+  ;; Void's boot mounts fstab entries with `mount -a -O no_netdev', so an entry
+  ;; that needs the network - the Storage Box, whether CIFS or sshfs - is left
+  ;; for whoever comes after: this service.  It mounts what fstab has and is not
+  ;; mounted yet, and looks again every few minutes, which is also what puts a
+  ;; dropped sshfs mount back.
+  (call-script 'runtime "run-storage-service"
+               (format #f "#:log-file ~s" (service-log-file 'storage))))
+
 (define (enable-sshd-include-script)
   (call-script 'runtime "enable-sshd-include"
                (format #f "#:log-file ~s~%  #:config ~s~%  #:dropin-dir ~s"
@@ -240,6 +251,7 @@ ClientAliveCountMax 3
     (cons "mpd" (mpd-run-script))
     (cons "postgresql" (postgresql-run-script))
     (cons "heks-vps-network" (network-run-script))
+    (cons "heks-vps-storage" (storage-run-script))
     (cons "heks-vps-node-exporter" (node-exporter-run-script)))
    (map (lambda (daemon)
           (cons (car daemon)

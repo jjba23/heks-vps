@@ -44,6 +44,7 @@
   #:use-module (heks-vps packages)
   #:use-module (heks-vps monitoring)
   #:use-module (heks-vps stores)
+  #:use-module (heks-vps shell)
   #:use-module (heks-vps containers)
   #:use-module (heks-vps install)
   #:use-module ((heks-vps runtime) #:prefix rt:)
@@ -1546,9 +1547,32 @@
           #:name "Cache cleanup names them and root")))
     (test "Byggsteg Runs in a Podman Container"
       (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries)))
-            (other (read-entry "/etc/sv/ggg-daemon/run" (services-entries))))
+            (other (read-entry "/etc/sv/symbanta-api-daemon/run" (services-entries)))
+            (ggg (read-entry "/etc/sv/ggg-daemon/run" (services-entries))))
         (assert-true (contains? script "run-app-daemon-container")
           #:name "The daemon runs in a container")
+        ;; byggsteg builds in containers: its own documentation asks a container
+        ;; that runs podman inside it for --privileged, and a job's clone, its
+        ;; artifacts and the runtime its builds start in need the reach.
+        (assert-true (contains? script "#:privileged? #t")
+          #:name "byggsteg's container is privileged: it builds in containers")
+        (assert-true (contains? script "run-app-daemon-container")
+          #:name "and it is still the application's own image")
+        ;; ggg's image is its CLI, so the server flags are the arguments.
+        (assert-true (contains? ggg "run-app-daemon-container")
+          #:name "ggg runs in its published image")
+        (assert-true (contains? ggg "localhost/heks-vps-ggg:latest")
+          #:name "under the local tag the pull job fills")
+        (assert-true
+         (contains? (read-entry "/etc/heks-vps/jobs/pull-app-images.scm"
+                                (jobs-entries))
+                    "ghcr.io/jjba23/ggg:latest")
+         #:name "and the pull job fetches the image ghcr.io publishes")
+        (assert-true (contains? ggg
+                                "#:arguments '(\"--serve\" \"--host\" \"127.0.0.1\" \"--port\" \"50055\")")
+          #:name "started with the server flags on the port nginx proxies")
+        (assert-true (contains? ggg "#:privileged? #f")
+          #:name "and without privileges it does not need")
         (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
           #:name "The run script names the image")
         (assert-true (contains? script "BYGGSTEG_ENV=/etc/byggsteg/env.scm")
@@ -1575,6 +1599,39 @@
         (assert-equal #:expect #f
           #:got (contains? other "#:user \"root\"")
           #:name "and not as root, whose git refuses an admin-owned repository")))
+    (test "The Server's Shell Is Minimal and Lispy"
+      ;; The bash configuration is the one .sh file this tree stages: Void's
+      ;; /etc/bash/bashrc sources /etc/bash/bashrc.d/*.sh for every interactive
+      ;; shell, so root and the admin account get the same prompt.
+      (let ((text shell-rc-text))
+        (assert-equal #:expect "/etc/bash/bashrc.d/heks-vps.sh"
+          #:got shell-rc-path
+          #:name "It is staged where Void's bashrc looks")
+        (for-each
+         (lambda (piece)
+           (assert-true (contains? text piece)
+             #:name (format #f "The rc carries ~s" piece)))
+         '("[[ $- != *i* ]] && return"
+           "shopt -u promptvars"
+           "HISTSIZE=50000"
+           "PS1="
+           "PROMPT_COMMAND=_hv_prompt"
+           "about ()"
+           "svs ()"
+           "ports ()"
+           "logs ()"
+           "cdvps ()"))
+        (assert-true (contains? text (string (integer->char #x3bb)))
+          #:name "The prompt wears the lambda")
+        (assert-true (contains? text (string (integer->char #x256d)))
+          #:name "and is drawn as the two-line frame heks-bash uses")
+        (assert-true (contains? text "(display \"hello from the metal\")")
+          #:name "The greeting is Lisp")
+        (for-each
+         (lambda (left-out)
+           (assert-equal #:expect #f #:got (contains? text left-out)
+             #:name (format #f "and does not carry the workstation helper ~a" left-out)))
+         '("notify ()" "json ()" "calc ()" "serve ()" "ble.sh" "EDITOR=smart_emacsclient"))))
     (test "A Disabled Daemon Is Not a Service"
       ;; ggg's production-server runs `guix time-machine'; on a host with
       ;; `enable-guix?' off the service exited every second.  Disabling the
@@ -1755,10 +1812,22 @@
           #:expect (format #f "ghcr.io/jjba23/~a:latest" project)
           #:got (core:app-container-registry-image project)
           #:name (format #f "~a is pulled from GitHub Packages, where its container workflow publishes it" project)))
-       '("byggsteg" "wikimusic" "lucidplan" "torikomi" "pingwing"))
+       '("byggsteg" "wikimusic" "lucidplan" "torikomi" "pingwing" "ggg"))
       (assert-equal #:expect #f
-        #:got (core:app-container-registry-image "ggg")
+        #:got (core:app-container-registry-image "symbanta")
         #:name "A project that publishes no image has none to pull")
+      (assert-equal #:expect '("--serve" "--host" "127.0.0.1" "--port" "50055")
+        #:got (core:app-container-argv-tail "ggg")
+        #:name "ggg's image is its CLI, so it is started with the server flags")
+      (assert-equal #:expect '()
+        #:got (core:app-container-argv-tail "byggsteg")
+        #:name "an image whose entrypoint needs no arguments gets none")
+      (assert-equal #:expect #t
+        #:got (core:app-container-privileged? "byggsteg")
+        #:name "byggsteg's container runs privileged: it builds in containers")
+      (assert-equal #:expect #f
+        #:got (core:app-container-privileged? "ggg")
+        #:name "and a badge server does not")
       (assert-equal #:expect '(("/etc/byggsteg" . "/etc/byggsteg"))
         #:got (core:app-container-mounts "byggsteg")
         #:name "byggsteg mounts its deployment state at /etc/byggsteg")

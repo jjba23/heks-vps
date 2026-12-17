@@ -41,6 +41,7 @@
   #:use-module (heks-vps host)
   #:use-module (heks-vps apps)
   #:use-module (heks-vps services)
+  #:use-module (heks-vps shell)
   #:use-module (heks-vps stores)
   #:export (accounts-script
             install-tools-script
@@ -195,6 +196,7 @@ need the checkout to know what to fetch or what to check it against."
    (containers-entries)
    (if (set:enable-monitoring?) (monitoring-entries) '())
    (security-entries)
+   (shell-entries)
    (services-entries)
    (install-entries)
    (install-commands)))

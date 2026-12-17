@@ -65,6 +65,7 @@
             run-mpd-service
             run-postgresql-service
             run-network-service
+            run-storage-service
             run-node-exporter-service
             run-app-daemon
             run-app-daemon-container
@@ -676,6 +677,34 @@ and why in the service's own log instead."
         (format #t "heks-vps-network: ip6tables-restore reported an error (exit ~a)~%" st))))
   (drop-exec #f (list "/usr/bin/sleep" "infinity")))
 
+(define* (run-storage-service #:key
+                              (log-file "/var/log/heks-vps/storage.log")
+                              (interval-seconds 300)
+                              (mount-command (list "mount" "-a")))
+  "Mount the fstab entries that need the network, and keep them mounted.
+
+Void's boot mounts with `mount -a -O no_netdev', so anything that needs the
+network - the Hetzner Storage Box, over CIFS or over sshfs - is left for
+whoever comes after.  Nothing came: the radio's music library and the
+PostgreSQL cluster both wait for a mount under /mnt that no service made, mpd
+exited with `Failed to access /mnt/wolkenschlosslagerung/music' and the
+database waited out its three minutes and refused to start, on every retry.
+
+`mount -a' is what mounts what is not mounted yet and leaves what is alone, so
+it is also what puts a dropped network mount back: the check repeats every
+INTERVAL-SECONDS (five minutes) and stays quiet when it worked.  The service
+sleeps between checks, as `heks-vps-network' does: the mount belongs to the
+kernel, not to this process."
+  (redirect-to-log! log-file)
+  (let loop ()
+    (let ((status (catch #t (lambda () (run-command mount-command))
+                         (lambda args 127))))
+      (unless (zero? status)
+        (format #t "storage: ~a exited ~a~%" (string-join mount-command " ")
+                status)))
+    (sleep interval-seconds)
+    (loop)))
+
 (define* (run-node-exporter-service #:key
                                     (log-file "/var/log/heks-vps/node-exporter.log")
                                     (textfile-dir default-metrics-directory))
@@ -793,6 +822,8 @@ daemon's run script has to, or Podman refuses to store anything."
                                    user
                                    (mounts '())
                                    (extra-env '())
+                                   (arguments '())
+                                   (privileged? #f)
                                    (state-directory "/var/lib/heks-vps/containers")
                                    (wait-seconds 60))
   "Run the application daemon NAME in the Podman container IMAGE.
@@ -813,6 +844,12 @@ the same path - the clone root and state root, so the clones, artifacts and
 Artanis' prv/ directory survive a replaced container.  The host's account
 database is mounted read-only so a `getpwuid' on the container's own uid answers
 instead of returning #f.
+
+ARGUMENTS are the arguments the image's entrypoint is given (ggg's image is its
+CLI, so it is started with `--serve --host 127.0.0.1 --port 50055'), and
+PRIVILEGED? adds `--privileged' for a container that needs more than an
+ordinary one - byggsteg builds in containers, which is what its own
+documentation asks a privileged container for.
 
 Until the image exists the daemon waits rather than exiting: a runit service
 that exits is restarted every second, and the log of a machine whose image is
@@ -893,7 +930,13 @@ times."
                          all-mounts)
                         (list "--volume" "/etc/passwd:/etc/passwd:ro"
                               "--volume" "/etc/group:/etc/group:ro")
-                        (list image))))
+                        ;; byggsteg builds in containers: `--privileged' is
+                        ;; what its own documentation asks for (podman in
+                        ;; podman) and what lets a job reach the clone, the
+                        ;; artifacts and the runtime its builds start in.
+                        (if privileged? (list "--privileged") '())
+                        (list image)
+                        (append arguments))))
             (umask #o002)
             (run-supervised-service
              #:log-file log-file
