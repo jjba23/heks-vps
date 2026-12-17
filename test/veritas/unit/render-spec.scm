@@ -1475,7 +1475,7 @@
           #:name "Cache cleanup names them and root")))
     (test "Byggsteg Runs in a Podman Container"
       (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries)))
-            (pingwing (read-entry "/etc/sv/pingwing-daemon/run" (services-entries))))
+            (other (read-entry "/etc/sv/ggg-daemon/run" (services-entries))))
         (assert-true (contains? script "run-app-daemon-container")
           #:name "The daemon runs in a container")
         (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
@@ -1494,15 +1494,16 @@
           #:name "The container is the admin account's")
         (assert-true (contains? script "/etc/byggsteg:/etc/byggsteg")
           #:name "The deployment's state root is mounted where its image reads it")
-        (assert-true (contains? pingwing "run-app-daemon ")
+        (assert-true (contains? other "run-app-daemon ")
           #:name "A daemon that is not containerized still runs from its checkout")
         (assert-equal #:expect #f
-          #:got (contains? pingwing "run-app-daemon-container")
+          #:got (contains? other "run-app-daemon-container")
           #:name "and not in a container")))
     (test "The Artanis Daemons Run From Their Published Images"
       (let ((wikimusic (read-entry "/etc/sv/wikimusic-daemon/run" (services-entries)))
             (lucidplan (read-entry "/etc/sv/lucidplan-daemon/run" (services-entries)))
-            (torikomi (read-entry "/etc/sv/torikomi-daemon/run" (services-entries))))
+            (torikomi (read-entry "/etc/sv/torikomi-daemon/run" (services-entries)))
+            (pingwing (read-entry "/etc/sv/pingwing-daemon/run" (services-entries))))
         (assert-true (contains? wikimusic "run-app-daemon-container")
           #:name "wikimusic runs in its image")
         (assert-true (contains? wikimusic "localhost/heks-vps-wikimusic:latest")
@@ -1524,7 +1525,8 @@
              (assert-true
               (contains? script (format #f "/etc/~a:/etc/~a" project project))
               #:name (format #f "~a's state directory is mounted at /etc/~a" project project))))
-         (list (cons "lucidplan" lucidplan) (cons "torikomi" torikomi)))))
+         (list (cons "lucidplan" lucidplan) (cons "torikomi" torikomi)
+               (cons "pingwing" pingwing)))))
     (test "Every Containerized Application Has Its Own State Directory"
       (let* ((entries (apps-entries))
              (state-dir (lambda (path)
@@ -1544,7 +1546,7 @@
              (assert-equal #:expect (set:admin-user) #:got (entry-owner entry)
                #:name (format #f "/etc/~a belongs to the account its container runs as"
                                project))))
-         '("byggsteg" "wikimusic" "lucidplan" "torikomi"))
+         '("byggsteg" "wikimusic" "lucidplan" "torikomi" "pingwing"))
         (assert-true (contains? script "prepare-app-state")
           #:name "The job that seeds them calls the runtime")
         (for-each
@@ -1554,7 +1556,7 @@
                        (format #f "/etc/byggsteg/job-clone/~a/trunk\" \"/etc/~a\""
                                project project))
             #:name (format #f "~a's checkout and state directory are named" project)))
-         '("byggsteg" "wikimusic" "lucidplan" "torikomi"))
+         '("byggsteg" "wikimusic" "lucidplan" "torikomi" "pingwing"))
         (assert-true (contains? script (format #f "#:owner ~s" (set:admin-user)))
           #:name "The state directories are given to the admin account")
         (let ((sunk (state-dir "/etc/torikomi/sunk")))
@@ -1575,7 +1577,8 @@
          ("byggsteg" . "/etc/byggsteg")
          ("lucidplan" . "/etc/lucidplan")
          ("torikomi" . "/etc/torikomi")
-         ("pingwing" . "/srv/clone/pingwing/trunk")))
+         ("pingwing" . "/etc/pingwing")
+         ("ggg" . "/srv/clone/ggg/trunk")))
       (assert-equal #:expect '("wikimusic.db")
         #:got (cadddr (backup-project-spec "wikimusic" "/srv/clone"))
         #:name "and still backs up the database file itself")
@@ -1609,7 +1612,8 @@
          '(("byggsteg" . "ghcr.io/jjba23/byggsteg:latest")
            ("wikimusic" . "ghcr.io/jjba23/wikimusic:latest")
            ("lucidplan" . "ghcr.io/jjba23/lucidplan:latest")
-           ("torikomi" . "ghcr.io/jjba23/torikomi:latest")))
+           ("torikomi" . "ghcr.io/jjba23/torikomi:latest")
+           ("pingwing" . "ghcr.io/jjba23/pingwing:latest")))
         (assert-true (contains? cron "/etc/heks-vps/jobs/pull-app-images.scm")
           #:name "The job is in the cron")
         (assert-true (contains? cron "12 * * * *")
@@ -1624,9 +1628,9 @@
           #:expect (format #f "ghcr.io/jjba23/~a:latest" project)
           #:got (core:app-container-registry-image project)
           #:name (format #f "~a is pulled from GitHub Packages, where its container workflow publishes it" project)))
-       '("byggsteg" "wikimusic" "lucidplan" "torikomi"))
+       '("byggsteg" "wikimusic" "lucidplan" "torikomi" "pingwing"))
       (assert-equal #:expect #f
-        #:got (core:app-container-registry-image "pingwing")
+        #:got (core:app-container-registry-image "ggg")
         #:name "A project that publishes no image has none to pull")
       (assert-equal #:expect '(("/etc/byggsteg" . "/etc/byggsteg"))
         #:got (core:app-container-mounts "byggsteg")
@@ -1638,7 +1642,7 @@
         #:got (core:app-state-directory "lucidplan")
         #:name "each application has one /etc subdirectory for its state")
       (assert-equal #:expect '()
-        #:got (core:app-container-mounts "pingwing")
+        #:got (core:app-container-mounts "ggg")
         #:name "A project with no image has no state to mount")
       (assert-true
         (if (member "BYGGSTEG_ENV=/etc/byggsteg/env.scm"
@@ -1655,7 +1659,7 @@
          (assert-true (if (member name (set:containerized-apps)) #t #f)
            #:name (format #f "~a is containerized by default" name)))
        '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
-         "torikomi-daemon"))
+         "torikomi-daemon" "pingwing-daemon"))
       (parameterize ((set:containerized-apps '()))
         (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries))))
           (assert-equal #:expect #f

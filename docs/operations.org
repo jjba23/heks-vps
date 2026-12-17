@@ -248,18 +248,18 @@ Seven application runit services run from the checkouts under
 ~ggg-daemon~.
 
 A daemon named in ~containerized-apps~ runs in a Podman container instead of as
-~maak production-server~ in the checkout; the others (~symbanta-api-daemon~,
-~pingwing-daemon~, ~ggg-daemon~ today) run the command directly.  By default
-the four containerized daemons are ~byggsteg-daemon~, ~wikimusic-daemon~,
-~lucidplan-daemon~ and ~torikomi-daemon~.
+~maak production-server~ in the checkout; the others (~symbanta-api-daemon~
+and ~ggg-daemon~ today) run the command directly.  By default the five
+containerized daemons are ~byggsteg-daemon~, ~wikimusic-daemon~,
+~lucidplan-daemon~, ~torikomi-daemon~ and ~pingwing-daemon~.
 
 A containerized daemon's image is the project's own published, self-contained
 release, so this server needs neither Guix nor the project's manifest to run
 it: each project's ~Containerfile~ is built by its container workflow on a push
 to trunk and published to GitHub Packages from a ~v*~ tag, so the reference is
-~ghcr.io/jjba23/byggsteg~, ~ghcr.io/jjba23/wikimusic~, ~ghcr.io/jjba23/lucidplan~
-or ~ghcr.io/jjba23/torikomi~ (the ~:version~ tag of the release and
-~:latest~).  A project that publishes nowhere has no entry in
+~ghcr.io/jjba23/byggsteg~, ~ghcr.io/jjba23/wikimusic~, ~ghcr.io/jjba23/lucidplan~,
+~ghcr.io/jjba23/torikomi~ or ~ghcr.io/jjba23/pingwing~ (the ~:version~ tag of
+the release and ~:latest~).  A project that publishes nowhere has no entry in
 ~core:app-containers~ and its daemon keeps running from its checkout; a daemon
 whose image is not in the registry yet waits for it, logging what it is
 waiting for once a minute, until ~pull-app-images~ has fetched it.  A registry
@@ -270,13 +270,14 @@ admin account: ~podman login ghcr.io~.
 deployment owns - the ~env.scm~ an instance seals its sessions with, the SQLite
 database, wikimusic's upload directory, torikomi's ~sunk/~ directory - is in
 ~/etc/<project>~: ~/etc/byggsteg~, ~/etc/wikimusic~, ~/etc/lucidplan~,
-~/etc/torikomi~.  It does not live in the checkout, which a ~git pull~, a
-freshly unpacked tarball or a replaced image may take with it, and it is where
-the images look anyway (wikimusic's links ~/etc/wikimusic/env.scm~,
-~wikimusic.db~ and ~upload~ into ~/app~; byggsteg's reads ~/etc/byggsteg~,
-which is also why ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~ name
-~/etc/byggsteg/env.scm~ and ~/etc/byggsteg/byggsteg.db~; lucidplan's links
-~/etc/lucidplan/env.scm~ and ~lucidplan.db~; torikomi's links
+~/etc/torikomi~, ~/etc/pingwing~.  It does not live in the checkout, which a
+~git pull~, a freshly unpacked tarball or a replaced image may take with it,
+and it is where the images look anyway (wikimusic's links
+~/etc/wikimusic/env.scm~, ~wikimusic.db~ and ~upload~ into ~/app~;
+byggsteg's reads ~/etc/byggsteg~, which is also why ~BYGGSTEG_ENV~ and
+~BYGGSTEG_DB~ name ~/etc/byggsteg/env.scm~ and ~/etc/byggsteg/byggsteg.db~;
+lucidplan's links ~/etc/lucidplan/env.scm~ and ~lucidplan.db~; pingwing's links
+~/etc/pingwing/env.scm~ and ~pingwing.db~; torikomi's links
 ~/etc/torikomi/env.scm~ and ~sunk/~ into ~/app~).
 
 The plan stages each ~/etc/<project>~ as a directory of the admin account
@@ -307,8 +308,9 @@ A containerized daemon's run script is ~run-app-daemon-container~:
   ~/etc/heks-vps/jobs/pull-app-images.scm~ (cron ~/etc/cron.d/heks-vps~, hourly
   at minute 12) from the registry reference ~core:app-container-registry-image~
   names -- ~ghcr.io/jjba23/byggsteg:latest~, ~ghcr.io/jjba23/wikimusic:latest~,
-  ~ghcr.io/jjba23/lucidplan:latest~, ~ghcr.io/jjba23/torikomi:latest~ -- into
-  the admin account's rootless storage;
+  ~ghcr.io/jjba23/lucidplan:latest~, ~ghcr.io/jjba23/torikomi:latest~,
+  ~ghcr.io/jjba23/pingwing:latest~ -- into the admin account's rootless
+  storage;
 - the checkout is bind-mounted at the path it has on the host, so a ~git pull~
   is live without replacing the container, and so is the clone root; the state
   mount follows from ~core:app-container-mounts~ and is the project's own

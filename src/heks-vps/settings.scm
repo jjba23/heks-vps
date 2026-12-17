@@ -297,7 +297,7 @@
 ;; paths in `/gnu/store' that a garbage collection has to keep.
 (define containerized-apps
   (make-parameter '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
-                    "torikomi-daemon")))
+                    "torikomi-daemon" "pingwing-daemon")))
 
 ;; The subordinate UID and GID ranges rootless Podman maps a container's ids
 ;; into: /etc/subuid and /etc/subgid, one range per account that runs

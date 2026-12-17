@@ -143,7 +143,7 @@
 ;; where the image reads them.  Removing a daemon from this list puts it back on
 ;; `maak production-server' in its checkout.
 (containerized-apps '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
-                       "torikomi-daemon"))
+                       "torikomi-daemon" "pingwing-daemon"))
 
 ;; Rootless Podman's /etc/subuid and /etc/subgid: one block of
 ;; `podman-subuid-count' ids per container account (the admin login and the

@@ -108,7 +108,7 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
           "torikomi-backup" '("sunk") '()
           "30 */12 * * *" "35 * * * *" 6 90))
    ((string=? project "pingwing")
-    (list (join-path clone "pingwing" "trunk")
+    (list (core:app-state-directory "pingwing")
           "pingwing-backup" '() '("pingwing.db")
           "45 */12 * * *" "55 * * * *" 6 45))
    (else
