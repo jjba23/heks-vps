@@ -628,7 +628,10 @@ a failure."
    (lambda ()
      (define (query sql)
        (rt:run-capture
-        (list "sudo" "-u" "postgres" "psql" "-q" "-tA"
+        ;; `-h /run/postgresql`: the cluster's socket is there (see
+        ;; `unix_socket_directories` in the rendered postgresql.conf), and
+        ;; libpq looks in /tmp by default.
+        (list "sudo" "-u" "postgres" "psql" "-q" "-tA" "-h" "/run/postgresql"
               "-v" "ON_ERROR_STOP=1" "-d" database "-c" sql)))
      (let loop ((batches 0) (deleted 0))
        (if (>= batches max-batches)

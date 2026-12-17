@@ -335,6 +335,12 @@
           #:name "pg_dumpall is the dump command")
         (assert-true (contains? script "--clean")
           #:name "The dump is clean and restorable")
+        ;; The cluster's socket is /run/postgresql (the rendered
+        ;; postgresql.conf's unix_socket_directories) and libpq looks in /tmp:
+        ;; the job failed with `connection to server on socket
+        ;; "/tmp/.s.PGSQL.5432" failed' until the host was named.
+        (assert-true (contains? script "\"-h\" \"/run/postgresql\"")
+          #:name "and it names the socket the cluster listens on")
         (assert-equal #:expect #f #:got (contains? script "#!/bin/sh")
           #:name "The job is not a shell script")))
     (test "The Cron Files Are Produced"

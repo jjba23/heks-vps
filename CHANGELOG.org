@@ -4,6 +4,10 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.22.2 — 2026-12-17
+- *The PostgreSQL dump job names the socket the cluster listens on.*  `backup-postgres` ran ~sudo -u postgres pg_dumpall --clean --if-exists~ and libpq looked in ~/tmp~, while the rendered ~postgresql.conf~ sets ~unix_socket_directories = '/run/postgresql'~: the job failed with ~connection to server on socket "/tmp/.s.PGSQL.5432" failed~ and wrote no backup at all.  The dump argv (and the ~psql~ the symbanta event retention uses) carry ~-h /run/postgresql~ now.
+  - tests: the dump job's script names the socket.
+
 * v3.22.1 — 2026-12-17
 - *The restart pass leaves the session bus and the login manager alone.*  ~restart-all~ restarts package services after an upgrade, ~dbus~ and ~elogind~ back to back among them; elogind came out of that double-forked and unsupervised - ~down: elogind, want up~ while its daemon ran as an orphan and runsv kept starting copies that could not take its name.  ~service-left-alone?~ keeps ~dbus~ and ~elogind~ out of the pass and the log says so; ~sv restart elogind~ by hand still works, and a host whose unattended upgrade reboots at the end needs neither restarted in between.
   - tests: a restart pass over ~("dbus" "elogind" "nginx")~ starts ~sv~ for nginx only and leaves the other two alone.

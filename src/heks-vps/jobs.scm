@@ -135,8 +135,14 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                      #:log-file (service-log-file job-name)
                      #:dest-dir dest
                      #:name "postgres-backup"
+                     ;; `-h /run/postgresql`: the cluster listens on that socket
+                     ;; (`unix_socket_directories` in the rendered
+                     ;; postgresql.conf) and libpq looks in /tmp, so the dump
+                     ;; failed with `connection to server on socket
+                     ;; "/tmp/.s.PGSQL.5432" failed'.
                      #:command-argv '("sudo" "-u" "postgres"
-                                      "/usr/bin/pg_dumpall" "--clean" "--if-exists")
+                                      "/usr/bin/pg_dumpall" "-h" "/run/postgresql"
+                                      "--clean" "--if-exists")
                      #:suffix "sql.gz"))
               (list prune-name "40 * * * *"
                     (clean-backups-script
