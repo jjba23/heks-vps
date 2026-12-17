@@ -45,6 +45,7 @@
   #:use-module (heks-vps monitoring)
   #:use-module (heks-vps stores)
   #:use-module (heks-vps shell)
+  #:use-module ((heks-vps htpasswd) #:prefix htpasswd:)
   #:use-module (heks-vps containers)
   #:use-module (heks-vps install)
   #:use-module ((heks-vps runtime) #:prefix rt:)
@@ -1666,6 +1667,39 @@
            (assert-equal #:expect #f #:got (contains? text left-out)
              #:name (format #f "and does not carry the workstation helper ~a" left-out)))
          '("notify ()" "json ()" "calc ()" "serve ()" "ble.sh" "EDITOR=smart_emacsclient"))))
+    (test "The Basic-Auth File Is Easy To Manage"
+      ;; /srv/.htpasswd is the operator's: the plan never renders it, and
+      ;; `heks-vps htpasswd' is what writes it (openssl passwd -apr1, the
+      ;; password on stdin and never on a command line).
+      (let ((hash (htpasswd:htpasswd-hash "correct horse battery staple")))
+        (assert-true (if (and hash (string-prefix? "$apr1$" hash)) #t #f)
+          #:name "openssl makes an apr1 hash for nginx")
+        (assert-equal #:expect #f
+          #:got (htpasswd:htpasswd-hash "x" #:runner (lambda () ""))
+          #:name "a hash that is not apr1 is refused"))
+      (assert-equal #:expect '("joe" "ci")
+        #:got (map car (htpasswd:htpasswd-entries
+                        "# a comment\njoe:$apr1$aaa$bbb\n\nci:$apr1$ccc$ddd\n"))
+        #:name "The file is one user:hash per line, comments and blanks aside")
+      (assert-equal #:expect "joe:$apr1$new\nci:$apr1$ccc$ddd\n"
+        #:got (htpasswd:htpasswd-upsert-text
+               "joe:$apr1$old\nci:$apr1$ccc$ddd\n" "joe" "$apr1$new")
+        #:name "Adding a user that is there replaces its hash, in place")
+      (assert-equal #:expect "joe:$apr1$old\nnew:$apr1$x\n"
+        #:got (htpasswd:htpasswd-upsert-text "joe:$apr1$old\n" "new" "$apr1$x")
+        #:name "and one that is not is appended")
+      (assert-equal #:expect "ci:$apr1$ccc$ddd\n"
+        #:got (htpasswd:htpasswd-remove-text
+               "joe:$apr1$aaa$bbb\nci:$apr1$ccc$ddd\n" "joe")
+        #:name "Removing a user leaves the others alone")
+      (assert-true (contains? (nginx-conf-text)
+                              "auth_basic_user_file /srv/.htpasswd;")
+        #:name "The admin vhosts point nginx at the file")
+      (assert-true (contains?
+                    (parameterize ((set:basic-auth-file "/etc/custom.htpasswd"))
+                      (nginx-conf-text))
+                    "auth_basic_user_file /etc/custom.htpasswd;")
+        #:name "and at whichever path `basic-auth-file' names"))
     (test "A Disabled Daemon Is Not a Service"
       ;; ggg's production-server runs `guix time-machine'; on a host with
       ;; `enable-guix?' off the service exited every second.  Disabling the

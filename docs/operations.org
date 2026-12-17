@@ -696,6 +696,45 @@ has no terminal hook that wants a command substitution in its prompt.  The
 colour fallback is the usual one: ~NO_COLOR~, ~TERM=dumb~ or ~CC_PLAIN=1~ gives
 the same prompt without escapes.
 
+* Admin vhosts and the basic-auth file
+
+Four vhosts ask for a password before they answer: ~prometheus~ (a redirect to
+its console), ~prometheus-exporter~, ~torikomi~ and ~pingwing~.  They share one
+file, ~basic-auth-file~ (default ~/srv/.htpasswd~), which nginx reads on every
+request - so a password added to it works at once and nothing needs reloading.
+The file is the *operator's*: ~heks-vps apply~ never writes it (a render would
+overwrite the passwords), only a run of the command below does.
+
+The easy way is the CLI, which hashes with ~openssl passwd -apr1~ (Void carries
+no ~htpasswd~ binary) and never puts the password on a command line:
+
+#+begin_src sh
+sudo heks-vps htpasswd add joe            # prompts, no echo
+sudo heks-vps htpasswd add ci --random    # generates one and prints it
+sudo heks-vps htpasswd list               # the names, never the hashes
+sudo heks-vps htpasswd remove joe
+#+end_src
+
+It writes the file mode 0644 owned by root (the nginx worker has to read it)
+and replaces a user's line in place when the user is already there.  Anywhere
+the CLI is not at hand:
+
+#+begin_src sh
+{ printf 'joe:'; openssl passwd -apr1; } >> /srv/.htpasswd   # prompts twice
+chmod 644 /srv/.htpasswd
+#+end_src
+
+and check it from outside, where a 401 turned 302 is the login working:
+
+#+begin_src sh
+curl -s -o /dev/null -w '%{http_code}\n' https://prometheus.jointhefreeworld.org/
+curl -s -o /dev/null -w '%{http_code}\n' -u joe:'the password' https://prometheus.jointhefreeworld.org/
+#+end_src
+
+The other vhosts are open on purpose: ~grafana~ has its own login, and
+~byggsteg~, ~lucidplan~, ~wikimusic~, ~ggg~ and the static sites are meant to
+be reached without a password.
+
 * Getting root
 
 Root is reached over SSH with the same key as the admin account, not through

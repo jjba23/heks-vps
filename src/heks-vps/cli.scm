@@ -29,6 +29,7 @@
   #:use-module ((heks-vps runtime) #:prefix runtime:)
   #:use-module ((heks-vps iso) #:prefix iso:)
   #:use-module ((heks-vps certbot) #:prefix certbot:)
+  #:use-module ((heks-vps htpasswd) #:prefix htpasswd:)
   #:export (usage
             main
             certbot-request-command
@@ -42,8 +43,9 @@ Render and install the Void Linux web-server configuration.
   render [PATH]         list the install plan, or print one planned file
   stage [--root DIR]    write the plan under DIR (default /tmp/heks-vps-stage)
   apply                 write the plan to / and run its commands (root)
-  secrets bootstrap     generate the radio passwords in the secrets directory
-  secrets-apply [ARGS]  derive auth.json files (see secrets-apply --help)
+    secrets bootstrap      generate the radio passwords in the secrets directory
+    secrets-apply [ARGS]  derive auth.json files (see secrets-apply --help)
+    htpasswd COMMAND      manage the basic-auth file (list | add USER | remove USER)
   apps clone            clone or update the application checkouts
   certbot status        show configured certificates and their state
   certbot request [OPTS] request certificates from Let's Encrypt (root)
@@ -477,6 +479,9 @@ fetched."
       (secrets-command (cdr arguments) port))
      ((string=? (car arguments) "secrets-apply")
       (secrets:main #:argv (cons "secrets-apply" (cdr arguments)) #:port port))
+     ((string=? (car arguments) "htpasswd")
+      (htpasswd:htpasswd-main #:argv (cons "htpasswd" (cdr arguments))
+                              #:port port))
      ((string=? (car arguments) "apps")
       (apps-command (cdr arguments) port))
      ((string=? (car arguments) "iso")

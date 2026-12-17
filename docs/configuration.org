@@ -31,6 +31,7 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~iso-cache-directory~ | ~/var/cache/heks-vps/iso~ | What ~iso build~ keeps between builds: void-mklive's XBPS caches (~-c~ and ~-H~), the pinned Guix archive, the verified collection-tool release archives, the shallow checkouts of the applications and the local XBPS repository an offline medium carries.  A build reuses what is there and downloads only what changed; every reused file is verified by its digest or fetched from the repository it names.  ~--cache-dir DIR~ overrides it for one build; remove it to start cold. |
 | ~secrets-directory~ | ~/etc/secrets~ | Source secrets read by radio, Podman and monitoring jobs. |
 | ~config-directory~ | ~/etc/heks-vps~ | Installed configuration, job scripts and monitoring assets. |
+| ~basic-auth-file~ | ~/srv/.htpasswd~ | The file the admin vhosts point ~auth_basic_user_file~ at (prometheus, prometheus-exporter, torikomi, pingwing).  The operator's: ~heks-vps htpasswd add USER~ writes it, the plan never does.  Readable by the nginx worker (0644 root:root). |
 | ~state-directory~ | ~/var/lib/heks-vps~ | State, GFS markers and radio state. |
 | ~log-directory~ | ~/var/log/heks-vps~ | Flat service logs. |
 | ~metrics-directory~ | ~/var/lib/prometheus/node-exporter~ | Textfile metrics read by node_exporter. |

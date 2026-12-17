@@ -43,6 +43,7 @@
             proprietary-packages
             secrets-directory
             config-directory
+            basic-auth-file
             state-directory
             log-directory
             metrics-directory
@@ -225,6 +226,12 @@
 (define secrets-directory
   (make-parameter (or (getenv "HEKS_VPS_SECRETS") "/etc/secrets")))
 (define config-directory (make-parameter "/etc/heks-vps"))
+
+;; The basic-auth file the admin vhosts point nginx at (`auth_basic_user_file`):
+;; the operator's, never rendered by the plan - a render would overwrite the
+;; passwords.  `heks-vps htpasswd add USER' writes it; the file has to be
+;; readable by the nginx worker (mode 0644, root:root).
+(define basic-auth-file (make-parameter "/srv/.htpasswd"))
 (define state-directory (make-parameter "/var/lib/heks-vps"))
 (define log-directory (make-parameter "/var/log/heks-vps"))
 (define metrics-directory (make-parameter "/var/lib/prometheus/node-exporter"))

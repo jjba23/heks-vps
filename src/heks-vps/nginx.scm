@@ -313,9 +313,14 @@
      security-settings
      (list "add_header Alt-Svc 'h3=\":443\"; ma=86400' always;")))))
 
-(define admin-basic-auth
-  '("auth_basic \"Restricted\";"
-    "auth_basic_user_file /srv/.htpasswd;"))
+(define (admin-basic-auth)
+  "Return the basic-auth directives the admin vhosts carry.
+
+The file is `basic-auth-file' - /srv/.htpasswd unless the operator moved it -
+and it is the operator's: `heks-vps htpasswd add USER' writes it and the plan
+never does, or a render would overwrite the passwords."
+  (list "auth_basic \"Restricted\";"
+        (format #f "auth_basic_user_file ~a;" (set:basic-auth-file))))
 
 (define upstream-servers
   '(("radio-icecast" . ("127.0.0.1:6690"))
@@ -468,7 +473,7 @@ are what such a host is saying it does not serve."
      #:upstream-name upstream
      #:with-www? (with-www-for domain)
      #:with-admin-lockdown? admin?
-     #:raw-content (if basic-auth? admin-basic-auth '()))))
+     #:raw-content (if basic-auth? (admin-basic-auth) '()))))
 
 (define* (nginx-server-blocks #:key (minimal-conf (set:minimal-nginx?)))
   "Return the rendered server blocks, app vhosts included unless MINIMAL-CONF."
