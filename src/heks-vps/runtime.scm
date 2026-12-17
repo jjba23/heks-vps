@@ -98,6 +98,7 @@
             activate-nginx-config
             install-collection-tools
             install-guix
+            ensure-group-member
             create-accounts
             write-subid-files
             prepare-app-state
@@ -2408,10 +2409,16 @@ re-applied when its settings change."
                (copy-tree (string-append work "/var/guix") "/var/guix")
                (mkdir-p "/var/empty" #o555)
                (ensure-group "guixbuild")
+               ;; The ten builders are guixbuild's members as well as its
+               ;; primary accounts: Guix's daemon reads the group's member
+               ;; list, and a group whose members are only primary answers
+               ;; the first build with `the build users group `guixbuild' has
+               ;; no members'.
                (let loop ((index 1))
                  (when (<= index 10)
-                   (ensure-system-user (format #f "guix-builder~a" index)
-                                       "guixbuild" "/var/empty")
+                   (let ((name (format #f "guix-builder~a" index)))
+                     (ensure-system-user name "guixbuild" "/var/empty")
+                     (ensure-group-member "guixbuild" name))
                    (loop (+ index 1))))
                ;; The substitute servers' signing keys are what let the daemon
                ;; fetch a prebuilt path instead of building it: without them
@@ -2471,6 +2478,19 @@ re-applied when its settings change."
       (unless (zero? status)
         (error "cannot create system account" name status))))
   (ensure-group group))
+
+(define (ensure-group-member group name)
+  "Put NAME in GROUP's member list, which `useradd -g' does not touch.
+
+`useradd -g GROUP' makes GROUP the account's primary group and leaves the
+group's own list of members empty.  That is where Guix's daemon looks: it
+reads `gr_mem' and answers `the build users group `guixbuild' has no members'
+to the first build it is asked for - which is what a `guix time-machine' that
+had to build, rather than substitute, said on heks-vps."
+  (let ((status (run-command (list "usermod" "-a" "-G" group name))))
+    (unless (zero? status)
+      (error "cannot add account to group" name group status))
+    status))
 
 (define (ensure-login-user name shell home)
   (unless (user-exists? name)

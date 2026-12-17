@@ -694,6 +694,45 @@ BODY is extra shell text run after the argv is recorded."
                   #:got (rt:service-restart-argv "postgresql" #:running? #f)
                   #:name "A stopped cluster is started, not signalled"))))
           (lambda () (remove-directory-tree base)))))
+    (test "Guix's Builders Are Members of guixbuild and Not Only Its Primaries"
+      ;; Guix's daemon reads the group's member list (`gr_mem') and answers
+      ;; the first build it is asked for with `the build users group
+      ;; `guixbuild' has no members' when it is empty - while `useradd -g
+      ;; guixbuild' gives the account the group as its primary and leaves that
+      ;; list alone.  `guix time-machine' on heks-vps needed to build, and
+      ;; said exactly that.
+      (let* ((base (make-temporary-directory "heks-vps-provision-guixbuild"))
+             (bin (string-append base "/bin"))
+             (log (string-append base "/calls.log")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p bin)
+            (core:write-file-atomic log "")
+            (write-stub! bin "usermod" "")
+            (assert-equal #:expect 0
+              #:got (with-live-environment
+                      bin log
+                      (lambda ()
+                        (rt:ensure-group-member "guixbuild" "guix-builder1")))
+              #:name "Adding a builder to the group answers 0")
+            (assert-true (contains? (read-text log)
+                                    "usermod -a -G guixbuild guix-builder1")
+              #:name "the account joins the group's member list, keeping the groups it had")
+            ;; A `usermod' that refused is an error and not a shrug: a group
+            ;; with no members is a daemon that builds nothing.
+            (write-stub! bin "usermod" "exit 1\n")
+            (assert-equal #:expect #t
+              #:got (catch #t
+                      (lambda ()
+                        (with-live-environment
+                         bin log
+                         (lambda ()
+                           (rt:ensure-group-member "guixbuild" "guix-builder2")))
+                        #f)
+                      (lambda args #t))
+              #:name "and a usermod that fails is raised, not swallowed"))
+          (lambda () (remove-directory-tree base)))))
     (test "A Generated Script Writes Through a Pipe Line by Line"
       (let* ((base (make-temporary-directory "heks-vps-provision-buffer"))
              (script (string-append base "/loud.scm")))

@@ -286,7 +286,12 @@ Void's repository carries no guix, so ~install-guix.scm~ installs Guix's
 binary installation: ~guix-binary-<guix-version>.x86_64-linux.tar.xz~,
 unpacked into ~/gnu~ and ~/var/guix~, with the ~guixbuild~ group, the ten
 ~guix-builder<N>~ accounts, the substitute servers' signing keys authorised
-and ~guix~ and ~guix-daemon~ linked into ~/usr/local/bin~.  The archive is
+and ~guix~ and ~guix-daemon~ linked into ~/usr/local/bin~.  The ten are
+*listed* members of ~guixbuild~ as well as having it as their primary group:
+Guix's daemon reads the group's member list - ~useradd -g~ leaves it empty -
+and answers ~the build users group `guixbuild' has no members~ to the first
+build it is asked for, which is what a ~guix time-machine~ that had to build
+rather than substitute said here.  The archive is
 ~/var/cache/heks-vps/guix-binary-<version>.x86_64-linux.tar.xz~ when it is
 there - which is where a medium that carries Guix has the provisioner copy it
 - and a download from the GNU mirrors when it is not: ~ftpmirror.gnu.org~,
