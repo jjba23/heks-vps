@@ -4,6 +4,11 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.25.1 — 2026-12-17
+- *The apply's restart pass no longer stops the database the slow way.*  `restart-services` ran ~sv -w 30 restart postgresql~ on every ~apply~, and PostgreSQL reads SIGTERM as a *smart* shutdown: stop accepting connections, then wait for every client to disconnect.  The application containers hold pooled connections, so the cluster sat there refusing connections - measured on the host during the v3.25.0 apply: ~FATAL: the database system is shutting down~ for over a minute, every API call with it, while ~sv -w 30~ had already reported the restart as failed.  A running cluster is now sent SIGINT (~sv -w 30 int~), PostgreSQL's *fast* shutdown: backends rolled back and terminated, postmaster out in seconds, runit starts it again.  A cluster that is not running is still started with ~sv restart~, since ~sv int~ on a stopped service signals nothing and leaves it stopped.
+  - ~service-running?~ reads ~sv status~'s own first word, ~service-restart-argv~ returns the argv, and both are exported so a test can pin them.
+  - tests: a pass over a running cluster stops postgresql with ~int~ and restarts nginx with ~restart~; a stopped cluster is started, not signalled.
+
 * v3.25.0 — 2026-12-17
 - *GFS prunes the Storage Box again, and this host is roomier than the defaults.*  ~config.scm~ had ~gfs-prune?~ and ~gfs-mirror-keep-days~ at ~#f~ since the upload stopped deleting (v3.23.2): the box only ever grew.  Both are on now, with windows well past the tree's 7/28/365 defaults: every archive for *30 days* (~gfs-son-days~), one per ISO week for *180 days* (~gfs-father-days~), one per ISO month for *three years* (~gfs-grandfather-days~ ~1095~), and the mirror (~<root>/<project>/~) keeps everything for *30 days* after promotion (~gfs-mirror-keep-days~) - it only ever drops an archive whose copy is already in ~archive/<project>/~.  A twelve-hourly cycle of every project is about 430 MB, so the month of sons is ~26 GB; the box held 810 GB free.
   - no code changed: ~run-gfs!~ already read all five settings, and the plan header now reads ~prune: yes, mirror keep: 30 days~.  ~gfs-prune?~ remains the brake - ~#f~ prints what is past its window and keeps it.

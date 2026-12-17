@@ -83,6 +83,8 @@
             backup-upload
             backup-upload-argv
             restart-services
+            service-running?
+            service-restart-argv
             service-left-alone?
             restart-app-daemons
             upgrade-checkout
@@ -1596,6 +1598,39 @@ the long-term tree the GFS run owns is never touched by the upload."
                backup-root storage-ssh-alias storage-remote-root)
        0))))
 
+(define (service-running? name)
+  "Return #t when `sv status NAME' says the service is up.
+
+`sv status' prints `run: <name>: (pid ...) ...' while the service runs and
+`down: ...' otherwise, and its exit status is not the answer on a host whose
+services are only half there.  A name that is not supervised at all answers
+false, which is what a machine that has not booted yet looks like."
+  (let-values (((status output) (run-capture (list "sv" "status" name))))
+    (and (zero? status)
+         (string-prefix? "run:" (trim output)))))
+
+;; The services whose TERM is not a *stop*, with the signal that is.
+;;
+;; PostgreSQL reads SIGTERM as a smart shutdown: it stops accepting
+;; connections and then waits for every client to disconnect.  The application
+;; containers hold pooled connections, so `sv restart postgresql' - which is
+;; what the apply's `restart-all' runs - left the database refusing
+;; connections until the pools gave up: minutes, while `sv -w 30' was already
+;; reporting a failed restart.  SIGINT is PostgreSQL's fast shutdown: the
+;; backends are rolled back and terminated, and the postmaster exits in
+;; seconds.
+(define service-fast-shutdown '("postgresql"))
+
+(define* (service-restart-argv name #:key (running? #f))
+  "Return the `sv' argv that restarts the service NAME.
+
+A service in `service-fast-shutdown' is sent its fast-shutdown signal when it
+is running (`sv int'), and started with `sv restart' when it is not: `sv int'
+on a stopped service signals nothing and leaves it stopped."
+  (if (and running? (member name service-fast-shutdown))
+      (list "sv" "-w" "30" "int" name)
+      (list "sv" "-w" "30" "restart" name)))
+
 (define (service-left-alone? name)
   "Return #t for the services a restart under a live session must leave be.
 
@@ -1630,7 +1665,9 @@ elogind unsupervised.  Returns 0."
           (if (service-left-alone? name)
               (format #t "restart ~a: left alone (the session bus and the login manager are not restarted under a live session)~%"
                       name)
-              (let ((status (run-command (list "sv" "-w" "30" "restart" name))))
+              (let ((status (run-command (service-restart-argv
+                                          name
+                                          #:running? (service-running? name)))))
                 ;; `-w 30`: `sv restart` gives up after seven seconds, and a
                 ;; containerised daemon that is still closing its database -
                 ;; or a container runtime that was slow to stop it - made the
