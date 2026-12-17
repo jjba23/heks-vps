@@ -14,10 +14,9 @@
 ;; Every generated run script, job and helper is a Guile Scheme script
 ;; installed next to the runtime library under /etc/heks-vps/lib/heks-vps.
 ;; Commands are argv lists, never shell strings.  Accounts and directory
-;; ownership are created first, then packages, the pinned monitoring
-;; binaries and the collection's own tools - maak, sift, mutastructura and
-;; bewaking - are installed, host identity is applied and the services are
-;; restarted.
+;; ownership are created first, then packages and the collection's own tools
+;; - maak, sift, mutastructura and bewaking - are installed, host identity is
+;; applied and the services are restarted.
 
 ;;; Code:
 
@@ -145,10 +144,6 @@ need the checkout to know what to fetch or what to check it against."
       (command-entry (cons "/usr/bin/xbps-install" (cdr argv))))
     (command-entry (list "/etc/heks-vps/jobs/install-tools.scm")))
    (stores-commands)
-   (if (and (set:enable-monitoring?) (set:install-monitoring-tarballs?))
-       (list (command-entry
-              (list "/etc/heks-vps/jobs/install-monitoring.scm")))
-       '())
    (append
     (list
      (command-entry (list "/etc/heks-vps/jobs/enable-sshd-include.scm")

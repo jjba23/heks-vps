@@ -98,10 +98,11 @@ Keep ~/etc/secrets~ mode 0700 and its files mode 0600.
      and a download of the pinned release when there is not; the digest is
      checked either way.  The ~guix-daemon~ service this tree renders is what
      starts the daemon.
-   - ~install-monitoring.scm~ (when monitoring and tarball installation are
-     enabled) installs the pinned Prometheus, Loki, Grafana, Alloy and Tempo
-     binaries with SHA-256 checks; ~node_exporter~ is a Void package and
-     arrives with the package list above.
+   - the monitoring stack has no installer job: Prometheus, Loki, Grafana,
+     Alloy and Tempo run from their upstream images in rootless Podman
+     containers, which ~pull-app-images.scm~ fetches on the hourly cron;
+     ~node_exporter~ is a Void package and arrives with the package list
+     above.
    - ~enable-sshd-include.scm~ adds ~Include /etc/ssh/sshd_config.d/*.conf~ to
      ~/etc/ssh/sshd_config~ when missing (non-fatal).
    - ~configure-host.scm~ applies hostname, timezone, locale and hosts entries

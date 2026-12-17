@@ -32,15 +32,14 @@ non-goal any more than XBPS is: a switch turns each on, and what this tree owns
 is the daemon's configuration and the service it did not ship.
 
 The server's own packages are not built in either store: the Void packages are
-installed with XBPS, the pinned monitoring binaries with their own digests, and
-the collection's tools from their release archives.  The image of a
-containerized application daemon (~containerized-apps~, see
-[[file:operations.org][operations]]) is the project's own published,
-self-contained release: ~pull-app-images.scm~ pulls it from the registry into
-the admin account's Podman storage, so no job on this machine needs Guix or a
-manifest.  Nothing this server runs is served from the stores, which is also
-why they are collected every night; otherwise a store is for what a person
-installs there.
+installed with XBPS and the collection's tools from their release archives.
+The image of a containerized application daemon (~containerized-apps~, see
+[[file:operations.org][operations]]) and the upstream images of the monitoring
+stack (~(heks-vps monitoring)~, see [[file:monitoring.org][monitoring]]) are
+pulled from their registries into the admin account's rootless Podman storage
+by ~pull-app-images.scm~, so no job on this machine needs Guix or a manifest.
+Nothing this server runs is served from the stores, which is also why they are
+collected every night; otherwise a store is for what a person installs there.
 
 * No local MTA or mail aliases
 

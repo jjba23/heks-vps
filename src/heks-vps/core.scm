@@ -416,9 +416,9 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 
 ;; The directory the offline medium's payload is copied into on the target,
 ;; beside the Guix archive that already lands there: `xbps' (the local
-;; repository), `tools', `monitoring' and `apps' (the release archives and
-;; checkout tarballs).  The install jobs look in these directories first and
-;; only download what is not carried.
+;; repository), `tools' and `apps' (the tool release archives and checkout
+;; tarballs).  The install jobs look in these directories first and only
+;; download what is not carried.
 (define offline-cache-directory "/var/cache/heks-vps")
 
 (define (guix-archive-filename version)

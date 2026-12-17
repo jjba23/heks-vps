@@ -108,7 +108,9 @@ on a host that does not carry the store.
 
 ~/etc/cron.d/heks-vps~ also runs ~pull-app-images.scm~ every hour at minute
 12: it pulls the images of the containerized daemons (see
-[[Application daemons and PostgreSQL][below]]) into the admin account's Podman
+[[Application daemons and PostgreSQL][below]]) and, when monitoring is
+enabled, the upstream images of Prometheus, Loki, Grafana, Tempo and Alloy
+(see [[file:monitoring.org][monitoring]]) into the admin account's Podman
 storage.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
 (restarting every application daemon), the backup and prune jobs, the radio
 health check every five minutes and the radio scan daily at 04:20, and
@@ -139,10 +141,11 @@ What keeps a small VPS from filling its disk:
   worth keeping a generation of.  ~xbps-clean~, ~podman-prune~, ~cache-clean~,
   ~tmp-clean~, ~log-clean~ and ~build-clone-prune~ stay on their weekly or
   daily entries in the maintenance cron above.
-- *Images instead of store paths*: a containerized daemon runs from the
-  closure its image carries, so the host's store can be collected while it
-  runs; ~pull-app-images~ only pulls the published release, and a tag whose
-  image is already current costs one registry check.
+- *Images instead of store paths*: a containerized daemon and the monitoring
+  stack run from the closure their images carry, so the host's store can be
+  collected while they run; ~pull-app-images~ only pulls the published
+  releases and the upstream monitoring images, and a tag whose image is
+  already current costs one registry check.
 - *~fstrim~ weekly*: on a VPS the disk is usually a thin volume on the host,
   and space freed inside the guest is the host's only when the guest discards
   it.

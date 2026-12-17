@@ -165,18 +165,20 @@ download, so a machine with no network is provisioned to the end:
   the nonfree packages), resolved with ~xbps-install -D -r <empty root>~ on the
   build host and indexed with ~xbps-rindex~.  With ~proprietary-packages~ set,
   the nonfree repository is asked beside the configured one.
-- ~/heks-vps/tools/~ and ~/heks-vps/monitoring/~ are the pinned release archives
-  of the collection's tools and of Prometheus, Loki, Grafana, Alloy and Tempo,
-  each verified against its SHA-256 at build time (and again by the install
-  job).
+- ~/heks-vps/tools/~ are the pinned release archives of the collection's
+  tools, each verified against its SHA-256 at build time (and again by the
+  install job).
 - ~/heks-vps/apps/~ is a tarball of each application checkout: a shallow clone
   with its ~.git~, which the target's ~apps clone~ unpacks instead of cloning.
   A checkout that could not be fetched is reported and skipped.
 - The Guix binary archive, when ~enable-guix?~ is on (carried either way).
 
-Those four are fetched through the build cache (see "The build cache"): a
+Those three are fetched through the build cache (see "The build cache"): a
 rebuild reuses the repository's packages, the verified archives and the
-application checkouts it already has.
+application checkouts it already has.  Container images - the application
+daemons' and the monitoring stack's - are not carried on the medium: the
+hourly ~pull-app-images~ job fetches them once the new machine has a network
+(see "What still wants a network" below).
 
 The provisioner copies those directories into the target's
 ~/var/cache/heks-vps/~ and points the chroot's ~apply~ at the local repository
@@ -187,9 +189,10 @@ remote repository, which is what its later upgrades use.
 
 What still wants a network after the install is the network's own business:
 ~certbot-initial~ (non-fatal, it has always been), ~heks-vps upgrade~ and the
-weekly ~auto-upgrade~, and the first ~pull-app-images~ run for a containerized
-daemon, which fetches its published image from the registry.  A host that
-never gets a network installs and boots without them.
+weekly ~auto-upgrade~, and the first ~pull-app-images~ run, which fetches the
+containerized daemons' published images and the monitoring stack's upstream
+images from their registries.  A host that never gets a network installs and
+boots without them.
 
 * Which tree the ISO came from
 
@@ -279,10 +282,9 @@ waited on.  What is cached:
 - *The Guix archive*, under ~<cache>/guix/~, verified against
   ~guix-binary-checksum~ every build.  A partial download is resumed from there
   rather than started over.
-- *The verified release archives* of the collection's tools and of the
-  monitoring stack, under ~<cache>/downloads/~: each file is kept only when its
-  SHA-256 is the pinned digest, and is copied into the include tree from the
-  cache.
+- *The verified release archives* of the collection's tools, under
+  ~<cache>/downloads/~: each file is kept only when its SHA-256 is the pinned
+  digest, and is copied into the include tree from the cache.
 - *The application checkouts*, under ~<cache>/apps/<name>~: the first build
   makes the shallow clone, and a later build updates that checkout with
   ~git fetch --depth 1~ instead of cloning the repository again, then tars it
@@ -330,10 +332,10 @@ cache is nowhere near full prints which directory it is using.
    new root with ~chroot~ and argv lists only.  ~apply~ installs packages
    (including Void's ~nix~ when ~enable-nix?~ and the ~proprietary-packages~),
    the collection's own tools, Guix from the carried archive when there is one
-   and from the GNU mirrors otherwise, accounts, services, monitoring
-   binaries and the rest of the configuration.  On an offline medium the
-   tools, monitoring archives and local XBPS repository the medium carried are
-   used instead of downloading.  Every job ~apply~ starts is logged as it
+   and from the GNU mirrors otherwise, accounts, services and the rest of the
+   configuration.  On an offline medium the tools and local XBPS repository
+   the medium carried are used instead of downloading.  Every job ~apply~
+   starts is logged as it
    starts: the installer reads ~apply~'s output through a pipe, and a port
    that is not a terminal is block-buffered by Guile unless the script asks
    otherwise, so the launcher and the scripts this tree installs buffer by

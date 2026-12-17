@@ -5,13 +5,13 @@
 
 ;;; Commentary:
 ;;
-;; The Void Linux package list, the pinned upstream monitoring binaries and
-;; the collection's own tools.
+;; The Void Linux package list and the collection's own tools.
 ;;
-;; Void's repository carries most of the server; Prometheus, Loki, Grafana,
-;; Alloy and Tempo are installed from upstream release artifacts, pinned by
-;; version, because those packages are either absent or lag behind on Void.
-;; Maak, sift, mutastructura and bewaking are absent from it altogether: they
+;; Void's repository carries most of the server; the monitoring stack's
+;; Prometheus, Loki, Grafana, Alloy and Tempo run from their upstream
+;; images (see `(heks-vps monitoring)'), so only node_exporter is a Void
+;; package here.  Maak, sift, mutastructura and bewaking are absent from it
+;; altogether: they
 ;; are this collection's own programs, and `packaging/void/<name>/template` is
 ;; where the release of each one is named - the xbps-src recipe for a Void
 ;; host that builds it, and the version and checksum `heks-vps apply' reads to
@@ -35,8 +35,6 @@
             core-utility-packages
             dev-utility-packages
             live-packages
-            monitoring-binaries
-            monitoring-package-specs
             install-packages-argv
             xbps-package-name?
             collection-tool-names
@@ -439,51 +437,6 @@ Sorted by name, so a host installing them installs the same order twice, and
 read from the templates at call time: a template added there is a tool this
 tree installs without a second list to update."
   (map collection-tool-spec (collection-tool-names)))
-
-;; Each monitoring entry is an alist:
-;;   name      binary name
-;;   version   pinned upstream release
-;;   url       release archive
-;;   archive   tar.gz or zip
-;;   install   (source-inside-archive . destination-on-host) pairs
-(define monitoring-binaries
-  `((prometheus
-     (version . "3.15.0")
-     (url . "https://github.com/prometheus/prometheus/releases/download/v3.15.0/prometheus-3.15.0.linux-amd64.tar.gz")
-     (archive . "tar.gz")
-     (prefix . "prometheus-3.15.0.linux-amd64")
-     (binaries . ("prometheus" "promtool")))
-    (loki
-     (version . "3.7.8")
-     (url . "https://github.com/grafana/loki/releases/download/v3.7.8/loki-linux-amd64.zip")
-     (archive . "zip")
-     (binary . "loki-linux-amd64")
-     (install-as . "loki"))
-    (grafana
-     (version . "13.2.4")
-     (url . "https://dl.grafana.com/oss/release/grafana-13.2.4.linux-amd64.tar.gz")
-     (archive . "tar.gz")
-     (prefix . "grafana-13.2.4")
-     (binaries . ("grafana"))
-     (assets . (("conf" "conf") ("public" "public")
-                ("plugins-bundled" "plugins-bundled")
-                ("VERSION" "VERSION"))))
-    (alloy
-     (version . "1.21.0")
-     (url . "https://github.com/grafana/alloy/releases/download/v1.21.0/alloy-linux-amd64.zip")
-     (archive . "zip")
-     (binary . "alloy-linux-amd64")
-     (install-as . "alloy"))
-    (tempo
-     (version . "3.1.0")
-     (url . "https://github.com/grafana/tempo/releases/download/v3.1.0/tempo_3.1.0_linux_amd64.tar.gz")
-     (archive . "tar.gz")
-     (prefix . "")
-     (binaries . ("tempo" "tempo-cli")))))
-
-(define (monitoring-package-specs)
-  "Return monitoring-binaries, as a public accessor."
-  monitoring-binaries)
 
 (define (collection-tool-archive-entries)
   "Return (NAME FILENAME URL SHA256) for each tool's pinned release archive.

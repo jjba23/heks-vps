@@ -40,7 +40,6 @@
   #:use-module (heks-vps plan)
   #:use-module (heks-vps provision)
   #:use-module (heks-vps grub)
-  #:use-module (heks-vps monitoring)
   #:use-module ((heks-vps runtime) #:prefix rt:)
   #:export (iso-source-directory
             iso-artefact-version
@@ -587,12 +586,13 @@ the check: it is the reason the check can be made without the network."
 ;;
 ;; A medium built with `iso-offline?' carries what the install would otherwise
 ;; ask a network for: the target's packages as a local XBPS repository, the
-;; release archives of the collection's tools and of the monitoring stack,
-;; and a tarball of each application checkout.  The Guix archive is carried
-;; either way when `enable-guix?'.  The provisioner copies those four
-;; directories into the target's /var/cache/heks-vps and the install jobs look
-;; there first, so a machine with no network is provisioned to the end -
-;; `certbot-initial' is the one step that still wants a route, and it has
+;; release archives of the collection's tools and a tarball of each
+;; application checkout.  The Guix archive is carried either way when
+;; `enable-guix?'.  The provisioner copies those directories into the target's
+;; /var/cache/heks-vps and the install jobs look there first, so a machine with
+;; no network is provisioned to the end - the container images (application and
+;; monitoring) are fetched by `pull-app-images' once the machine has a network,
+;; `certbot-initial' is the one step that still wants a route, and both have
 ;; always been non-fatal.
 
 (define (offline-target-packages kernel-package)
@@ -933,10 +933,10 @@ failed."
                                  (port (current-output-port)))
   "Put everything the install needs on the medium, under INCLUDE.
 
-Writes, under <include>/heks-vps/: `xbps' (the local repository),
-`tools' and `monitoring' (the pinned release archives) and `apps' (the
-checkout tarballs).  Returns 0; a failure to carry something is an error
-except for an application checkout, which is reported and skipped.
+Writes, under <include>/heks-vps/: `xbps' (the local repository), `tools'
+(the pinned collection-tool release archives) and `apps' (the checkout
+tarballs).  Returns 0; a failure to carry something is an error except for an
+application checkout, which is reported and skipped.
 
 With CACHE-DIRECTORY what each of those carries comes from its own directory
 under the build cache (`xbps', `downloads', `apps') when it is already there,
@@ -955,11 +955,6 @@ so only what changed is fetched from the network."
      #:port port)
     (carry-verified-downloads! (collection-tool-archive-entries)
                                (join-path base "tools")
-                               #:cache-directory (cache "downloads")
-                               #:command-runner command-runner
-                               #:port port)
-    (carry-verified-downloads! (monitoring-archive-entries)
-                               (join-path base "monitoring")
                                #:cache-directory (cache "downloads")
                                #:command-runner command-runner
                                #:port port)
@@ -1053,7 +1048,7 @@ so only what changed is fetched from the network."
                             count include)
                     (format port "heks-vps: build cache is ~a~%" cache-root)
                     (when (set:iso-offline?)
-                      (format port "heks-vps: carrying the offline payload (packages, tools, monitoring, application checkouts)~%")
+                      (format port "heks-vps: carrying the offline payload (packages, tools, application checkouts)~%")
                       (force-output port)
                       (carry-offline-payload! #:include include
                                               #:work work

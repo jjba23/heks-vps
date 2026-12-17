@@ -24,6 +24,7 @@
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps gfs)
+  #:use-module (heks-vps monitoring)
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (backup-root
             make-backups-script
@@ -197,12 +198,23 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                          (core:app-container-image project)))))))
    core:app-daemons))
 
+(define (image-pull-specs)
+  "Return every (NAME PROJECT SOURCE IMAGE) the hourly job pulls.
+
+The containerized application daemons' published images and, when monitoring
+is enabled, the upstream images the monitoring stack runs from: one job
+fills the admin account's rootless Podman storage for both."
+  (append (containerized-app-specs)
+          (if (set:enable-monitoring?)
+              (monitoring-container-pull-specs)
+              '())))
+
 (define (pull-app-images-script)
-  "Return the job script that pulls the containerized daemons' images."
+  "Return the job script that pulls the container images this host runs."
   (call-script 'runtime "pull-app-images"
                (format #f "#:log-file ~s~%  #:apps '~s~%  #:user ~s"
                        (service-log-file 'pull-app-images)
-                       (containerized-app-specs)
+                       (image-pull-specs)
                        (set:admin-user))))
 
 (define (auto-upgrade-script)

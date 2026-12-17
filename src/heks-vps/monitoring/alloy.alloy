@@ -5,8 +5,9 @@
 
 // Grafana Alloy: the single collection point for the host.
 //
-// Alloy runs natively as a runit service (see (heks-vps monitoring)),
-// not as a container.  It has two jobs:
+// Alloy runs in a rootless Podman container under the admin account (see
+// (heks-vps monitoring)); the ports below are filled in by the Guile
+// renderer from the stack's port table.  It has two jobs:
 //
 //  1. Tail the log files routed by (heks-vps logging) and ship them to
 //     Loki, with a low-cardinality `service` label derived from the file
@@ -161,7 +162,7 @@ loki.process "filter_logs" {
 
 loki.write "grafana_loki" {
   endpoint {
-    url = "http://127.0.0.1:53100/loki/api/v1/push"
+    url = "http://127.0.0.1:{{loki-port}}/loki/api/v1/push"
   }
 }
 
@@ -171,11 +172,11 @@ loki.write "grafana_loki" {
 
 otelcol.receiver.otlp "default" {
   grpc {
-    endpoint = "127.0.0.1:4317"
+    endpoint = "127.0.0.1:{{alloy-otlp-grpc}}"
   }
 
   http {
-    endpoint = "127.0.0.1:4318"
+    endpoint = "127.0.0.1:{{alloy-otlp-http}}"
   }
 
   output {
@@ -202,7 +203,7 @@ otelcol.exporter.prometheus "default" {
 
 prometheus.remote_write "prometheus" {
   endpoint {
-    url = "http://127.0.0.1:59090/api/v1/write"
+    url = "http://127.0.0.1:{{prometheus-port}}/api/v1/write"
   }
 }
 
@@ -227,7 +228,7 @@ loki.process "otel_logs" {
 // port: the standard 4317 belongs to the receiver above.
 otelcol.exporter.otlp "tempo" {
   client {
-    endpoint = "127.0.0.1:14317"
+    endpoint = "127.0.0.1:{{tempo-otlp-grpc}}"
     tls {
       insecure = true
     }

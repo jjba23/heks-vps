@@ -60,11 +60,12 @@
 
 ;; The medium carries everything the install needs - a local XBPS repository
 ;; with the target's full package closure (including the kernel, `nix', and
-;; the nonfree packages above), the collection tool and monitoring release
-;; archives, and tarballs of the application checkouts - so a machine with no
-;; network is provisioned to the end.  The Guix binary archive is carried
-;; either way when `enable-guix?' is on.  Expect a medium of several gigabytes
-;; and an ISO build that downloads all of it first.
+;; the nonfree packages above), the collection tool release archives, and
+;; tarballs of the application checkouts - so a machine with no network is
+;; provisioned to the end.  The Guix binary archive is carried either way when
+;; `enable-guix?' is on; container images are fetched by the hourly
+;; pull-app-images job once the machine has a network.  Expect a medium of
+;; several gigabytes and an ISO build that downloads all of it first.
 (iso-offline? #t)
 
 ;; Paths.  The checkout root is also where auto-upgrade runs `git pull'
@@ -101,9 +102,12 @@
 ;; radio and monitoring endpoints), or #f for the full set of application vhosts.
 (minimal-nginx? #f)
 
-;; Monitoring stack (Prometheus, Loki, Grafana, Alloy, Tempo).
+;; Monitoring stack: Prometheus, Loki, Grafana, Alloy and Tempo run in their
+;; upstream images as rootless Podman containers under the admin account (the
+;; hourly pull-app-images job fetches them), with their configuration rendered
+;; in Guile; node_exporter is the host's own Void package.  `#f` omits the
+;; stack from the plan.
 (enable-monitoring? #t)
-(install-monitoring-tarballs? #t)
 
 ;; Disk space.  The PostgreSQL cluster lives on the Storage Box by default
 ;; (`postgresql-data-directory', which follows `storage-mount'); the mount has

@@ -1781,6 +1781,147 @@
                                   (services-entries)))
                     "--storage.tsdb.retention.time=14d")
          #:name "and follows the setting")))
+    (test "The Monitoring Stack Runs in Rootless Podman Containers"
+      (let ((scripts
+             (map (lambda (name)
+                    (cons name (read-entry (format #f "/etc/sv/~a/run" name)
+                                           (services-entries))))
+                  '("prometheus" "loki" "grafana" "tempo" "alloy")))
+            (pull (read-entry "/etc/heks-vps/jobs/pull-app-images.scm"
+                              (jobs-entries)))
+            (plan (monitoring-entries)))
+        (for-each
+         (lambda (entry)
+           (let ((name (car entry))
+                 (script (cdr entry)))
+             (assert-true
+              (contains? script
+                         (if (string=? name "grafana")
+                             "run-grafana-container"
+                             "run-monitoring-container"))
+              #:name (format #f "~a runs in its Podman container" name))
+             (assert-true
+              (contains? script (format #f "#:image \"localhost/heks-vps-~a:latest\"" name))
+              #:name (format #f "~a runs the image the pull job loads" name))
+             (assert-true
+              (contains? script (format #f "#:user ~s" (set:admin-user)))
+              #:name (format #f "~a runs as the admin account" name))
+             (assert-true (contains? script "#:mounts")
+              #:name (format #f "~a mounts its host configuration and data" name))))
+         scripts)
+        (assert-true
+         (contains? (cdr (assoc "prometheus" scripts))
+                    "/etc/heks-vps/monitoring/prometheus.yml:/etc/heks-vps/monitoring/prometheus.yml:ro")
+         #:name "Prometheus reads its rendered configuration read-only")
+        (assert-true
+         (contains? (cdr (assoc "prometheus" scripts))
+                    "/var/lib/prometheus:/var/lib/prometheus")
+         #:name "and writes its TSDB to the host data directory")
+        (assert-true
+         (contains? (cdr (assoc "loki" scripts))
+                    "/var/lib/loki:/var/lib/loki")
+         #:name "Loki keeps its chunks and index on the host")
+        (assert-true
+         (contains? (cdr (assoc "tempo" scripts))
+                    "/var/lib/tempo:/var/lib/tempo")
+         #:name "Tempo keeps its blocks and WAL on the host")
+        (assert-true
+         (contains? (cdr (assoc "alloy" scripts)) "/var/log:/var/log:ro")
+         #:name "Alloy tails the host's logs read-only")
+        (assert-true
+         (contains? (cdr (assoc "alloy" scripts)) "make-logs-readable!")
+         #:name "and makes the runit logs readable before it starts")
+        (assert-true
+         (contains? (cdr (assoc "grafana" scripts)) "#:smtp-file")
+         #:name "Grafana reads its SMTP secret before the container starts")
+        (assert-true
+         (contains? (cdr (assoc "grafana" scripts))
+                    "/etc/heks-vps/grafana:/etc/heks-vps/grafana:ro")
+         #:name "Grafana provisions datasources and dashboards from the host")
+        (for-each
+         (lambda (entry)
+           (let ((name (car entry))
+                 (source (cadr entry)))
+             (assert-true (contains? pull source)
+               #:name (format #f "The image job pulls ~a from ~a" name source))
+             (assert-true
+              (contains? pull (format #f "localhost/heks-vps-~a:latest" name))
+              #:name (format #f "into the local tag ~a's container runs" name))))
+         '(("prometheus" "docker.io/prom/prometheus:v3.15.0")
+           ("loki" "docker.io/grafana/loki:3.7.8")
+           ("grafana" "docker.io/grafana/grafana:13.2.4")
+           ("tempo" "docker.io/grafana/tempo:3.1.0")
+           ("alloy" "docker.io/grafana/alloy:v1.21.0")))
+        (assert-equal #:expect #f
+          #:got (read-entry "/etc/heks-vps/jobs/install-monitoring.scm" plan)
+          #:name "No tarball installer job remains: the stack is containers")
+        (let ((dir (lambda (path)
+                     (find (lambda (entry)
+                             (and (eq? (entry-kind entry) 'directory)
+                                  (string=? (entry-path entry) path)))
+                           plan))))
+          (for-each
+           (lambda (path)
+             (let ((entry (dir path)))
+               (assert-equal #:expect (set:admin-user) #:got (entry-owner entry)
+                 #:name (format #f "~a belongs to the admin account" path))))
+           '("/var/lib/prometheus" "/var/lib/loki" "/var/lib/grafana"
+             "/var/lib/alloy" "/var/lib/tempo")))))
+    (test "The Monitoring Configuration Is Rendered in Guile"
+      (assert-true
+       (contains? (prometheus-conf-text)
+                  (format #f "targets: ['127.0.0.1:~a']"
+                          (monitoring-port 'prometheus)))
+       #:name "Prometheus scrapes the configured port")
+      (assert-true
+       (contains? (prometheus-conf-text)
+                  (format #f "targets: ['127.0.0.1:~a']"
+                          (monitoring-port 'node-exporter)))
+       #:name "including node_exporter's")
+      (assert-true
+       (contains? (loki-conf-text) "retention_period: 168h")
+       #:name "Loki keeps a week of logs")
+      (assert-true
+       (contains? (tempo-conf-text) "block_retention: 72h")
+       #:name "Tempo keeps three days of traces")
+      (assert-true
+       (contains? (tempo-conf-text)
+                  (format #f "endpoint: 127.0.0.1:~a"
+                          (monitoring-port 'tempo-otlp-grpc)))
+       #:name "Tempo listens for OTLP on its own port")
+      (let ((alloy (alloy-conf-text)))
+        (assert-true
+         (contains? alloy (format #f "http://127.0.0.1:~a/loki/api/v1/push"
+                                  (monitoring-port 'loki)))
+         #:name "Alloy pushes logs to the configured Loki port")
+        (assert-true
+         (contains? alloy (format #f "http://127.0.0.1:~a/api/v1/write"
+                                  (monitoring-port 'prometheus)))
+         #:name "and remote-writes metrics to Prometheus")
+        (assert-equal #:expect #f #:got (contains? alloy "{{")
+          #:name "Every host-specific token in the Alloy config is filled in"))
+      (let ((datasources (grafana-datasources-text)))
+        (assert-true
+         (contains? datasources (format #f "url: http://127.0.0.1:~a"
+                                        (monitoring-port 'loki)))
+         #:name "Grafana's datasources use the stack's ports"))
+      (assert-true
+       (contains? (grafana-contact-points-text)
+                  (format #f "addresses: ~a" (set:admin-email)))
+       #:name "Grafana alerts go to the configured admin email")
+      (assert-true
+       (contains? (parameterize ((set:admin-email "ops@example.org"))
+                    (grafana-contact-points-text))
+                  "addresses: ops@example.org")
+       #:name "and follow the setting")
+      (assert-true
+       (contains? (grafana-ini-text)
+                  (format #f "http_port = ~a" (monitoring-port 'grafana)))
+       #:name "Grafana listens on its configured port")
+      (assert-true
+       (contains? (grafana-ini-text)
+                  "default_home_dashboard_path = /etc/heks-vps/grafana/dashboards/json/host-cpu-memory.json")
+       #:name "and its home dashboard points at the rendered dashboards directory"))
     (test "The Development Toolchain Is a Switch"
       (let ((with (system-packages))
             (without (parameterize ((set:enable-dev-toolchain? #f))

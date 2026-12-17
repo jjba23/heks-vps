@@ -25,10 +25,11 @@ renders and builds an unattended provisioning ISO with ~void-mklive~.
 - Void Linux with runit (~/etc/runit/runsvdir/default~ and ~/etc/sv~).
 - Guile 3.0 or newer.
 - Root when applying; staging and rendering need no privileges.
-- Network access on first apply for ~xbps-install~ and the pinned monitoring
-  release archives - unless the machine is installed from an offline medium
-  (~iso-offline?~, on in ~config.scm~), which carries them; then only the ISO
-  build itself needs the network.
+- Network access on first apply for ~xbps-install~, and afterwards for the
+  hourly ~pull-app-images~ job that fetches the application and monitoring
+  container images - an offline medium (~iso-offline?~, on in ~config.scm~)
+  carries the Void packages and tool archives, and the images are fetched when
+  the machine first reaches a registry.
 - A Storage Box reachable by SSH alias ~wolkenschlosslagerung~ and mounted at
   ~/mnt/wolkenschlosslagerung~ for the music library and off-site backups.
 
@@ -154,17 +155,17 @@ CI: ~void-mklive~ needs root and a root-capable Void build host.
 | Tools         | ~maak~, ~sift~, ~mutastructura~ and ~bewaking~ installed into ~/usr/local~ from the release archives their ~packaging/void/<name>/template~ pins (SHA-256 verified).  The same templates are xbps-src recipes for a Void host that builds them. |
 | Stores        | Nix (~enable-nix?~, on) and Guix (~enable-guix?~, off by default and off in ~config.scm~): ~/etc/nix/nix.conf~, the ~nix-daemon~ enable link, and - with Guix - the binary installation in ~/gnu~ and ~/var/guix~, a rendered ~guix-daemon~ service and ~GUIX_LOCPATH~ for login shells.  The live medium carries Void's ~nix~ package and, when ~enable-guix?~, the pinned Guix archive; the provisioner copies the archive into the new system's cache, so installing Guix there needs no download. |
 | Runit         | ~/etc/sv/<name>/run~ and enable links for the custom services and package services (~nginx~, ~icecast~, ~mpd~, ~postgresql~, application daemons, Prometheus/Loki/Grafana/Tempo/Alloy, Podman API, ~sshd~, ~crond~, ~socklog-unix~, ~nanoklogd~, ~openntpd~, ~dbus~, ~elogind~, ~dhcpcd~, ~nix-daemon~; ~guix-daemon~ when ~enable-guix?~). |
-| Apps          | Byggsteg in a rootless Podman container (~localhost/heks-vps-byggsteg:latest~, pulled from its self-contained release by ~pull-app-images.scm~, with its ~env.scm~ and ~byggsteg.db~ bind-mounted from its checkout), and ~maak production-server~ daemons for Torikomi, Lucidplan, Symbanta API, WikiMusic, Pingwing and GGG, each from ~/etc/byggsteg/job-clone/<project>/trunk~. |
+| Apps          | Byggsteg, WikiMusic, Lucidplan and Torikomi in rootless Podman containers (~localhost/heks-vps-<project>:latest~, pulled from their GitHub Packages releases by ~pull-app-images.scm~, with their state in ~/etc/<project>~), and ~maak production-server~ daemons for Symbanta API, Pingwing and GGG, each from ~/etc/byggsteg/job-clone/<project>/trunk~. |
 | PostgreSQL    | ~/etc/postgresql/heks-vps.conf~ (sized from the settings: 1GB of shared buffers, 1GB write-ahead log), ~/etc/postgresql/pg_hba.conf~, the cluster on the Storage Box at ~/mnt/wolkenschlosslagerung/heks-vps/postgresql~ (~postgresql-data-directory~; the run script waits for the mount before it touches the path), and ~/etc/sv/postgresql/run~. |
 | Radio         | ~/etc/mpd.conf~, ~/etc/icecast.xml~, three streams (~radio.opus~, ~radio-low.opus~, ~radio.mp3~), health/metrics script and scan job. |
 | Backups       | Encrypted ~pg_dumpall~ and per-project archives, upload to the Storage Box, local/remote GFS retention, verification and the hourly upload cron. |
 | Maintenance   | ~/etc/cron.d/heks-vps-maintenance~ with disk report, XBPS cleanup, optional Nix and Guix GC, Podman prune, cache/tmp/log cleanup, build-clone prune, symbanta retention, ~fstrim~ and backup verification. |
 | Disk space    | The cluster on the Storage Box with a bounded write-ahead log, seven days and 2GB of metrics (~prometheus-retention~, ~prometheus-retention-size~), ~enable-dev-toolchain?~ to drop about 1.5 GiB of compilers, a nightly Nix and Guix collection that keeps no generation but the current one, weekly ~fstrim~, and compressed rotated logs.  See [[file:docs/operations.org][operations]]. |
 | Containers    | ~/etc/containers/*~, ~/etc/subuid~ and ~/etc/subgid~ rendered from ~podman-subuid-base~ and ~podman-subuid-count~, a state directory per containerized application (~/etc/byggsteg~, ~/etc/wikimusic~, ~/etc/lucidplan~, ~/etc/torikomi~) for its ~env.scm~, SQLite database or sunk files, the four images pulled from GitHub Packages (~ghcr.io/jjba23/<project>:latest~), rootless Podman setup and ~/etc/sv/podman-api-{joe,byggsteg-runner}~. |
-| Monitoring    | ~/etc/heks-vps/monitoring/*~, ~/etc/heks-vps/grafana/*~, pinned binaries, ~node_exporter~ on 9100, Prometheus, Loki, Grafana, Tempo, Alloy and alert rules/dashboards. |
+| Monitoring    | ~/etc/heks-vps/monitoring/*~ and ~/etc/heks-vps/grafana/*~ rendered in Guile, Prometheus, Loki, Grafana, Tempo and Alloy in rootless Podman containers (upstream images pulled by ~pull-app-images.scm~) with data under ~/var/lib/{prometheus,loki,grafana,tempo,alloy}~, ~node_exporter~ on 9100, and alert rules/dashboards. |
 | Security      | ~/etc/cron.d/heks-vps-security~, ~/etc/heks-vps/jobs/security-audit.scm~, and a textfile metric contract for the CISA KEV and sshd checks. |
 | Host and apps | ~/etc/hostname~, ~/etc/hosts~, ~/etc/localtime~, ~/etc/locale.conf~ with locale activation, plus the wolk application repository list for ~heks-vps apps clone~. |
-| ISO           | ~heks-vps iso render~ and ~heks-vps iso build~ render and build a Void live ISO with an unattended Guile provisioning service; the medium carries ~guile~, ~nix~, the console tools and - with ~enable-guix?~ - the Guix binary archive, which the provisioner copies into the new system.  With ~iso-offline?~ it also carries a local XBPS repository of the target's package closure, the tool and monitoring release archives and tarballs of the application checkouts, so the install needs no network; the target is installed with ~kernel-package~ (~linux-mainline~ in ~config.scm~) and the nonfree ~proprietary-packages~ (Void's nonfree repository enabled with ~void-repo-nonfree~).  What a build downloads is cached in ~iso-cache-directory~ (~/var/cache/heks-vps/iso~, or ~--cache-dir DIR~) - void-mklive's XBPS caches, the Guix archive, the verified release archives, the application checkouts and the offline repository - so a rebuild only fetches what changed. |
+| ISO           | ~heks-vps iso render~ and ~heks-vps iso build~ render and build a Void live ISO with an unattended Guile provisioning service; the medium carries ~guile~, ~nix~, the console tools and - with ~enable-guix?~ - the Guix binary archive, which the provisioner copies into the new system.  With ~iso-offline?~ it also carries a local XBPS repository of the target's package closure, the collection tool release archives and tarballs of the application checkouts, so the install needs no network; container images are fetched by the hourly ~pull-app-images~ job once the target has a route.  The target is installed with ~kernel-package~ (~linux-mainline~ in ~config.scm~) and the nonfree ~proprietary-packages~ (Void's nonfree repository enabled with ~void-repo-nonfree~).  What a build downloads is cached in ~iso-cache-directory~ (~/var/cache/heks-vps/iso~, or ~--cache-dir DIR~) - void-mklive's XBPS caches, the Guix archive, the verified tool archives, the application checkouts and the offline repository - so a rebuild only fetches what changed. |
 | Logs          | Flat logs ~/var/log/heks-vps/<service>.log~, ~socklog-void~ system logs and logrotate files ~/etc/logrotate.d/heks-vps*~. |
 
 The implementation is split into small modules under ~src/heks-vps/~:
@@ -185,7 +186,7 @@ The implementation is split into small modules under ~src/heks-vps/~:
 | ~nginx.scm~    | Complete nginx text renderer, static roots, upstreams and certificates. |
 | ~certbot.scm~  | Certificate list, initial request and activation jobs, renewal hook and cron entry. |
 | ~firewall.scm~ | iptables v4/v6 rules and sysctl hardening. |
-| ~packages.scm~ | Void package lists (server, console and development tools), the collection tool specs read from ~packaging/void~, and the pinned monitoring binaries. |
+| ~packages.scm~ | Void package lists (server, console and development tools) and the collection tool specs read from ~packaging/void~. |
 | ~stores.scm~   | Nix and Guix: ~/etc/nix/nix.conf~, the ~guix-daemon~ run script, the Guix installer job and ~GUIX_LOCPATH~. |
 | ~secrets.scm~  | Radio secret bootstrap, registry ~auth.json~ derivation and ~secrets-apply~. |
 | ~radio.scm~    | MPD/Icecast configuration, stream definitions, health and scan scripts. |
@@ -193,7 +194,7 @@ The implementation is split into small modules under ~src/heks-vps/~:
 | ~jobs.scm~     | Backup, prune, upload, restart and auto-upgrade scripts/cron. |
 | ~maintenance.scm~ | Disk report and maintenance scripts/cron. |
 | ~containers.scm~ | Rootless Podman configuration, API services and secrets cron. |
-| ~monitoring.scm~ | Monitoring stack configuration, asset copying, run scripts and binary installer. |
+| ~monitoring.scm~ | Monitoring stack: port/image tables, Guile-rendered Prometheus/Loki/Tempo/Alloy/Grafana configuration, container run scripts and plan entries. |
 | ~security.scm~ | Security audit runner and Prometheus textfile output. |
 | ~cve.scm~      | JSON reader, XBPS package parsing and KEV matching. |
 | ~services.scm~ | Application and service run scripts, PostgreSQL, SSH drop-in and enable links. |
@@ -209,9 +210,9 @@ The implementation is split into small modules under ~src/heks-vps/~:
 Edit ~config.scm~ in the checkout root.  It sets the parameters from
 ~(heks-vps settings)~ and is loaded before every command.  The most important
 settings are ~nginx-sites~, ~backup-projects~, the three usernames, the two
-domains, ~ssh-port~, ~minimal-nginx?~, ~enable-monitoring?~,
-~install-monitoring-tarballs?~, the two store switches ~enable-nix?~ and
-~enable-guix?~, the daemons that run in containers (~containerized-apps~),
+domains, ~ssh-port~, ~minimal-nginx?~, ~enable-monitoring?~, the two store
+switches ~enable-nix?~ and ~enable-guix?~, the daemons that run in containers
+(~containerized-apps~),
 the installer's ~iso-offline?~, ~kernel-package~, ~proprietary-packages~ and
 ~iso-cache-directory~ (what ~iso build~ keeps between builds; see
 [[file:docs/iso.org][docs/iso.org]]).

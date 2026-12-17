@@ -62,7 +62,6 @@
             certbot-auto-initial?
             minimal-nginx?
             enable-monitoring?
-            install-monitoring-tarballs?
             prometheus-retention
             prometheus-retention-size
             enable-dev-toolchain?
@@ -174,20 +173,22 @@
 
 ;; Whether the medium carries everything the install needs, so a machine with
 ;; no network is provisioned to the end: a local XBPS repository with the
-;; target's whole package closure, the collection tool and monitoring release
-;; archives, and tarballs of the application checkouts.  The Guix binary
-;; archive is carried regardless (when `enable-guix?') because it is what the
-;; install would otherwise download.  It is the difference between a medium
-;; that installs on a network-less machine and one that only finishes if the
-;; target can reach the internet - at the cost of a medium of several
-;; gigabytes and a build that downloads all of that first.
+;; target's whole package closure, the collection tool release archives and
+;; tarballs of the application checkouts.  The Guix binary archive is carried
+;; regardless (when `enable-guix?') because it is what the install would
+;; otherwise download.  It is the difference between a medium that installs on
+;; a network-less machine and one that only finishes if the target can reach
+;; the internet - at the cost of a medium of several gigabytes and a build that
+;; downloads all of that first.  Container images (the application daemons'
+;; and the monitoring stack's) are pulled by the hourly job once the machine
+;; has a network.
 (define iso-offline? (make-parameter #f))
 
 ;; Where `iso build' keeps what it would otherwise fetch again for every medium:
 ;; void-mklive's two XBPS caches (its own `-c' and the host's `-H'), the pinned
-;; Guix binary archive, the verified release archives of the collection's tools
-;; and of the monitoring stack, the shallow checkouts of the application
-;; repositories, and the local XBPS repository an offline medium carries.  A
+;; Guix binary archive, the verified release archives of the collection's tools,
+;; the shallow checkouts of the application repositories, and the local XBPS
+;; repository an offline medium carries.  A
 ;; build reuses what is there and downloads only what changed, so the second
 ;; `sudo maak iso-build' is minutes instead of the downloads the first one
 ;; waited on.  `--cache-dir DIR' overrides it for one build.
@@ -270,7 +271,6 @@
 (define certbot-auto-initial? (make-parameter #t))
 (define minimal-nginx? (make-parameter #f))
 (define enable-monitoring? (make-parameter #t))
-(define install-monitoring-tarballs? (make-parameter #t))
 
 ;; How much of the metric store Prometheus keeps.  A time series database with
 ;; no retention is a disk that fills on its own schedule: the default is
@@ -346,7 +346,7 @@
 ;; The Guix release the installer job fetches, and the digest of its binary
 ;; installation.  Guix is not in Void's repository, so the tree downloads
 ;; Guix's own `guix-binary-<version>.x86_64-linux.tar.xz' and checks it against
-;; this digest the way the monitoring binaries are pinned: a version and a
+;; this digest the way the collection tools are pinned: a version and a
 ;; sha256, both written down rather than asked for.
 (define guix-version (make-parameter "1.5.0"))
 (define guix-binary-checksum

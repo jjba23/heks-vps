@@ -67,7 +67,8 @@
             pull-app-images
             run-supervised-service
             prepare-owned-directories
-            run-grafana-service
+            run-monitoring-container
+            run-grafana-container
             run-podman-api-service
             make-logs-readable!
             reload-nginx
@@ -88,7 +89,6 @@
             activate-nginx-config
             install-collection-tools
             install-guix
-            install-monitoring-binaries
             create-accounts
             write-subid-files
             prepare-app-state
@@ -859,16 +859,17 @@ run script asks for.  Returns 0 on success and 1 on failure."
                           (log-file "/var/log/heks-vps/pull-app-images.log")
                           (apps '())
                           (user "joe"))
-  "Pull the images of the containerised application daemons in APPS.
+  "Pull the container images this host runs, the ones listed in APPS.
 
-Each entry is (NAME PROJECT SOURCE IMAGE): the daemon's name for the log, the
+Each entry is (NAME PROJECT SOURCE IMAGE): the service's name for the log, the
 project whose image it is, the registry reference it is pulled from and the
-local tag the daemon's run script names.  Returns 0 when every image is pulled
-and 1 when one is not, so a cron log says which."
+local tag the run script names.  The application daemons' published images and
+the monitoring stack's upstream images travel in the same list.  Returns 0
+when every image is pulled and 1 when one is not, so a cron log says which."
   (run-job
    log-file
    (lambda ()
-     (format #t "== application images =========================================~%")
+     (format #t "== container images ==========================================~%")
      (let ((failed 0))
        (for-each
         (lambda (app)
@@ -890,21 +891,34 @@ and 1 when one is not, so a cron log says which."
        failed))))
 
 (define (make-logs-readable!)
-  "Make every daemon log under /var/log/heks-vps readable by Alloy."
+  "Make the logs the Alloy container tails readable by the admin account.
+
+Alloy runs rootless as the admin account, not as root: the runit service
+logs, nginx's logs and socklog's current files are made world-readable so
+the Alloy container can tail the files it did when it ran as its own user."
+  (for-each
+   (lambda (directory)
+     (when (directory? directory)
+       (catch #t
+         (lambda () (run-command (list "chmod" "-R" "a+rX" directory)))
+         (lambda args #f))))
+   '("/var/log/heks-vps" "/var/log/nginx" "/var/log/socklog"))
   (catch #t
     (lambda ()
-      (run-command (list "chmod" "-R" "a+rX" "/var/log/heks-vps")))
+      (when (file-exists? "/var/log/messages")
+        (run-command (list "chmod" "a+r" "/var/log/messages"))))
     (lambda args #f))
   (values))
 
-(define* (run-grafana-service #:key
-                              log-file
-                              (smtp-file "/etc/secrets/grafana-smtp")
-                              (env '())
-                              argv)
-  "Read the optional Grafana SMTP secret and exec Grafana.  Line 1 is
-the host, line 2 the user, line 3 the password and line 4 the sender
-address; an invalid sender keeps SMTP disabled."
+(define* (grafana-smtp-env #:key
+                           (smtp-file "/etc/secrets/grafana-smtp")
+                           (port (current-error-port)))
+  "Return the GF_SMTP_* environment pairs read from SMTP-FILE.
+
+Line 1 is the host, line 2 the user, line 3 the password and line 4 the
+sender address; an invalid sender keeps SMTP disabled.  The pairs are written
+to a mode-0600 env file the container reads, so the password never appears on
+a command line."
   (let* ((lines (read-lines-safe smtp-file))
          (line (lambda (n) (if (> (length lines) n) (list-ref lines n) "")))
          (strip-cr (lambda (text)
@@ -924,25 +938,142 @@ address; an invalid sender keeps SMTP disabled."
           (begin
             (set! sender candidate)
             (when (> (string-length host) 0) (set! enabled "true")))
-          (format (current-error-port)
+          (format port
                   "grafana: warning: line 4 of ~a must be a plain e-mail address (got '~a'). SMTP is disabled and grafana@heks-vps.invalid is used as the sender.~%"
                   smtp-file candidate)))
-    (run-supervised-service
-     #:log-file log-file
-     #:user "grafana"
-     #:nice 10
-     #:env (append
-            (list '("HOME" . "/var/lib/grafana")
-                  '("GOMAXPROCS" . "1")
-                  '("GOMEMLIMIT" . "320MiB")
-                  (cons "GF_SMTP_ENABLED" enabled)
-                  (cons "GF_SMTP_HOST" host)
-                  (cons "GF_SMTP_USER" user)
-                  (cons "GF_SMTP_PASSWORD" password)
-                  (cons "GF_SMTP_FROM_ADDRESS" sender)
-                  '("GF_SMTP_FROM_NAME" . "heks-vps"))
-            (env-list env))
-     #:argv argv)))
+    (list (cons "GF_SMTP_ENABLED" enabled)
+          (cons "GF_SMTP_HOST" host)
+          (cons "GF_SMTP_USER" user)
+          (cons "GF_SMTP_PASSWORD" password)
+          (cons "GF_SMTP_FROM_ADDRESS" sender)
+          (cons "GF_SMTP_FROM_NAME" "heks-vps"))))
+
+(define* (write-container-env-file! path pairs #:key owner group)
+  "Write PAIRS as a Podman env file at PATH, mode 0600, owned by OWNER."
+  (mkdir-p (dirname path) #o700)
+  (let* ((lines (map (lambda (pair)
+                       (format #f "~a=~a" (car pair) (cdr pair)))
+                     pairs)))
+    (write-file-atomic path
+                       (string-append (string-join lines "\n")
+                                      (if (null? lines) "" "\n"))
+                       #:mode #o600))
+  (let* ((account (catch #t (lambda () (getpwnam owner)) (lambda args #f)))
+         (group-entry (and group
+                           (catch #t (lambda () (getgrnam group))
+                             (lambda args #f)))))
+    (when (and account group-entry)
+      (catch #t
+        (lambda ()
+          (chown path (passwd:uid account) (group:gid group-entry)))
+        (lambda args #f))))
+  path)
+
+(define* (run-monitoring-container #:key
+                                   log-file
+                                   name
+                                   image
+                                   user
+                                   (mounts '())
+                                   (arguments '())
+                                   (env '())
+                                   (state-directory "/var/lib/heks-vps/containers")
+                                   (wait-seconds 60))
+  "Run the monitoring service NAME in the rootless Podman container IMAGE.
+
+The image is the upstream project's own official image, pulled into USER's
+rootless Podman storage by `pull-app-images' under the local tag the run
+script names.  The container runs as USER's own uid and gid inside and out
+(`--userns=keep-id' and `--user UID:GID'), shares the host's network - so
+every listener stays on the loopback address nginx proxies to and the config
+files name - and reads its configuration from the host paths mounted
+read-only by MOUNTS.  ARGUMENTS is the service's own command line.
+
+ENV is written to a mode-0600 file the container is handed with `--env-file',
+so a Grafana SMTP password never appears in a process listing.  Until the
+image exists the service waits, logging what it is waiting for once a minute,
+rather than exiting into a runit restart every second."
+  (let* ((account (catch #t (lambda () (getpwnam user)) (lambda args #f))))
+    (if (not account)
+        (begin
+          (format (current-error-port)
+                  "~a: user ~a does not exist; not starting~%" name user)
+          (exit 1))
+        (let* ((uid (passwd:uid account))
+               (gid (passwd:gid account))
+               (home (passwd:dir account))
+               (runtime-dir (format #f "/run/user/~a" uid))
+               (container-name (format #f "heks-vps-~a" name))
+               (state (string-append state-directory "/monitoring"))
+               (env-file (string-append state "/" name ".env")))
+          (podman-user-dirs user)
+          (mkdir-p state #o700)
+          (catch #t (lambda () (chmod state #o700)) (lambda args #f))
+          (catch #t (lambda () (chown state uid gid)) (lambda args #f))
+          (write-container-env-file! env-file (env-list env)
+                                     #:owner user #:group "users")
+          (let wait ()
+            (unless (zero? (podman-image-exists user image))
+              (format #t "~a: waiting for the image ~a to be loaded into ~a's Podman storage; waiting ~a seconds - the pull-app-images job fetches it~%"
+                      name image user wait-seconds)
+              (sleep wait-seconds)
+              (wait)))
+          (let* ((argv (append
+                        (list "podman" "run" "--rm" "--replace"
+                              "--name" container-name
+                              "--userns=keep-id"
+                              "--network=host"
+                              "--user" (format #f "~a:~a" uid gid)
+                              "--tmpfs" "/tmp:rw,mode=1777"
+                              "--env-file" env-file
+                              "--volume" "/etc/passwd:/etc/passwd:ro"
+                              "--volume" "/etc/group:/etc/group:ro")
+                        (append-map
+                         (lambda (mount)
+                           (list "--volume"
+                                 (if (string-contains mount ":")
+                                     mount
+                                     (format #f "~a:~a" mount mount))))
+                         mounts)
+                        (list image)
+                        arguments)))
+            (umask #o002)
+            (run-supervised-service
+             #:log-file log-file
+             #:user (format #f "~a:~a" user gid)
+             #:directory home
+             #:env (list (cons "HOME" home)
+                         (cons "XDG_RUNTIME_DIR" runtime-dir)
+                         '("PATH" . "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"))
+             #:argv argv))))))
+
+(define* (run-grafana-container #:key
+                                log-file
+                                (name "grafana")
+                                image
+                                user
+                                (mounts '())
+                                (arguments '())
+                                (env '())
+                                (smtp-file "/etc/secrets/grafana-smtp")
+                                (state-directory "/var/lib/heks-vps/containers")
+                                (wait-seconds 60))
+  "Run Grafana in its rootless container with the optional SMTP secret.
+
+The SMTP credentials are read from SMTP-FILE here, as root, and handed to
+the container through the mode-0600 env file `run-monitoring-container'
+writes; the container itself never sees the secrets directory."
+  (run-monitoring-container
+   #:log-file log-file
+   #:name name
+   #:image image
+   #:user user
+   #:mounts mounts
+   #:arguments arguments
+   #:env (append (grafana-smtp-env #:smtp-file smtp-file)
+                 (env-list env))
+   #:state-directory state-directory
+   #:wait-seconds wait-seconds))
 
 (define* (run-podman-api-service #:key
                                  log-file
@@ -2012,115 +2143,6 @@ re-applied when its settings change."
                0)
              (lambda () (rm-rf work))))))))
 
-(define* (install-monitoring-binaries #:key (log-file #f) specs
-                                      (cache-directory offline-cache-directory))
-  "Install the pinned monitoring release archives in SPECS.  Each spec
-with a checksum is a (name . alist) pair in a list.
-
-An offline medium carries the archives at
-<cache-directory>/monitoring/<name>.<zip|tar.gz>; one that is there is used
-instead of downloading, and the pinned checksum is still the one it must
-match."
-  (define (spec-field spec key)
-    (let ((pair (assoc key (cdr spec))))
-      (and pair (cdr pair))))
-  (define (installed-path name)
-    (case name
-      ((prometheus) "/usr/local/bin/prometheus")
-      ((loki) "/usr/local/bin/loki")
-      ((grafana) "/usr/local/lib/heks-vps/grafana/bin/grafana")
-      ((alloy) "/usr/local/bin/alloy")
-      ((tempo) "/usr/local/bin/tempo")
-      (else #f)))
-  (run-job
-   log-file
-   (lambda ()
-     (mkdir-p "/usr/local/bin")
-     (mkdir-p "/usr/local/lib/heks-vps")
-     (let ((work (format #f "/tmp/heks-vps-monitoring-~a" (getpid))))
-       (mkdir-p work #o700)
-       (dynamic-wind
-         (lambda () #t)
-         (lambda ()
-           (for-each
-            (lambda (entry)
-              (let* ((spec (car entry))
-                     (checksum (cdr entry))
-                     (name (car spec))
-                     (installed (installed-path name))
-                     (url (spec-field spec 'url))
-                     (archive (spec-field spec 'archive))
-                     (prefix (or (spec-field spec 'prefix) ""))
-                     (binary (spec-field spec 'binary))
-                     (install-as (or (spec-field spec 'install-as) (symbol->string name)))
-                     (binaries (spec-field spec 'binaries))
-                     (archive-path (string-append
-                                    work "/"
-                                    (format #f "~a.~a" (symbol->string name)
-                                            (if (equal? archive "zip") "zip" "tar.gz"))))
-                     (extract-dir (string-append work "/" (symbol->string name))))
-                (unless (and installed (file-executable? installed))
-                  (let ((carried (and cache-directory
-                                      (string-append
-                                       cache-directory "/monitoring/"
-                                       (symbol->string name)
-                                       (if (equal? archive "zip")
-                                           ".zip"
-                                           ".tar.gz")))))
-                    (if (and carried (file-exists? carried))
-                        (begin
-                          (format #t "monitoring: using the carried archive ~a~%"
-                                  carried)
-                          (copy-file-mode carried archive-path #o600))
-                        (begin
-                          (format #t "monitoring: downloading ~a~%" name)
-                          (let ((status (run-command
-                                         (list "curl" "-fsSL" url "-o" archive-path))))
-                            (unless (zero? status)
-                              (error "monitoring download failed" name status))))))
-                  (let ((actual (sha256-of-file archive-path)))
-                    (unless (equal? actual (string-downcase checksum))
-                      (error "monitoring checksum mismatch" name actual checksum)))
-                  (mkdir-p extract-dir #o755)
-                  (let ((status
-                         (if (equal? archive "zip")
-                             (run-command (list "unzip" "-oq" archive-path "-d" extract-dir))
-                             (run-command (list "tar" "-xzf" archive-path "-C" extract-dir)))))
-                    (unless (zero? status)
-                      (error "monitoring archive extraction failed" name status)))
-                  (case name
-                    ((prometheus)
-                     (for-each
-                      (lambda (program)
-                        (let ((source (string-append extract-dir "/" prefix "/" program)))
-                          (copy-file-mode source
-                                          (string-append "/usr/local/bin/" program)
-                                          #o755)))
-                      binaries))
-                    ((loki alloy)
-                     (copy-file-mode (string-append extract-dir "/" binary)
-                                     (string-append "/usr/local/bin/" install-as)
-                                     #o755))
-                    ((tempo)
-                     (for-each
-                      (lambda (program)
-                        (copy-file-mode
-                         (string-append extract-dir "/" prefix "/" program)
-                         (string-append "/usr/local/bin/" program)
-                         #o755))
-                      binaries))
-                    ((grafana)
-                     (let ((source (string-append extract-dir "/" prefix))
-                           (destination "/usr/local/lib/heks-vps/grafana"))
-                       (rm-rf destination)
-                       (copy-tree source destination)
-                       (run-command (list "chmod" "-R" "u+rwX,go+rX" destination))))
-                    (else #f)))
-                (format #t "monitoring: ~a is installed~%" name)))
-            specs)
-           (format #t "monitoring binaries are installed~%")
-           0)
-         (lambda () (rm-rf work)))))))
 
 (define (group-exists? name)
   (catch #t (lambda () (getgrnam name) #t) (lambda args #f)))
@@ -2167,32 +2189,42 @@ match."
 (define* (account-ownership-specs backup-user runner-user
                                   clone-root checkout-directory
                                   gfs-marker-directory
-                                  #:optional (postgresql-data-directory #f))
+                                  #:optional (postgresql-data-directory #f)
+                                  (admin-user "joe"))
   "Return the ownership specs applied by create-accounts.
 Each spec is (OP PATH OWNER GROUP MODE); OP is chown-tree, chown-dir,
 chown-file or chmod.  POSTGRESQL-DATA-DIRECTORY, when given, is the cluster's
 own directory: on the Storage Box the chown is refused by the mount and is
 ignored, on the local disk it is what gives the cluster to the postgres
-account and mode 0700."
+account and mode 0700.
+
+The monitoring stack's directories are ADMIN-USER's: its services run in
+rootless Podman containers as that account, so the data they write has to be
+their own.  The runit logs under /var/log/heks-vps are ADMIN-USER's too - the
+Alloy container tails them as that account."
   (append
    (map (lambda (entry)
           (list 'chown-tree (car entry) (cadr entry) (caddr entry) #f))
         '(("/run/postgresql" "postgres" "postgres")
           ("/run/mpd" "mpd" "mpd")
-          ("/var/lib/prometheus" "prometheus" "prometheus")
-          ("/var/lib/loki" "loki" "loki")
-          ("/var/lib/grafana" "grafana" "grafana")
-          ("/var/log/grafana" "grafana" "grafana")
-          ("/var/lib/alloy" "alloy" "alloy")
-          ("/var/lib/tempo" "tempo" "tempo")
           ("/var/lib/postgresql" "postgres" "postgres")
           ("/var/lib/mpd" "mpd" "mpd")
           ("/var/lib/icecast" "icecast" "icecast")
           ("/var/log/icecast" "icecast" "icecast")))
+   (map (lambda (path)
+          (list 'chown-tree path admin-user "users" #f))
+        '("/var/lib/prometheus"
+          "/var/lib/loki"
+          "/var/lib/grafana"
+          "/var/log/grafana"
+          "/var/lib/alloy"
+          "/var/lib/tempo"))
    ;; /etc/byggsteg itself is an application's state directory and the plan
    ;; gives it to the admin account; the clone root inside it stays root's, so
    ;; a container cannot rewrite the checkouts it only reads.
-   (list (list 'chown-tree "/var/log/heks-vps" "root" "alloy" #o2755)
+   (list (list 'chown-tree "/var/log/heks-vps" admin-user "users" #o2755)
+         (list 'chown-tree "/var/lib/heks-vps/containers/monitoring"
+               admin-user "users" #o700)
          (list 'chown-dir clone-root "root" "users" #o2775))
    (if checkout-directory
        (list (list 'chown-tree checkout-directory "root" "root" #f))
@@ -2207,9 +2239,10 @@ account and mode 0700."
                 (cadddr config)))
         '(("/etc/mpd.conf" "mpd" "mpd" #o640)
           ("/etc/icecast.xml" "icecast" "icecast" #o640)
-          ("/etc/grafana/grafana.ini" "grafana" "grafana" #o640)
           ("/etc/postgresql/heks-vps.conf" "postgres" "postgres" #o640)
           ("/etc/postgresql/pg_hba.conf" "postgres" "postgres" #o640)))
+   (list (list 'chown-file "/etc/grafana/grafana.ini"
+               admin-user "users" #o640))
    (list (list 'chown-file "/var/log/heks-vps/backup-upload.log"
                backup-user "users" #o664)
          (list 'chown-file "/var/log/heks-vps/gfs-backup.log"
@@ -2391,18 +2424,15 @@ Podman used depended on the order `newuidmap' reads them in."
    log-file
    (lambda ()
      (for-each ensure-group
-               '("users" "cgroup" "postgres" "mpd" "icecast" "prometheus"
-                 "loki" "grafana" "alloy" "tempo" "_node_exporter"))
+               '("users" "cgroup" "postgres" "mpd" "icecast" "_node_exporter"))
+     ;; The monitoring stack runs in the admin account's rootless Podman
+     ;; containers, so it needs no system accounts of its own; node_exporter
+     ;; stays Void's package and keeps its _node_exporter user.
      (for-each (lambda (entry)
                  (ensure-system-user (car entry) (cadr entry) (caddr entry)))
                '(("postgres" "postgres" "/var/lib/postgresql")
                  ("mpd" "mpd" "/var/lib/mpd")
                  ("icecast" "icecast" "/var/lib/icecast")
-                 ("prometheus" "prometheus" "/var/lib/prometheus")
-                 ("loki" "loki" "/var/lib/loki")
-                 ("grafana" "grafana" "/var/lib/grafana")
-                 ("alloy" "alloy" "/var/lib/alloy")
-                 ("tempo" "tempo" "/var/lib/tempo")
                  ("_node_exporter" "_node_exporter" "/var/lib/node_exporter")))
      (ensure-login-user admin-user "/bin/bash" (string-append "/home/" admin-user))
      (ensure-login-user runner-user "/sbin/nologin" (string-append "/home/" runner-user))
@@ -2425,7 +2455,8 @@ Podman used depended on the order `newuidmap' reads them in."
                (account-ownership-specs backup-user runner-user
                                         clone-root checkout-directory
                                         gfs-marker-directory
-                                        postgresql-data-directory))
+                                        postgresql-data-directory
+                                        admin-user))
      (format #t "create-accounts: accounts and directory ownership are in place~%")
      0)))
 
