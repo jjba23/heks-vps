@@ -36,6 +36,26 @@ the local archive integrity.  The disk report emits archive counts, byte
 totals, newest timestamps and GFS age metrics to
 ~/var/lib/prometheus/node-exporter/heks_vps_disk.prom~.
 
+A copy of what the box holds, newest archive per project, comes down with a
+checkout task:
+
+#+begin_src sh
+maak backup-fetch
+maak backup-fetch wikimusic postgres   # only those projects
+#+end_src
+
+It reads the alias, the remote root and ~backup-projects~ from ~config.scm~,
+copies each project's newest archive (the box's ~ls -t~ order under
+~<root>/<project>/~) with its ~.sha256~ sidecar into
+~/Downloads/heks-vps-backups/<project>/~, checks the copy with ~sha256sum -c~
+and writes ~MANIFEST.txt~ beside them.  A project the list no longer names -
+~minecraft~, which is discontinued - is skipped even though the box still
+carries its archives, and the GFS generational copies under ~archive~ are not
+fetched either.  A copy already there that verifies is not transferred again.
+The archives stay encrypted: the passphrase is the host's, not the task's.
+Its own flags (~--dest~, ~--alias~, ~--remote-root~) go after a ~--~, the way
+maak hands a task its arguments: ~maak backup-fetch -- --dest /tmp/backups~.
+
 * Radio (MPD + Icecast)
 
 The radio renders ~/etc/mpd.conf~ and ~/etc/icecast.xml~ using the four

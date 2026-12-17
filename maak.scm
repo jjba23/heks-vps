@@ -25,10 +25,13 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
   #:use-module ((maak maak) #:select (run log-info log-error task-error
-                                           list-tasks))
+                                           list-tasks dry-run?))
   #:use-module ((maak shell) #:select (capture which))
+  #:use-module ((maak shell) #:select (home-dir require-command shell-quote
+                                          with-directory write-file))
+  #:use-module ((maak dsl) #:select (mkdir-p with-load-path))
   #:export (default test check render stage iso-render iso-build secrets
-            audit version version-check release fmt help))
+            audit version version-check release fmt help backup-fetch))
 
 ;;; ====== Repository helpers ======
 
@@ -226,6 +229,312 @@
                         (substring text (match:end found 1)))))
           (unless (string=? text updated)
             (write-text version-source updated))))))
+
+;;; ====== Storage Box backups ======
+
+;; The Storage Box answers on the SSH alias config.scm names, behind a
+;; restricted shell: `ls' and `scp' are allowed and shell syntax is not, so
+;; every remote command here is one `ls' word list and the filtering happens in
+;; Guile.  Nothing in this section reads a backup: the archives stay encrypted
+;; and the passphrase (/root/.backup-password) never leaves the host.
+
+(define storage-settings-module '(heks-vps settings))
+(define storage-ssh-options '("-o" "BatchMode=yes" "-o" "ConnectTimeout=20"))
+(define storage-archive-directory "archive")
+(define storage-local-directory "Downloads/heks-vps-backups")
+
+(define (heks-vps-setting name)
+  "Return the current value of the (heks-vps settings) parameter NAME.
+
+The module is resolved from src/ rather than imported: importing it into this
+one would put two hundred settings names in the namespace maak lists tasks
+from."
+  (let* ((interface (with-load-path (list "src")
+                      (lambda ()
+                        (resolve-interface storage-settings-module))))
+         (variable (module-variable interface name)))
+    (unless variable
+      (task-error "~a has no setting named ~a"
+                  #:args (list storage-settings-module name)))
+    ((variable-ref variable))))
+
+(define (load-heks-vps-config!)
+  "Load config.scm so the settings carry what the checkout declares.
+
+Settings are SRFI-39 parameters, so loading config.scm is enough for every
+reader - this file included - to see the Storage Box alias, the remote backup
+root and `backup-projects' the way the checkout configures them.  It is loaded
+in a private module so its own `use-modules' does not import the whole settings
+module here."
+  (let ((file (string-append (repository-root) "/config.scm")))
+    (unless (file-exists? file)
+      (task-error "config.scm was not found in ~a"
+                  #:args (list (repository-root))))
+    (with-load-path (list "src")
+      (lambda ()
+        (save-module-excursion
+         (lambda ()
+           (set-current-module (make-fresh-user-module))
+           ;; primitive-load rather than load: this module is declarative, and
+           ;; the compiler warns that load may define at run time.
+           (primitive-load file)))))))
+
+(define (storage-command alias remote)
+  "Return the shell line that runs REMOTE on the Storage Box behind ALIAS."
+  (string-join (append (list "ssh") storage-ssh-options
+                       (list (shell-quote alias) (shell-quote remote)))
+               " "))
+
+(define* (storage-list alias path #:key (newest-first? #f))
+  "Return the entry names of PATH on the Storage Box as a list of strings.
+
+PATH #f lists the box's home directory.  With NEWEST-FIRST? the box lists the
+directory by modification time, newest first (`ls -t'), which is how the newest
+archive of a project is picked.  A path the box does not have answers with the
+empty list: ls prints its complaint and exits non-zero, and neither of those is
+an entry."
+  (let* ((words (filter (lambda (word) (not (string-null? word)))
+                        (list (if newest-first? "-t" "")
+                              (if path (shell-quote path) ""))))
+         (remote (string-join (cons "ls" words) " "))
+         (output (capture (storage-command alias remote)
+                          #:error? #t #:allow-failure? #t)))
+    (remove (lambda (line)
+              (or (string-null? line)
+                  (string-prefix? "total " line)
+                  (string-contains line "cannot access")
+                  (string-contains line "No such file")))
+            (map string-trim-both (string-split output #\newline)))))
+
+(define (detect-storage-root alias configured)
+  "Return the backup root the Storage Box behind ALIAS carries.
+
+That is CONFIGURED when the box has a directory of that name, otherwise the
+single `*-backups' directory in the box's home: config.scm's
+`storage-remote-root' says heks-vps-backups while the box answers to
+wolk-jjba-backups, and a reader that names the directory the box really has is
+more use than one that refuses for a stale setting.  #f when the box has
+neither."
+  (let ((home (storage-list alias #f)))
+    (cond
+     ((member configured home) configured)
+     (else
+      (let ((candidates (filter (lambda (name)
+                                  (string-suffix? "-backups" name))
+                                home)))
+        (and (pair? candidates) (car candidates)))))))
+
+(define (newest-storage-archive alias root project)
+  "Return the name of PROJECT's newest archive on the Storage Box, or #f.
+
+The box lists `ls -t', so the first `.enc' entry of ROOT/PROJECT is the latest
+backup the project has there; the `.sha256' sidecar beside it is what the
+transfer is checked against.  The GFS generational copies under ROOT/archive
+are older by construction and are never fetched."
+  (find (lambda (name) (string-suffix? ".enc" name))
+        (storage-list alias (format #f "~a/~a" root project)
+                      #:newest-first? #t)))
+
+(define (archive-epoch name)
+  "Return the epoch stamp the backup jobs put in the archive NAME, or #f."
+  (let ((found (string-match "[0-9]{9,}" name)))
+    (and found (string->number (match:substring found 0)))))
+
+(define (archive-stamp name)
+  "Return the epoch in NAME as a UTC timestamp, or ~?~ when it carries none."
+  (let ((epoch (archive-epoch name)))
+    (if epoch
+        (strftime "%Y-%m-%d %H:%M UTC" (gmtime epoch))
+        "?")))
+
+(define (verified-copy? directory sidecar)
+  "Return #t when DIRECTORY's copy passes `sha256sum -c' against SIDECAR."
+  (let ((check (with-directory
+                   directory
+                 (lambda ()
+                   (capture (format #f "sha256sum -c ~a" (shell-quote sidecar))
+                            #:allow-failure? #t)))))
+    (and (string-contains check ": OK") #t)))
+
+(define (fetch-storage-archive! alias root project archive directory)
+  "Copy PROJECT's ARCHIVE and its .sha256 sidecar from the box into DIRECTORY.
+
+The sidecar comes first and a copy already in DIRECTORY that it accepts is not
+transferred again, so a re-run costs the sidecars rather than the archives.
+Returns #t when `sha256sum -c' accepts the copy and #f when it does not: a
+transfer cut short fails here instead of being reported as a backup that
+arrived."
+  (let* ((sidecar (string-append archive ".sha256"))
+         (target (string-append directory "/" project))
+         (copy (format #f "~a/~a" target archive))
+         (source (lambda (name) (format #f "~a:~a/~a/~a" alias root project name))))
+    (mkdir-p target)
+    (run (list "scp" "-p" "-q" "-o" "BatchMode=yes" (source sidecar) target))
+    (if (and (file-exists? copy) (verified-copy? target sidecar))
+        (begin
+          (log-info "~a: the copy in ~a already verifies" archive target)
+          #t)
+        (begin
+          (run (list "scp" "-p" "-q" "-o" "BatchMode=yes" (source archive) target))
+          (verified-copy? target sidecar)))))
+
+(define (fetch-project-backup! alias root project directory)
+  "Fetch PROJECT's newest archive into DIRECTORY and return one manifest row.
+
+The row is (project archive stamp bytes state), where state is ~verified~,
+~checksum-failed~ or ~missing~: one row per project, so the manifest says what
+happened to a project that did not arrive too."
+  (let ((archive (newest-storage-archive alias root project)))
+    (if (not archive)
+        (begin
+          (log-error "~a: no backup archive on the box" project)
+          (list project "-" "?" 0 "missing"))
+        (begin
+          (log-info "~a: ~a" project archive)
+          (let* ((verified? (fetch-storage-archive! alias root project archive
+                                                    directory))
+                 (path (format #f "~a/~a/~a" directory project archive))
+                 (bytes (if (file-exists? path) (stat:size (stat path)) 0)))
+            (if verified?
+                (begin
+                  (log-info "~a: verified, ~a bytes" archive bytes)
+                  (list project archive (archive-stamp archive) bytes "verified"))
+                (begin
+                  (log-error "~a: the copy does not match its .sha256 sidecar"
+                             archive)
+                  (list project archive (archive-stamp archive) bytes
+                        "checksum-failed"))))))))
+
+(define (manifest-line row)
+  "Return ROW as one line of the fetched-backups manifest."
+  (format #f "~a ~a ~a ~a  ~a~%"
+          (string-pad-right (car row) 14)
+          (string-pad-right (cadr row) 56)
+          (string-pad-right (caddr row) 21)
+          (string-pad (number->string (cadddr row)) 12)
+          (car (cddddr row))))
+
+(define backup-fetch-option-flags '("--dest" "--alias" "--remote-root"))
+
+(define (split-backup-arguments args)
+  "Return (options . projects) for the arguments backup-fetch was given.
+
+OPTIONS is an alist of the --dest, --alias and --remote-root flags, in both
+the `--flag VALUE' and the `--flag=VALUE' shapes; every other word is a
+project name."
+  (let loop ((rest args) (options '()) (projects '()))
+    (cond
+     ((null? rest) (cons (reverse options) (reverse projects)))
+     ((member (car rest) backup-fetch-option-flags)
+      (if (pair? (cdr rest))
+          (loop (cddr rest)
+                (cons (cons (car rest) (cadr rest)) options)
+                projects)
+          (task-error "backup-fetch: ~a needs a value"
+                      #:args (list (car rest)))))
+     ((and (string-prefix? "--" (car rest))
+           (string-index (car rest) #\=)
+           (member (substring (car rest) 0 (string-index (car rest) #\=))
+                   backup-fetch-option-flags))
+      (let ((equal (string-index (car rest) #\=)))
+        (loop (cdr rest)
+              (cons (cons (substring (car rest) 0 equal)
+                          (substring (car rest) (+ equal 1)))
+                    options)
+              projects)))
+     ((string-prefix? "-" (car rest))
+      (task-error "backup-fetch: unknown option ~a"
+                  #:args (list (car rest))
+                  #:hint "Usage: maak backup-fetch [--dest DIR] [--alias NAME] [--remote-root PATH] [PROJECT...]"))
+     (else (loop (cdr rest) options (cons (car rest) projects))))))
+
+(define (backup-fetch . args)
+  "Fetch the newest backup of every project from the Storage Box into ~/Downloads.
+
+The SSH alias and the backup root come from config.scm (storage-ssh-alias,
+storage-remote-root) and the projects from backup-projects, so a project that
+list no longer names - minecraft, which is discontinued - is not fetched even
+though the box still carries its old archives, and a project the list names
+that has nothing on the box is an error rather than a silence.
+
+A project's newest archive is the first entry the box's `ls -t' returns under
+<root>/<project>/; it is copied with its .sha256 sidecar into
+~/Downloads/heks-vps-backups/<project>/, checked with `sha256sum -c', and
+~/Downloads/heks-vps-backups/MANIFEST.txt records every row, including the ones
+that did not arrive.  A copy that is already there and verifies is not
+transferred again, so re-running costs the sidecars and not the archives.  The
+archives stay encrypted: the passphrase is the host's, not this task's.
+
+  maak backup-fetch                      every project in backup-projects
+  maak backup-fetch wikimusic postgres   only the projects named
+  maak backup-fetch -- --dest DIR        copy somewhere other than ~/Downloads
+  maak backup-fetch -- --alias NAME      another SSH alias (default: config.scm's)
+  maak backup-fetch -- --remote-root PATH  another directory on the box
+
+The flags go after `--', the way maak hands a task's own options to the task
+instead of reading them as its own."
+  (let* ((parsed (split-backup-arguments args))
+         (options (car parsed))
+         (requested (cdr parsed)))
+    (require-command "ssh")
+    (require-command "scp")
+    (require-command "sha256sum")
+    (load-heks-vps-config!)
+    (let* ((alias (or (assoc-ref options "--alias")
+                      (heks-vps-setting 'storage-ssh-alias)))
+           (configured-root (or (assoc-ref options "--remote-root")
+                                (heks-vps-setting 'storage-remote-root)))
+           (directory (or (assoc-ref options "--dest")
+                          (string-append (home-dir) "/"
+                                         storage-local-directory)))
+           (projects (heks-vps-setting 'backup-projects)))
+      (if (dry-run?)
+          (log-info "would read the newest archive per project from ~a:~a and copy it into ~a"
+                    alias configured-root directory)
+          (let* ((root (detect-storage-root alias configured-root))
+                 (wanted (if (pair? requested) requested projects)))
+            (unless root
+              (task-error "no backup root found on the Storage Box behind ~a"
+                          #:args (list alias)
+                          #:hint (format #f "Run `ssh ~a ls' to see what it carries, and name the directory with --remote-root." alias)))
+            (unless (string=? root configured-root)
+              (log-info "config.scm's storage-remote-root says ~a and the box carries ~a; reading ~a"
+                        configured-root root root))
+            (for-each
+             (lambda (project)
+               (unless (member project projects)
+                 (task-error "~a is not in backup-projects"
+                             #:args (list project)
+                             #:hint "Only the projects config.scm's backup-projects names are backed up; minecraft was retired from it.")))
+             requested)
+            (for-each
+             (lambda (name)
+               (unless (member name projects)
+                 (log-info "~a: on the box, not in backup-projects - skipped"
+                           name)))
+             (remove (lambda (name)
+                       (string=? name storage-archive-directory))
+                     (storage-list alias root)))
+            (mkdir-p directory)
+            (let* ((rows (map (lambda (project)
+                                (fetch-project-backup! alias root project
+                                                       directory))
+                              wanted))
+                   (failed (remove (lambda (row)
+                                     (string=? "verified" (car (cddddr row))))
+                                   rows)))
+              (write-file (string-append directory "/MANIFEST.txt")
+                          (string-append
+                           (format #f "# heks-vps backups from ~a:~a into ~a~%"
+                                   alias root directory)
+                           (string-join (map manifest-line rows) "")))
+              (unless (null? failed)
+                (task-error "backup-fetch: ~a did not arrive: ~a"
+                            #:args (list (length failed)
+                                         (string-join (map car failed) ", "))
+                            #:hint "MANIFEST.txt records what happened to each; run `maak backup-fetch' again."))
+              (log-info "Fetched ~a backup(s) into ~a; the manifest is ~a/MANIFEST.txt"
+                        (length rows) directory directory)))))))
 
 ;;; ====== Tasks ======
 
