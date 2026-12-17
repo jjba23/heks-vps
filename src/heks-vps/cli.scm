@@ -142,6 +142,11 @@ Environment:
       0)))
 
 (define (apply-command arguments port)
+  ;; `apply-plan!' answers with a status and not with how many commands ran:
+  ;; the launcher exits with what `main' returns, so when it answered with the
+  ;; count a completed `apply' exited 11 and the ISO provisioner - which runs
+  ;; the target's `apply' with a non-zero exit as fatal - stopped the install
+  ;; at the last step.  See its docstring.
   (apply-plan! (install-plan) #:port port))
 
 (define (secrets-bootstrap-command port)

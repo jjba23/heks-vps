@@ -108,8 +108,18 @@
 (define* (scheme-shebang #:key (lib "/etc/heks-vps/lib"))
   "Return the Guile shebang line for an installed Scheme script.
 The trailing !# closes the #! ... !# block comment the kernel shebang
-line opens; without it Guile reports an unterminated comment."
-  (format #f "#!/usr/bin/env -S guile --no-auto-compile -L ~a -C ~a -s\n!#\n"
+line opens; without it Guile reports an unterminated comment.
+
+The two `setvbuf' lines that follow are what make an installed script say
+what it is doing while it is doing it.  Guile block-buffers a port that is
+not a terminal, and every job this tree installs runs with its output on a
+pipe when the installer runs it: a job's lines sat in a 4 KB buffer and
+reached the log and the consoles only when the job exited, so an install
+that was unpacking the Guix archive or fetching an application looked like
+a frozen screen for minutes at a time.  Line buffering is per line, on both
+streams: the installer logs a command's standard error through the same
+pipe."
+  (format #f "#!/usr/bin/env -S guile --no-auto-compile -L ~a -C ~a -s\n!#\n(setvbuf (current-output-port) 'line)\n(setvbuf (current-error-port) 'line)\n"
           lib lib))
 
 (define* (scheme-script body #:key (lib "/etc/heks-vps/lib"))

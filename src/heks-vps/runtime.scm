@@ -366,11 +366,25 @@ directory, with the same origin, that a clone would have left."
                     (destination (string-append project-directory "/trunk")))
                (cond
                 ((directory? (string-append destination "/.git"))
-                 (catch #t
-                   (lambda ()
-                     (run-command (list "git" "-C" destination "remote"
-                                        "set-url" "origin" url)))
-                   (lambda args #f))
+                 ;; The checkout belongs to the admin user - the handoff below
+                 ;; gives it to them - while `apply' and the cron job run as
+                 ;; root, and git refuses to touch a repository whose owner is
+                 ;; not the caller: without `safe.directory' the refresh was
+                 ;; `fatal: detected dubious ownership in repository at ...',
+                 ;; swallowed, and a repository whose URL changed stayed on the
+                 ;; old one.  The directory is one this tree created and owns
+                 ;; the handing over of, so the caller may read it.
+                 (let ((status
+                        (catch #t
+                          (lambda ()
+                            (run-command (list "git" "-c" "safe.directory=*"
+                                               "-C" destination "remote"
+                                               "set-url" "origin" url)))
+                          (lambda args 1))))
+                   (unless (zero? status)
+                     (format (current-error-port)
+                             "clone-applications: could not point ~a at ~a (exit ~a)~%"
+                             name url status)))
                  (give-project project-directory)
                  (format #t "clone-applications: ~a already exists~%" name)
                  (loop (cdr rest) failures))
@@ -1595,13 +1609,22 @@ wikimusic-backup-123.tar.gz)."
        0))))
 
 (define* (restart-services #:key (log-file #f) (services '()))
+  "Restart every service named in SERVICES.  Returns 0.
+
+A name is a string, and a symbol is spelled as one rather than handed to
+`execlp` as a symbol: the monitoring services used to be named with
+symbols, so the first of them ended the job with `wrong-type-arg
+(expecting string): prometheus`.  A service that is not supervised - the
+whole list, on a machine just installed that has not booted yet - makes
+`sv` exit 1, which is reported and is not a failure of this job."
   (run-job
    log-file
    (lambda ()
      (for-each
       (lambda (service)
-        (let ((status (run-command (list "sv" "restart" service))))
-          (format #t "restart ~a: exit ~a~%" service status)))
+        (let* ((name (if (string? service) service (format #f "~a" service)))
+               (status (run-command (list "sv" "restart" name))))
+          (format #t "restart ~a: exit ~a~%" name status)))
       services)
      0)))
 

@@ -181,18 +181,22 @@ Return the number of entries staged."
     (exit 1)))
 
 (define* (apply-commands! plan #:key (port (current-output-port)))
-  "Run the command entries of PLAN in order.  Return the number that
-succeeded.  A failing non-fatal command is reported and skipped; a
-failing fatal command is reported and stops the rest."
-  (let loop ((remaining (plan-commands plan)) (succeeded 0))
+  "Run the command entries of PLAN in order.  Return 0 when they all ran.
+
+The answer is a status and not a count, because it is what `apply' exits
+with: with a count, a completed install plan made `heks-vps apply' exit 11
+- the detail is in `apply-plan!'.  A failing non-fatal command is reported
+and skipped; a failing fatal command is reported, stops the rest and exits
+1."
+  (let loop ((remaining (plan-commands plan)))
     (if (null? remaining)
-        succeeded
+        0
         (let* ((item (car remaining))
                (argv (entry-argv item)))
           (format port "heks-vps: running ~a~%" (string-join argv " "))
           (let ((status (apply system* argv)))
             (if (and (integer? status) (zero? status))
-                (loop (cdr remaining) (+ succeeded 1))
+                (loop (cdr remaining))
                 (begin
                   (format (current-error-port)
                           "heks-vps: command failed (status ~a): ~a~%"
@@ -202,10 +206,18 @@ failing fatal command is reported and stops the rest."
                         (format (current-error-port)
                                 "heks-vps: stopping after a fatal command failure~%")
                         (exit 1))
-                      (loop (cdr remaining) succeeded)))))))))
+                      (loop (cdr remaining))))))))))
 
 (define* (apply-plan! plan #:key (port (current-output-port)))
-  "Stage PLAN under `/` and run its commands.  Requires root."
+  "Stage PLAN under `/`, run its commands and return 0 when it applied.
+
+The status is what the caller exits with, so it is not the number of
+commands that ran: `heks-vps apply' exits with whatever `main` returns, and
+a run that answered with its command count left the ISO provisioner - which
+runs the target's `apply` and treats a non-zero exit as fatal - failing a
+complete install with `command failed (exit 11)`.  A command that had to
+succeed and did not exits 1 from inside `apply-commands!`; a command marked
+non-fatal that fails is reported there and is not a failure of the run."
   (root-required!)
   (stage-plan! plan #:root "")
   (apply-commands! plan #:port port))

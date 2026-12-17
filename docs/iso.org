@@ -293,7 +293,12 @@ is given; it is always kept when the build fails.
    and from the GNU mirrors otherwise, accounts, services, monitoring
    binaries and the rest of the configuration.  On an offline medium the
    tools, monitoring archives and local XBPS repository the medium carried are
-   used instead of downloading.
+   used instead of downloading.  Every job ~apply~ starts is logged as it
+   starts: the installer reads ~apply~'s output through a pipe, and a port
+   that is not a terminal is block-buffered by Guile unless the script asks
+   otherwise, so the launcher and the scripts this tree installs buffer by
+   line (~scheme-shebang~) - without that a job's lines arrived only when the
+   job exited and the install looked frozen for minutes.
 8. Runs ~secrets-apply~, clones the application checkouts (unpacking the
    carried tarballs on an offline medium) and installs the included SSH keys
    for root and the admin user.
@@ -306,7 +311,11 @@ is given; it is always kept when the build fails.
 If a step fails, the log - with what the failing command printed - is written
 to ~/var/log/heks-vps-provision.log~ and to every console the kernel command
 line names, and the failure line is the error's own sentence; the live system
-stays up for inspection.
+stays up for inspection.  What makes a step fail is its exit status: ~apply~
+answers 0 when every command that had to succeed did, and a command marked
+non-fatal that fails - the initial certificate request on a machine with no
+route, the restart of services that are not supervised yet - is reported in
+the log and does not fail the install.
 
 * Notes and limits
 

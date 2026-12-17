@@ -308,6 +308,53 @@
                 #:got (stat:gid (stat second))
                 #:name "The service directory group is applied"))
             (lambda () (remove-directory-tree directory))))))
+    (test "A Refresh Works on a Checkout Another Account Owns"
+      (let* ((directory (make-temporary-directory "heks-vps-clone-refresh"))
+             (clone-root (string-append directory "/clone"))
+             (destination (string-append clone-root "/demo/trunk"))
+             (bin (string-append directory "/bin"))
+             (log (string-append directory "/calls.log"))
+             (old-path (getenv "PATH")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p (string-append destination "/.git"))
+            (core:mkdir-p bin)
+            (core:write-file-atomic log "")
+            ;; A git that only records what it was asked to do: as a normal
+            ;; user this spec cannot make a repository owned by someone else,
+            ;; which is what the install runs into as root.
+            (core:write-file-atomic
+             (string-append bin "/git")
+             (string-append "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \""
+                            log "\"\nexit 0\n")
+             #:mode #o755)
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (dynamic-wind
+                        (lambda () (setenv "PATH" (string-append bin ":" old-path)))
+                        (lambda ()
+                          (rt:clone-applications
+                           #:clone-root clone-root
+                           #:repositories
+                           (list (cons "demo" "https://example.org/demo.git"))
+                           #:log-file #f))
+                        (lambda () (setenv "PATH" old-path))))))
+              (let ((calls (call-with-input-file log get-string-all)))
+                (assert-equal #:expect 0 #:got status
+                  #:name "The refresh succeeds")
+                (assert-true (contains? calls "safe.directory=*")
+                  #:name "The refresh tells git to trust the checkout's owner")
+                (assert-true (contains? calls "-C ")
+                  #:name "and still names the checkout")
+                (assert-true (contains? calls "remote set-url origin")
+                  #:name "and the remote it sets"))))
+          (lambda ()
+            (setenv "PATH" old-path)
+            (remove-directory-tree directory)))))
     (test "Clone Applications Clones and Hands Ownership"
       (let* ((directory (make-temporary-directory "heks-vps-clone-spec"))
              (remote (string-append directory "/remote.git"))

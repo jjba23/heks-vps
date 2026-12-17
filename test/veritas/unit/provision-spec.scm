@@ -26,7 +26,11 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps core) #:prefix core:)
+  #:use-module (heks-vps prelude)
   #:use-module (heks-vps provision)
+  #:use-module ((heks-vps runtime) #:prefix rt:)
+  #:use-module (ice-9 popen)
+  #:use-module (ice-9 rdelim)
   #:export (spec))
 
 (define (contains? text needle)
@@ -612,6 +616,51 @@ BODY is extra shell text run after the argv is recorded."
                 #:got (file-exists?
                        (string-append root "/etc/heks-vps/installed"))
                 #:name "A failed install does not write the installed marker")))
+          (lambda () (remove-directory-tree base)))))
+    (test "A Restart Names Every Service, However It Was Named"
+      (let* ((base (make-temporary-directory "heks-vps-provision-restart"))
+             (bin (string-append base "/bin"))
+             (log (string-append base "/calls.log")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p bin)
+            (core:write-file-atomic log "")
+            (write-stub! bin "sv" "")
+            (let* ((status (with-live-environment
+                             bin log
+                             (lambda ()
+                               (rt:restart-services
+                                #:log-file (string-append base "/restart.log")
+                                #:services '("nginx" prometheus)))))
+                   (calls (read-text log)))
+              (assert-equal #:expect 0 #:got status
+                #:name "The restart job succeeds with a symbol among its services")
+              (assert-true (contains? calls "sv restart nginx")
+                #:name "A service named by a string is restarted")
+              (assert-true (contains? calls "sv restart prometheus")
+                #:name "A service named by a symbol is restarted by its name")))
+          (lambda () (remove-directory-tree base)))))
+    (test "A Generated Script Writes Through a Pipe Line by Line"
+      (let* ((base (make-temporary-directory "heks-vps-provision-buffer"))
+             (script (string-append base "/loud.scm")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:write-file-atomic
+             script
+             (scheme-script "(display \"first\\n\")~%(sleep 4)~%(display \"last\\n\")~%"
+                            #:lib base)
+             #:mode #o755)
+            (let* ((port (open-pipe* OPEN_READ script))
+                   (started (gettimeofday))
+                   (line (read-line port))
+                   (elapsed (- (car (gettimeofday)) (car started))))
+              (close-pipe port)
+              (assert-equal #:expect "first" #:got line
+                #:name "The first line of a script's output is read back")
+              (assert-true (< elapsed 3)
+                #:name "and it arrived before the script had finished, not when it exited")))
           (lambda () (remove-directory-tree base)))))
     (test "The Provision Config Carries Kernel and Offline Mode"
       (let ((config (parse-provision-conf

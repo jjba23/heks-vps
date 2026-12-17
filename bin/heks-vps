@@ -10,6 +10,14 @@
 
 (use-modules (srfi srfi-13))
 
+;; Guile block-buffers a port that is not a terminal, and the installer reads
+;; every command it runs through a pipe: the lines of `apply' - the jobs it
+;; starts and what they said - reached the log and the consoles only when it
+;; exited, which is a screen that shows nothing for minutes.  Buffered by the
+;; line, a line is a line the installer can log as it happens.
+(setvbuf (current-output-port) 'line)
+(setvbuf (current-error-port) 'line)
+
 (define (script-root)
   (let ((override (getenv "HEKS_VPS_ROOT")))
     (if (and override (> (string-length override) 0))

@@ -191,6 +191,7 @@ need the checkout to know what to fetch or what to check it against."
   (stage-plan! (install-plan) #:root root))
 
 (define* (apply-install #:key (port (current-output-port)))
+  "Apply the host's install plan under `/'.  Returns 0 when it applied."
   (apply-plan! (install-plan) #:port port))
 
 ;;; install.scm ends here

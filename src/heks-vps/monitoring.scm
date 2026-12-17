@@ -205,12 +205,18 @@
            (service-log-file 'grafana))))
 
 (define (monitoring-service-scripts)
-  "Return the (name . script) pairs of the monitoring runit services."
-  `((prometheus . ,(prometheus-run-script))
-    (loki . ,(loki-run-script))
-    (grafana . ,(grafana-run-script))
-    (tempo . ,(tempo-run-script))
-    (alloy . ,(alloy-run-script))))
+  "Return the (name . script) pairs of the monitoring runit services.
+
+The names are strings, like every other service `service-run-scripts'
+returns: they become a directory name, `sv restart <name>' and an entry in
+the install log, and a symbol among them is not a name any of those can be
+handed - `restart-all' died with `wrong-type-arg (expecting string):
+prometheus' on the first monitoring service of every apply."
+  `(("prometheus" . ,(prometheus-run-script))
+    ("loki" . ,(loki-run-script))
+    ("grafana" . ,(grafana-run-script))
+    ("tempo" . ,(tempo-run-script))
+    ("alloy" . ,(alloy-run-script))))
 
 ;;; ====== Installing the upstream binaries ======
 

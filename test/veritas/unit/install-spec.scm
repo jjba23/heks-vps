@@ -25,6 +25,7 @@
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps install)
+  #:use-module (heks-vps services)
   #:export (spec))
 
 (define (contains? text needle)
@@ -301,6 +302,57 @@
                    (guile-syntax-ok?
                     (format #f "~a/etc/sv/guix-daemon/run" guix-root))
                    #:name "The daemon run script parses as Guile")))
+              (test "Every Service Is Named With a String"
+                (let ((names (map car (service-run-scripts))))
+                  (assert-equal #:expect '()
+                    #:got (filter (lambda (name) (not (string? name))) names)
+                    #:name "No service is named with a symbol")
+                  (for-each (lambda (name)
+                              (assert-true (if (member name names) #t #f)
+                                #:name (format #f "~a is a service" name)))
+                            '("nginx" "prometheus" "loki" "grafana" "tempo"
+                              "alloy"))
+                  (assert-true
+                   (parameterize ((set:enable-guix? #t))
+                     (if (member "guix-daemon"
+                                 (map car (service-run-scripts)))
+                         #t #f))
+                   #:name "guix-daemon joins them when Guix is enabled"))
+                (assert-true
+                 (contains? (read-all
+                             (format #f "~a/etc/heks-vps/jobs/restart-all.scm" root))
+                            "\"prometheus\"")
+                 #:name "The restart job carries the monitoring services as strings"))
+              (test "A Generated Script's Output Is Line Buffered"
+                (let ((scripts (filter guile-script? (staged-files root))))
+                  (assert-true (> (length scripts) 40)
+                    #:name "The installed scripts were found")
+                  (for-each
+                   (lambda (path)
+                     (assert-true
+                      (contains? (read-all path)
+                                 "(setvbuf (current-output-port) 'line)")
+                      #:name (format #f "~a buffers its output by line"
+                                     (string-drop path (string-length root)))))
+                   scripts)))
+              (test "Applying Answers With a Status and Not a Command Count"
+                (let* ((port (open-output-string))
+                       (ok (parameterize ((current-output-port port))
+                             (apply-commands!
+                              (list (command-entry (list "true"))
+                                    (command-entry (list "true")))
+                              #:port port)))
+                       (tolerated (parameterize ((current-output-port port))
+                                    (apply-commands!
+                                     (list (command-entry (list "true"))
+                                           (command-entry (list "false")
+                                                          #:fatal? #f)
+                                           (command-entry (list "true")))
+                                     #:port port))))
+                  (assert-equal #:expect 0 #:got ok
+                    #:name "Two successful commands answer 0, not 2")
+                  (assert-equal #:expect 0 #:got tolerated
+                    #:name "A non-fatal command that fails is not a failure of the run")))
               (test "The CLI Wrapper Points at the Checkout"
                 (assert-true
                  (contains? (read-all (format #f "~a/usr/local/bin/heks-vps" root))
