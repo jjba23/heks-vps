@@ -2286,6 +2286,100 @@ prefix - is then tested over a local file: URL, with no network."
               (assert-true (file-exists? (string-append dest "/x86_64-repodata"))
                 #:name "The directory is indexed as a local repository")))
           (lambda () (remove-directory-tree base)))))
+    (test "A Closure a Mirror Serves Half of Is Resolved Again"
+      (let* ((base (make-temporary-directory "heks-vps-iso-closure-retry"))
+             (dest (string-append base "/dest"))
+             (work (string-append base "/work"))
+             (keys (string-append base "/keys"))
+             (calls '())
+             (first-fails? #t)
+             (runner (lambda (argv)
+                       (set! calls (cons argv calls))
+                       (cond
+                        ((string=? (basename (car argv)) "xbps-install")
+                         ;; The first transaction fails the way a mirror that
+                         ;; is mid-sync does: an index naming a package its
+                         ;; pool does not have yet.
+                         (if first-fails?
+                             (begin
+                               (set! first-fails? #f)
+                               16)
+                             (let ((cache (cadr (member "-c" argv))))
+                               (core:mkdir-p cache)
+                               (core:write-file-atomic
+                                (string-append cache "/demo-1_1.x86_64.xbps")
+                                "pkg\n")
+                               0)))
+                        ((string=? (basename (car argv)) "xbps-rindex")
+                         (core:write-file-atomic
+                          (string-append (dirname (list-ref argv 2))
+                                         "/x86_64-repodata")
+                          "index\n")
+                         0)
+                        (else 0)))))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p keys)
+            (core:write-file-atomic (string-append keys "/void.pub") "key\n")
+            (let ((out (open-output-string)))
+              (parameterize ((current-output-port out)
+                             (current-error-port (open-output-string))
+                             (set:proprietary-packages '()))
+                (assert-equal #:expect 1
+                  #:got (carry-xbps-repository!
+                         #:destination dest #:work work
+                         #:repository "https://repo.example/current"
+                         #:kernel-package "linux"
+                         #:keys-directory keys
+                         #:xbps-install "xbps-install"
+                         #:xbps-rindex "xbps-rindex"
+                         #:command-runner runner)
+                  #:name "A transaction that failed on a half-synced mirror is carried on the retry")
+                (assert-equal #:expect 2
+                  #:got (length (filter (lambda (argv)
+                                          (string=? (basename (car argv))
+                                                    "xbps-install"))
+                                        calls))
+                  #:name "The closure was resolved twice")
+                (assert-true
+                 (contains? (get-output-string out) "fresh index")
+                 #:name "and the retry says why it is trying again")))
+            ;; A mirror that keeps answering this way is reported as what it
+            ;; is: the repository, the exit status and what to try instead.
+            (let* ((err (open-output-string))
+                   (failure
+                    (catch #t
+                      (lambda ()
+                        (parameterize ((current-output-port (open-output-string))
+                                       (current-error-port err)
+                                       (set:proprietary-packages '()))
+                          (carry-xbps-repository!
+                           #:destination dest #:work work
+                           #:repository "https://repo.example/current"
+                           #:kernel-package "linux"
+                           #:keys-directory keys
+                           #:xbps-install "xbps-install"
+                           #:xbps-rindex "xbps-rindex"
+                           #:attempts 2
+                           #:command-runner (lambda (argv)
+                                              (set! calls (cons argv calls))
+                                              16)))
+                        #f)
+                      (lambda (key . args) args))))
+              (let ((message (if (and (pair? failure)
+                                      (pair? (caddr failure)))
+                                 (car (caddr failure))
+                                 "")))
+                (assert-true (if failure #t #f)
+                  #:name "A mirror that never answers fails the build")
+                (assert-true
+                 (contains? message "https://repo.example/current")
+                 #:name "The failure names the repository it tried")
+                (assert-true
+                 (contains? message "--repository")
+                 #:name "and points at the mirror option"))))
+          (lambda () (remove-directory-tree base)))))
     (test "Application Checkouts Are Carried as Shallow Tarballs"
       (let* ((base (make-temporary-directory "heks-vps-iso-apps"))
              (dest (string-append base "/apps"))

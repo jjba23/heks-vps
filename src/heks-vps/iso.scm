@@ -616,6 +616,7 @@ care which list named a package."
                                  (xbps-install (rt:find-in-path "xbps-install"))
                                  (xbps-rindex (rt:find-in-path "xbps-rindex"))
                                  (command-runner rt:run-command)
+                                 (attempts 3)
                                  (port (current-output-port)))
   "Download the target's package closure into DESTINATION as an XBPS repository.
 
@@ -627,6 +628,15 @@ keeps the build host's own repositories out of it, `-c' puts every downloaded
 local repository (`<arch>-repodata').  The build host's XBPS keys are copied
 into the empty root first, so the repository's signature is verified instead
 of the run stopping at a key-import prompt.
+
+A transaction that fails is tried again, up to ATTEMPTS times, each time from
+a fresh index and an empty destination.  Void's rolling repository moves
+several times a day and a CDN edge can serve an index whose packages are not
+all in its pool yet: the run then reports `failed to download <pkg> signature
+... Not Found' and exits, and one retry resolves the newer closure.  What is
+never retried is a repository the keys do not match or no network at all - the
+sentence the last failure raises says which repository it was and that the
+mirror may be behind.
 
 With nonfree packages asked for (`proprietary-packages'), the nonfree
 repository is added beside the configured one.  Returns the number of
@@ -642,30 +652,43 @@ Void."
       (error "iso build: xbps-install and xbps-rindex are needed to carry an offline repository; build the medium on a Void host"))
     (let* ((root (join-path work "xbps-root"))
            (packages (offline-target-packages kernel-package)))
-      (rt:rm-rf root)
-      (rt:mkdir-p (join-path root "var/db/xbps"))
-      (rt:rm-rf destination)
-      (rt:mkdir-p destination)
-      (if (core:directory? keys-directory)
-          (rt:copy-tree keys-directory (join-path root "var/db/xbps/keys"))
-          (error "iso build: no XBPS repository keys at ~a; run `xbps-install -S' once on the build host so the repository it downloads from can be verified" keys-directory))
+      (define (fresh-root!)
+        "Lay down the empty root the closure is resolved against, and DESTINATION."
+        (rt:rm-rf root)
+        (rt:mkdir-p (join-path root "var/db/xbps"))
+        (rt:rm-rf destination)
+        (rt:mkdir-p destination)
+        (rt:copy-tree keys-directory (join-path root "var/db/xbps/keys")))
+      (if (not (core:directory? keys-directory))
+          (error (format #f "iso build: no XBPS repository keys at ~a; run `xbps-install -S' once on the build host so the repository it downloads from can be verified" keys-directory)))
       (format port "heks-vps: downloading the target's package closure (~a package(s) named)~%"
               (length packages))
       (force-output port)
-      (let ((status
-             (command-runner
-              (append (list install "-S" "-y" "-D" "-i"
-                            "-r" root "-c" destination
-                            "-R" repository)
-                      (if (null? proprietary)
-                          '()
-                          (list "-R" (string-append
-                                      (string-trim-right repository #\/)
-                                      "/nonfree")))
-                      packages))))
-        (rt:rm-rf root)
-        (unless (zero? status)
-          (error "iso build: could not download the target package closure" status)))
+      (let resolve ((attempt 1))
+        (fresh-root!)
+        (let ((status
+               (command-runner
+                (append (list install "-S" "-y" "-D" "-i"
+                              "-r" root "-c" destination
+                              "-R" repository)
+                        (if (null? proprietary)
+                            '()
+                            (list "-R" (string-append
+                                        (string-trim-right repository #\/)
+                                        "/nonfree")))
+                        packages))))
+          (rt:rm-rf root)
+          (cond
+           ((zero? status) #t)
+           ((< attempt attempts)
+            (format port
+                    "heks-vps: the closure did not download (xbps-install exit ~a); resolving it again from a fresh index (attempt ~a of ~a) - a mirror that is mid-sync serves an index of packages its pool does not have yet~%"
+                    status (+ attempt 1) attempts)
+            (force-output port)
+            (resolve (+ attempt 1)))
+           (else
+            (error (format #f "iso build: could not download the target package closure from ~a (xbps-install exit ~a, ~a attempt(s)); a mirror whose index is ahead of its pool does this, so try another repository with --repository URL or as iso-repository (repo-fastly, repo-de and repo-fi are usually faster too), or run the build again once the mirror has caught up"
+                           repository status attempts))))))
       (let* ((files (filter (lambda (name) (string-suffix? ".xbps" name))
                             (catch #t
                               (lambda () (scandir destination))
