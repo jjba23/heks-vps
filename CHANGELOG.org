@@ -4,6 +4,10 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.22.1 — 2026-12-17
+- *The restart pass leaves the session bus and the login manager alone.*  ~restart-all~ restarts package services after an upgrade, ~dbus~ and ~elogind~ back to back among them; elogind came out of that double-forked and unsupervised - ~down: elogind, want up~ while its daemon ran as an orphan and runsv kept starting copies that could not take its name.  ~service-left-alone?~ keeps ~dbus~ and ~elogind~ out of the pass and the log says so; ~sv restart elogind~ by hand still works, and a host whose unattended upgrade reboots at the end needs neither restarted in between.
+  - tests: a restart pass over ~("dbus" "elogind" "nginx")~ starts ~sv~ for nginx only and leaves the other two alone.
+
 * v3.22.0 — 2026-12-17
 - *ggg runs from its published image, byggsteg builds privileged, the Storage Box is mounted by a service, and the server gets a bash configuration of its own.*
   - *ggg joins the containerized daemons.*  ggg publishes `ghcr.io/jjba23/ggg` from its 2.5.0 release, so its server runs from an image like the other five and a host with `enable-guix?` off can run it - the Guix requirement was the build's, not the server's.  ~core:app-containers~ names it, ~containerized-apps~ (the default and ~config.scm~) lists ~ggg-daemon~, ~disabled-app-daemons~ is empty, and ~ggg.jointhefreeworld.org~ is back in ~nginx-sites~.

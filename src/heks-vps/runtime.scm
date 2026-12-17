@@ -82,6 +82,7 @@
             prune-backups
             backup-upload
             restart-services
+            service-left-alone?
             restart-app-daemons
             upgrade-checkout
             auto-upgrade
@@ -1579,28 +1580,47 @@ wikimusic-backup-123.tar.gz)."
                backup-root storage-ssh-alias storage-remote-root)
        0))))
 
+(define (service-left-alone? name)
+  "Return #t for the services a restart under a live session must leave be.
+
+`dbus` is the session bus and `elogind` the login manager that sits on it.
+Restarting the bus drops every session's connection, and elogind restarted in
+the same pass as the bus was found double-forked and unsupervised afterwards -
+`down: elogind, want up` with the daemon orphaned to init while runsv kept
+starting copies that could not take its name.  Neither needs a restart on a
+host whose unattended upgrade reboots at the end, which is what these runs are
+for; `sv restart elogind` by hand works when it is done on its own."
+  (member name '("dbus" "elogind")))
+
 (define* (restart-services #:key (log-file #f) (services '()))
-  "Restart every service named in SERVICES.  Returns 0.
+  "Restart every service named in SERVICES, except the ones left alone.
 
 A name is a string, and a symbol is spelled as one rather than handed to
 `execlp` as a symbol: the monitoring services used to be named with
 symbols, so the first of them ended the job with `wrong-type-arg
 (expecting string): prometheus`.  A service that is not supervised - the
 whole list, on a machine just installed that has not booted yet - makes
-`sv` exit 1, which is reported and is not a failure of this job."
+`sv` exit 1, which is reported and is not a failure of this job.
+
+`dbus` and `elogind` are skipped (`service-left-alone?`): they are the session
+bus and the login manager, and restarting them under a live login is what left
+elogind unsupervised.  Returns 0."
   (run-job
    log-file
    (lambda ()
      (for-each
       (lambda (service)
-        (let* ((name (if (string? service) service (format #f "~a" service)))
-               ;; `-w 30`: `sv restart` gives up after seven seconds, and a
-               ;; containerised daemon that is still closing its database -
-               ;; or a container runtime that was slow to stop it - made the
-               ;; hourly restart report `exit 1' for a service that did come
-               ;; back.  The default is short enough to be a false failure.
-               (status (run-command (list "sv" "-w" "30" "restart" name))))
-          (format #t "restart ~a: exit ~a~%" name status)))
+        (let* ((name (if (string? service) service (format #f "~a" service))))
+          (if (service-left-alone? name)
+              (format #t "restart ~a: left alone (the session bus and the login manager are not restarted under a live session)~%"
+                      name)
+              (let ((status (run-command (list "sv" "-w" "30" "restart" name))))
+                ;; `-w 30`: `sv restart` gives up after seven seconds, and a
+                ;; containerised daemon that is still closing its database -
+                ;; or a container runtime that was slow to stop it - made the
+                ;; hourly restart report `exit 1' for a service that did come
+                ;; back.  The default is short enough to be a false failure.
+                (format #t "restart ~a: exit ~a~%" name status)))))
       services)
      0)))
 

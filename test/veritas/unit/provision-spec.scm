@@ -641,7 +641,33 @@ BODY is extra shell text run after the argv is recorded."
               (assert-true (contains? calls "sv -w 30 restart prometheus")
                 #:name "A service named by a symbol is restarted by its name")
               (assert-true (contains? calls "-w 30")
-                #:name "sv is given thirty seconds: seven is short for a container")))
+                #:name "sv is given thirty seconds: seven is short for a container")
+              ;; dbus and elogind are the session bus and the login manager:
+              ;; restarting them under a live session left elogind orphaned and
+              ;; unsupervised, so the pass leaves them alone.
+              (core:write-file-atomic log "")
+              (let* ((quiet (with-live-environment
+                              bin log
+                              (lambda ()
+                                (rt:restart-services
+                                 #:log-file (string-append base "/restart2.log")
+                                 #:services '("dbus" "elogind" "nginx")))))
+                     (sv-calls (read-text log)))
+                (assert-equal #:expect 0 #:got quiet
+                  #:name "A pass over dbus and elogind still answers 0")
+                (assert-equal #:expect #f
+                  #:got (contains? sv-calls "restart dbus")
+                  #:name "dbus is not restarted under a live session")
+                (assert-equal #:expect #f
+                  #:got (contains? sv-calls "restart elogind")
+                  #:name "nor is the login manager that sits on it")
+                (assert-true (if (rt:service-left-alone? "elogind") #t #f)
+                  #:name "the job names them as left alone")
+                (assert-equal #:expect #f
+                  #:got (if (rt:service-left-alone? "nginx") #t #f)
+                  #:name "and a service it does restart is not on that list")
+                (assert-true (contains? sv-calls "sv -w 30 restart nginx")
+                  #:name "the services after them are restarted as usual"))))
           (lambda () (remove-directory-tree base)))))
     (test "A Generated Script Writes Through a Pipe Line by Line"
       (let* ((base (make-temporary-directory "heks-vps-provision-buffer"))
