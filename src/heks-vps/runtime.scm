@@ -44,6 +44,8 @@
                find-in-path)
   #:export (wait->exit
             run-capture
+            with-quiet-stderr
+            with-quiet-stdout
             capture-lines
             run-with-stdin-file
             run-with-input-text
@@ -137,6 +139,31 @@ small integer."
     (lambda (key . args)
       (format (current-error-port) "heks-vps: cannot run ~s: ~a~%" argv key)
       (values 127 ""))))
+
+(define (with-null-fd fd-number thunk)
+  "Call THUNK with file descriptor FD-NUMBER pointed at /dev/null.
+
+A child process inherits the descriptor, not the Scheme port, so silencing a
+tool that writes to it takes a `dup2' rather than `with-output-to-file': `git
+describe' in a checkout with no tags printed `fatal: No names found, cannot
+describe anything.' on every `heks-vps' command, and `openssl -checkend'
+painted the certbot status report with `Certificate will not expire'."
+  (let ((saved (dup fd-number))
+        (null (open-fdes "/dev/null" O_WRONLY)))
+    (dynamic-wind
+      (lambda ()
+        (force-output)
+        (dup2 null fd-number))
+      thunk
+      (lambda ()
+        (force-output)
+        (dup2 saved fd-number)
+        (close-fdes null)
+        (close-fdes saved)))))
+
+(define (with-quiet-stderr thunk) (with-null-fd 2 thunk))
+
+(define (with-quiet-stdout thunk) (with-null-fd 1 thunk))
 
 (define (capture-lines argv)
   (let-values (((code output) (run-capture argv)))
@@ -697,8 +724,12 @@ every account."
                 (list (format #f "HOME=~a" home)
                       (format #f "XDG_RUNTIME_DIR=~a" runtime-dir)
                       "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")))
+          ;; `env -C HOME` because Podman refuses to run from a directory the
+          ;; account cannot read (`cannot chdir to /root: Permission denied`),
+          ;; and the pull job runs from cron as root with `/root` as its
+          ;; working directory.  HOME is where a rootless Podman wants to be.
           (thunk (lambda (argv) (append (list "chpst" "-u" (user-group-spec user)
-                                               "env")
+                                               "env" "-C" home)
                                         env-list argv)))))))
 
 (define (podman-user-dirs user)
@@ -1661,8 +1692,11 @@ rather than silently replaced."
                                          repository)))
           (unless (zero? status)
             (git-in directory "remote" "set-url" "origin" repository))))
-      (let-values (((fetched _) (git-in directory "fetch" "--quiet" "origin"
-                                        branch)))
+      ;; `--tags' too: the tags are what `git describe' answers from, and an
+      ;; adopted checkout without them names every ISO it builds with the
+      ;; fallback version and prints `fatal: No names found' on stderr.
+      (let-values (((fetched _) (git-in directory "fetch" "--quiet" "--tags"
+                                        "origin" branch)))
         (if (not (zero? fetched))
             (result 1 (format #f "cannot fetch ~a ~a" repository branch))
             (let ((adopted
@@ -1779,8 +1813,12 @@ rather than silently replaced."
         (let ((not-expired
                (catch #t
                  (lambda ()
-                   (runner (list "openssl" "x509" "-checkend" "0"
-                                 "-noout" "-in" fullchain)))
+                   ;; `-checkend' is not quiet: without this the report is
+                   ;; painted with `Certificate will not expire' lines.
+                   (with-quiet-stdout
+                    (lambda ()
+                      (runner (list "openssl" "x509" "-checkend" "0"
+                                    "-noout" "-in" fullchain)))))
                  (lambda args 127))))
           (cond
            ((= not-expired 127) 'unknown)
@@ -1789,10 +1827,12 @@ rather than silently replaced."
             (let ((outside-window
                    (catch #t
                      (lambda ()
-                       (runner (list "openssl" "x509" "-checkend"
-                                     (number->string
-                                      (* renew-within-days 86400))
-                                     "-noout" "-in" fullchain)))
+                       (with-quiet-stdout
+                        (lambda ()
+                          (runner (list "openssl" "x509" "-checkend"
+                                        (number->string
+                                         (* renew-within-days 86400))
+                                        "-noout" "-in" fullchain)))))
                      (lambda args 127))))
               (cond
                ((= outside-window 127) 'unknown)

@@ -357,13 +357,18 @@ a failure."
                                      "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")))
                 (format #t "== podman: ~a ================================================~%"
                         user)
+                ;; `env -C HOME': this job runs from cron as root with `/root`
+                ;; as its working directory, and podman refuses to start where
+                ;; the account cannot read (`cannot chdir to /root`).
                 (let ((status (rt:run-command
-                               (append (list "sudo" "-u" user "env") env-list
+                               (append (list "sudo" "-u" user "env" "-C" home)
+                                       env-list
                                        (list "podman" "system" "df")))))
                   (unless (zero? status)
                     (format #t "podman system df failed (exit ~a)~%" status)))
                 (let ((status (rt:run-command
-                               (append (list "sudo" "-u" user "env") env-list
+                               (append (list "sudo" "-u" user "env" "-C" home)
+                                       env-list
                                        (list "podman" "system" "prune"
                                              "--force" "--build"
                                              "--filter" "until=168h")))))

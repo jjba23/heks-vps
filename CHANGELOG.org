@@ -4,6 +4,13 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.21.3 — 2026-12-17
+- *Podman could not be run from a cron job, and two tools painted the terminal.*  The v3.21.2 `chpst` fix got ~podman~ to start, and it then refused the directory the job ran in.
+  - *~cannot chdir to /root: Permission denied~.*  ~podman-as-user~ dropped to the admin account but left the working directory alone, so the hourly ~pull-app-images~ job - cron, as root, from ~/root~ - pulled nothing: every image answered ~cannot chdir to /root~ and ~podman pull failed (exit 1)~.  The prefix is ~chpst -u joe:users env -C /home/joe~ now, and ~podman-prune~ and ~cache-clean~ (which run ~sudo -u~ from the same directory) get the same ~env -C~.
+  - *`git describe' spoke on every command.*  ~iso-version~ is a parameter whose initial value runs ~git describe --tags --dirty~ in the checkout, and the checkout an install is adopted from carries no tags: every ~heks-vps~ command printed ~fatal: No names found, cannot describe anything.~  ~upgrade-checkout~ fetches with ~--tags~ now, so an adopted checkout has them, and ~iso-git-version~ (and ~iso-commit-hash~) run git with standard error silenced either way.
+  - *The certbot report was painted with openssl's opinion.*  ~openssl x509 -checkend~ prints ~Certificate will not expire~ to standard output, which landed in the middle of ~heks-vps certbot status~; ~certificate-state~ silences it.
+  - new runtime helpers ~with-quiet-stdout~ and ~with-quiet-stderr~ are the ~dup2~ a child process needs - a Scheme port does not reach it.
+
 * v3.21.2 — 2026-12-17
 - *Four more things the first boot of an applied host showed.*  The v3.21.0 fixes got nginx up and the plan re-staged; what the re-stage then wrote, and what the package images needed, were three more mismatches and one removal the plan could not express.
   - *~chpst -u' takes names, not ids.*  ~podman-as-user~, the two monitoring and application container run scripts and the bare-daemon runner handed ~chpst~ ~user:gid~ (~joe:100~), and every one of them answered ~chpst: fatal: unknown user/group: joe:100~: the hourly ~pull-app-images~ job pulled nothing (~podman pull failed (exit 111)~ on all five images) and no container could start.  New ~user-group-spec~ resolves the primary group *name* (~joe:users~); ~run-supervised-service~'s own fallback for a user with no group (~joe:joe~) goes through it too.

@@ -131,9 +131,14 @@ nothing and is not an error."
             (not (rt:find-in-path "git"))
             (not (file-exists? (join-path root ".git"))))
         #f
+        ;; A repository with no tags answers `fatal: No names found, cannot
+        ;; describe anything.' on stderr, and this runs whenever `(heks-vps
+        ;; iso)' is loaded - which is every heks-vps command.
         (let-values (((code output)
-                      (runner (list "git" "-C" root "describe"
-                                    "--tags" "--dirty"))))
+                      (rt:with-quiet-stderr
+                       (lambda ()
+                         (runner (list "git" "-C" root "describe"
+                                       "--tags" "--dirty"))))))
           (and (zero? code) (iso-artefact-version output))))))
 
 ;; The version every ISO this module renders is named after.  It is a
@@ -161,7 +166,10 @@ instead of a checkout that cannot pull."
          (file-exists? (join-path root ".git"))
          (rt:find-in-path "git")
          (let-values (((code output)
-                       (rt:run-capture (list "git" "-C" root "rev-parse" "HEAD"))))
+                       (rt:with-quiet-stderr
+                        (lambda ()
+                          (rt:run-capture (list "git" "-C" root "rev-parse"
+                                                "HEAD"))))))
            (and (zero? code)
                 (let ((hash (string-trim-both output)))
                   (and (> (string-length hash) 0) hash)))))))
