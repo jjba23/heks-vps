@@ -4,6 +4,9 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.26.1 — 2026-12-17
+- *The migration job runs against the real images, as the admin account.*  The images pin mutastructura 0.9.25, which has no ~--lock-timeout~, so the migration arguments are just ~migrate~ now.  Root's ~USER=root~ also leaked into the rootless podman call and made ~podman run --userns=keep-id~ fail with ~no mapping found for uid 0~; ~podman-as-user~ clears the environment (~env -i~) and names the account's ~USER~ and ~LOGNAME~, as runit's environment already did.  tests: the migration log carries the clean environment and the account's USER.
+
 * v3.26.0 — 2026-12-17
 - *Containerized releases apply their database migrations before the daemon restarts.*  A release can bring a schema its new code reads, and the old byggsteg ~maak-migrate~ ran in a checkout whose database the containerized server no longer opens.  ~core:app-container-migrations~ names the images that ship a ~migrate~ entry point - byggsteg, wikimusic and lucidplan, each with ~--lock-timeout 30~ so the migration waits for the running daemon's writes.  ~restart-app-daemons~ runs a one-shot container of the image about to start, with the same state mount and as the admin account (~--userns=keep-id~), before it restarts the daemon; a migration that fails leaves the old container serving and makes the job exit 1.  ~/etc/heks-vps/jobs/migrate-app-daemons.scm~ is the same step on its own, for an operator who wants to apply pending migrations without a restart.  tests: the restart script names exactly the migrating daemons, a disabled daemon is left out, the migration runs before ~sv restart~, a failed migration keeps the old container up, and an image that is not pulled yet is skipped.  docs: the application-daemons section of ~docs/operations.org~.
 
