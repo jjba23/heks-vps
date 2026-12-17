@@ -4,6 +4,11 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.25.0 — 2026-12-17
+- *GFS prunes the Storage Box again, and this host is roomier than the defaults.*  ~config.scm~ had ~gfs-prune?~ and ~gfs-mirror-keep-days~ at ~#f~ since the upload stopped deleting (v3.23.2): the box only ever grew.  Both are on now, with windows well past the tree's 7/28/365 defaults: every archive for *30 days* (~gfs-son-days~), one per ISO week for *180 days* (~gfs-father-days~), one per ISO month for *three years* (~gfs-grandfather-days~ ~1095~), and the mirror (~<root>/<project>/~) keeps everything for *30 days* after promotion (~gfs-mirror-keep-days~) - it only ever drops an archive whose copy is already in ~archive/<project>/~.  A twelve-hourly cycle of every project is about 430 MB, so the month of sons is ~26 GB; the box held 810 GB free.
+  - no code changed: ~run-gfs!~ already read all five settings, and the plan header now reads ~prune: yes, mirror keep: 30 days~.  ~gfs-prune?~ remains the brake - ~#f~ prints what is past its window and keeps it.
+  - docs: the settings table in ~docs/operations.org~ gains what this host sets, the DR page's "older than the mirror window" now names the setting.
+
 * v3.24.1 — 2026-12-17
 - *wikimusic's uploaded files are in its backup.*  The job archived ~wikimusic.db~ and nothing else, while the image links ~/etc/wikimusic/upload~ into ~/app/pub/img/upload~: a restored wikimusic came back with its database and none of the images its users had uploaded.  ~backup-project-spec~ names ~"upload"~ beside the database now, so ~wikimusic-backup-<stamp>.tar.gz.enc~ carries both (the tar is taken with the state directory as its working directory, so the path is ~upload/~).  The disaster-recovery page had it as a known gap; it names it closed instead.
   - tests: wikimusic's backup includes ~"upload"~ beside ~wikimusic.db~.

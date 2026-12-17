@@ -195,7 +195,8 @@ check, and a sidecar without its archive is a line that names nothing."
         (lambda (a b) (> (car a) (car b)))))
 
 (define* (format-report port project kept deleted promotions
-                        #:optional (mirror-deleted '()))
+                        #:optional (mirror-deleted '())
+                        #:key (son-days (settings:gfs-son-days)))
   (format port "~a~%" project)
   (for-each (lambda (entry)
               (let ((archive (car entry))
@@ -204,7 +205,11 @@ check, and a sidecar without its archive is a line that names nothing."
                         (cdr archive)
                         (date-label (car archive))
                         (case reason
-                          ((son) "son (< 7 days old)")
+                          ;; The window is a setting, so the sentence naming it
+                          ;; is formatted from SON-DAYS and not written down:
+                          ;; "son (< 7 days old)" on a host that keeps a month
+                          ;; of sons is a report that argues with its own plan.
+                          ((son) (format #f "son (< ~a days old)" son-days))
                           ((father) (format #f "father (week ~a)"
                                             (week-label (car archive))))
                           ((grandfather) (format #f "grandfather (month ~a)"
@@ -437,7 +442,7 @@ the box to only ever grow sets in config.scm."
                        (lambda (entry) (archive-paths mirror-directory entry))
                        mirror-deleted))))
                   (format-report port project kept deleted promotions
-                                 mirror-deleted)
+                                 mirror-deleted #:son-days son-days)
                   (loop (cdr remaining)
                         (cons (cons project (length kept)) counts)
                         failures))))

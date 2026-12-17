@@ -243,18 +243,28 @@
  '("wikimusic" "static-sites" "lucidplan" "torikomi"
    "byggsteg" "pingwing" "postgres"))
 
-;; How much the Storage Box deletes.  The hourly upload is add-only now (it
-;; used to run `rsync --delete', which let an emptied /heks-vps-backups take
-;; every archive on the box with it), so GFS is the only thing that removes
-;; an archive there.  For now it removes nothing at all: `gfs-prune?' off
-;; prints what is past its window and keeps it, and the mirror
-;; (<root>/<project>/) keeps every archive the upload puts there.  Flip
-;; `gfs-prune?' on and set `gfs-mirror-keep-days' (7, say) once the archive
-;; tree has a few weeks of history worth pruning around.
-(gfs-prune? #f)
-(gfs-mirror-keep-days #f)
-(gfs-son-days 7)
-(gfs-father-days 28)
-(gfs-grandfather-days 365)
+;; How much the Storage Box deletes.  The hourly upload is add-only (it used
+;; to run `rsync --delete', which let an emptied /heks-vps-backups take every
+;; archive on the box with it), so GFS is the only thing that removes an
+;; archive there: `archive/<project>/' by its windows, and the mirror
+;; (`<project>/') only once a copy is in the archive tree.
+;;
+;; The windows are roomy on purpose - this box has most of its terabyte
+;; free, and they are not the tree's defaults (7 / 28 / 365):
+;;
+;;   son          every archive for a month                  (30 days)
+;;   father       one archive per ISO week for half a year   (180 days)
+;;   grandfather  one archive per ISO month for three years  (1095 days)
+;;   mirror       everything, for a month after it is promoted (30 days)
+;;
+;; A twelve-hourly cycle of every project is roughly 430 MB, so the month of
+;; sons is about 26 GB and the generational tree a few more.  What it costs
+;; to be wrong here is disk; what it costs to be stingy is the one archive
+;; you wanted.
+(gfs-prune? #t)
+(gfs-mirror-keep-days 30)
+(gfs-son-days 30)
+(gfs-father-days 180)
+(gfs-grandfather-days 1095)
 
 ;;; config.scm ends here

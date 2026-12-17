@@ -213,7 +213,8 @@ Static sites are the same with ~-C /srv~: the archive's paths are ~http/...~.
   ~postgresql-data-directory~) and run ~heks-vps apply~; upload what is left
   with ~/etc/heks-vps/jobs/backup-upload.scm~.  This is why the archive tree
   in ~archive/<project>/~ matters: it is the only copy of anything older than
-  the mirror window.
+  the mirror window (~gfs-mirror-keep-days~ - a month on this host, and
+  forever while it is ~#f~).
 
 * Scenario: a bad release on the VPS
 

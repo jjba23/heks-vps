@@ -29,7 +29,7 @@ in ~backup-projects~ gets a backup and prune script and a cron entry in
   records ~last-success~ and archive counts for the dashboard.
 
 GFS is the only thing that deletes on the box, and how much it deletes is
-three settings in ~config.scm~:
+five settings in ~config.scm~:
 
 | Setting | Meaning |
 |---------------------+-----------------------------------------------|
@@ -39,12 +39,28 @@ three settings in ~config.scm~:
 | ~gfs-prune?~ | ~#f~ deletes nothing from ~archive/~ whatever the windows say |
 | ~gfs-mirror-keep-days~ | ~#f~ leaves the mirror alone; N deletes a mirror archive older than N days, and only one already in ~archive/~ |
 
-This host ships with ~gfs-prune?~ and ~gfs-mirror-keep-days~ at ~#f~: the
-archive tree is promoted into and only ever grows, and the mirror
-(<root>/<project>/) keeps everything the upload puts there.  The plan is
-still computed and printed - an archive past its window is reported as
-~[KEEP] ... past its window, kept: gfs-prune? is #f~ - so turning the
-deleting on later is a one-line change, not a guess about what it would do.
+The tree's defaults are the son/father/grandfather windows 7 / 28 / 365 days,
+~gfs-prune?~ on and ~gfs-mirror-keep-days~ off.  This host is deliberately
+roomier, because the box has most of its terabyte free and a backup you kept
+is worth more than disk:
+
+| | this host |
+|--+-----------|
+| son: every archive | 30 days |
+| father: one per ISO week | 180 days |
+| grandfather: one per ISO month | 1095 days (three years) |
+| mirror: everything, after it is promoted | 30 days |
+| ~gfs-prune?~ | ~#t~ |
+
+So the mirror (~<root>/<project>/~) keeps a month of every archive and then
+only drops one whose copy is *already* in ~archive/<project>/~; the archive
+tree drops one only when it is older than three years.  With a twelve-hourly
+cycle of every project at roughly 430 MB, the month of sons is about 26 GB.
+
+Setting ~gfs-prune?~ to ~#f~ is the brake: the plan is still computed and
+printed - an archive past its window is reported as ~[KEEP] ... past its
+window, kept: gfs-prune? is #f~ - so turning the deleting off (or back on) is
+a one-line change, not a guess about what it would do.
 
 Plan a retention run without changing anything:
 
@@ -54,7 +70,9 @@ sudo /usr/local/bin/heks-vps gfs --apply
 #+end_src
 
 The header of the run names what it is allowed to do:
-~--- GFS retention on heks-vps-backups (dry run: yes, prune: no, mirror keep: forever) ---~.
+~--- GFS retention on heks-vps-backups (dry run: yes, prune: yes, mirror keep: 30 days) ---~,
+and ~prune: no~ / ~mirror keep: forever~ is what a host that has set
+~gfs-prune?~ to ~#f~ reads.
 
 GFS only deletes regular archives and their sidecars; symlinks and
 unexpected files are left alone.  ~verify-backups.scm~ runs weekly and checks

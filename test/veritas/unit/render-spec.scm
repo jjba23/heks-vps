@@ -597,6 +597,25 @@
           #:name "The expired archive and its checksum leave the archive tree")
         (assert-true (contains? (get-output-string port) "[DELETE]")
           #:name "The report names the deletion")))
+    (test "The Report Names the Son Window It Was Given"
+      ;; The window is a setting; a report that says "< 7 days old" on a host
+      ;; that keeps a month of sons argues with its own plan.
+      (let* ((now 1000000000)
+             (name (format #f "wikimusic-~a.tar.gz.enc" now))
+             (remote (make-remote
+                      (lambda (directory)
+                        (if (string=? directory "heks-vps-backups/wikimusic")
+                            (list name)
+                            '()))
+                      (lambda (from to) 0)
+                      (lambda (paths) 0)
+                      (lambda (directory) #t)))
+             (port (open-output-string)))
+        (run-gfs! remote #:projects '("wikimusic") #:root "heks-vps-backups"
+                  #:apply? #f #:now now #:port port
+                  #:son-days 30 #:prune? #t #:mirror-keep-days #f)
+        (assert-true (contains? (get-output-string port) "son (< 30 days old)")
+          #:name "the sentence names the window it was given, not the default 7")))
     (test "The SSH Drop-In Locks SSH Down"
       (let ((conf (sshd-dropin-text)))
         (assert-true (contains? conf "PasswordAuthentication no")
