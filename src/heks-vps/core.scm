@@ -729,15 +729,13 @@ it knows the clone root."
 
 ;; What a containerized project's image is given to apply its SQL migrations.
 ;; The Artanis images ship `/app/serve migrate', which runs the image's own
-;; mutastructura with `--out-of-order' and hands the rest of the arguments to
-;; it.  `--lock-timeout 30' lets a migration wait for the running daemon's
-;; writes instead of failing the first time the database is busy.  An image
-;; that migrates itself on start (pingwing) or keeps no SQLite database
-;; (torikomi, symbanta, ggg) has no entry here.
+;; mutastructura with `--out-of-order'.  An image that migrates itself on
+;; start (pingwing) or keeps no SQLite database (torikomi, symbanta, ggg) has
+;; no entry here.
 (define app-container-migrations
-  '(("byggsteg" "migrate" "--lock-timeout" "30")
-    ("wikimusic" "migrate" "--lock-timeout" "30")
-    ("lucidplan" "migrate" "--lock-timeout" "30")))
+  '(("byggsteg" "migrate")
+    ("wikimusic" "migrate")
+    ("lucidplan" "migrate")))
 
 (define (app-container-migration-arguments project)
   "Return the arguments that apply a containerized PROJECT's migrations, or '()."

@@ -785,18 +785,25 @@ every account."
           #f)
         (let* ((uid (passwd:uid account))
                (gid (passwd:gid account))
+               (name (passwd:name account))
                (home (passwd:dir account))
                (runtime-dir (format #f "/run/user/~a" uid))
                (env-list
                 (list (format #f "HOME=~a" home)
                       (format #f "XDG_RUNTIME_DIR=~a" runtime-dir)
+                      (format #f "USER=~a" name)
+                      (format #f "LOGNAME=~a" name)
                       "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")))
-          ;; `env -C HOME` because Podman refuses to run from a directory the
-          ;; account cannot read (`cannot chdir to /root: Permission denied`),
-          ;; and the pull job runs from cron as root with `/root` as its
-          ;; working directory.  HOME is where a rootless Podman wants to be.
+          ;; `env -i` because root's own environment is not the account's:
+          ;; root's `USER=root' made a rootless `podman run --userns=keep-id'
+          ;; fail with `no mapping found for uid 0', and a cron job runs as
+          ;; root.  `env -C HOME` because Podman refuses to run from a
+          ;; directory the account cannot read (`cannot chdir to /root:
+          ;; Permission denied`), and the pull job runs from cron as root with
+          ;; `/root` as its working directory.  HOME is where a rootless Podman
+          ;; wants to be.
           (thunk (lambda (argv) (append (list "chpst" "-u" (user-group-spec user)
-                                               "env" "-C" home)
+                                               "env" "-i" "-C" home)
                                         env-list argv)))))))
 
 (define (podman-user-dirs user)

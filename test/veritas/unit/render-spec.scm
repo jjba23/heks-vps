@@ -1951,12 +1951,12 @@
       ;; `migrate' entry point applies it with the image about to run, before
       ;; the daemon is restarted.  An image that migrates itself or keeps no
       ;; SQLite database has no step here.
-      (assert-equal #:expect '("migrate" "--lock-timeout" "30")
+      (assert-equal #:expect '("migrate")
         #:got (core:app-container-migration-arguments "wikimusic")
         #:name "wikimusic's migrations are applied with the image's own mutastructura")
       (for-each
        (lambda (project)
-         (assert-equal #:expect '("migrate" "--lock-timeout" "30")
+         (assert-equal #:expect '("migrate")
            #:got (core:app-container-migration-arguments project)
            #:name (format #f "~a's image ships the same migrate command" project)))
        '("byggsteg" "lucidplan"))

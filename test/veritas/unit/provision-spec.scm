@@ -727,8 +727,12 @@ BODY is extra shell text run after the argv is recorded."
               (assert-true (contains? calls "/etc/wikimusic:/etc/wikimusic")
                 #:name "with the state directory mounted where the image reads it")
               (assert-true
-               (contains? calls "localhost/heks-vps-wikimusic:latest migrate --lock-timeout 30")
+               (contains? calls "localhost/heks-vps-wikimusic:latest migrate")
                #:name "applying the migrations of the image about to run")
+              (assert-true (contains? calls "env -i")
+                #:name "with a clean environment, not root's")
+              (assert-true (contains? calls "USER=joe")
+                #:name "whose USER is the account Podman runs as, not root")
               (let ((migrate-at (string-contains calls "podman run"))
                     (restart-at (string-contains calls
                                                  "sv -w 30 restart wikimusic-daemon")))
