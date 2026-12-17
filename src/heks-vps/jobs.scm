@@ -34,7 +34,7 @@
             restart-apps-script
             auto-upgrade-script
             containerized-app-specs
-            build-app-images-script
+            pull-app-images-script
             jobs-entries))
 
 (define (backup-root)
@@ -173,11 +173,10 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                (format #f "#:log-file ~s"
                        (service-log-file 'restart-app-daemons))))
 
-;; Each entry is (name project directory command packages): what the image of
-;; a containerized daemon is built from.  A daemon in `containerized-apps'
-;; whose project has no manifest.scm is a daemon whose image cannot be built
-;; today - the job says so and skips it, and the daemon itself waits for the
-;; image rather than running from its checkout.
+;; Each entry is (name project source image): what the image of a
+;; containerized daemon is pulled from.  A daemon in `containerized-apps'
+;; whose project publishes no image is skipped, and the daemon itself waits
+;; for the image rather than running from its checkout.
 (define (containerized-app-specs)
   "Return the image specs of the daemons in `containerized-apps'."
   (filter-map
@@ -185,21 +184,21 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
      (let ((name (car daemon))
            (project (cadr daemon)))
        (and (member name (set:containerized-apps))
-            (list name
-                  project
-                  (join-path (set:clone-root) project "trunk")
-                  (core:app-container-command project)
-                  (core:app-container-packages project)))))
+            (let ((source (core:app-container-registry-image project)))
+              (and source
+                   (list name
+                         project
+                         source
+                         (core:app-container-image project)))))))
    core:app-daemons))
 
-(define (build-app-images-script)
-  "Return the job script that builds the containerized daemons' images."
-  (call-script 'runtime "build-app-images"
-               (format #f "#:log-file ~s~%  #:apps '~s~%  #:user ~s~%  #:state-directory ~s"
-                       (service-log-file 'build-app-images)
+(define (pull-app-images-script)
+  "Return the job script that pulls the containerized daemons' images."
+  (call-script 'runtime "pull-app-images"
+               (format #f "#:log-file ~s~%  #:apps '~s~%  #:user ~s"
+                       (service-log-file 'pull-app-images)
                        (containerized-app-specs)
-                       (set:admin-user)
-                       "/var/lib/heks-vps/containers")))
+                       (set:admin-user))))
 
 (define (auto-upgrade-script)
   (call-script 'runtime "auto-upgrade"
@@ -231,8 +230,8 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
             (file-entry (job-script-path 'auto-upgrade)
                         (auto-upgrade-script)
                         #:mode #o755)
-            (file-entry (job-script-path 'build-app-images)
-                        (build-app-images-script)
+            (file-entry (job-script-path 'pull-app-images)
+                        (pull-app-images-script)
                         #:mode #o755))))
          (cron-lines
           (append
@@ -252,10 +251,10 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                        (job-script-path 'radio-scan))
             ;; Hourly rather than daily: a machine installed from a medium has
             ;; no image yet, and the daemons that need one wait for it.  The
-            ;; job is a `guix shell' evaluation and nothing else once the
-            ;; image is current - the profile it names is the image's version.
+            ;; job pulls the published image into the admin account's Podman
+            ;; storage; the daemon is restarted with it the next hour.
             (cron-line "12 * * * *" "root"
-                       (job-script-path 'build-app-images))
+                       (job-script-path 'pull-app-images))
             (cron-line "0 0 * * 1" "root"
                        (job-script-path 'auto-upgrade))))))
     (append

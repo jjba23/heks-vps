@@ -71,12 +71,9 @@
             app-daemons
             app-daemon-names
             app-containers
-            app-container-command
-            app-container-packages
+            app-container-registry-image
             app-container-image
             app-container-environment
-            default-app-container-command
-            default-app-container-packages
             default-podman-users
             default-cache-users
             default-cache-paths
@@ -470,35 +467,19 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
   (map car app-daemons))
 
 ;; Containerized application daemons.  One entry per project whose daemon runs
-;; in a Podman container: (project container-command image-packages).
-;;
-;; The container command is relative to the image's Guix profile, because that
-;; is where the program lives inside the image: byggsteg's server is
-;; `<profile>/bin/art work -c conf/production.conf', which is what
-;; `maak production-server' runs, without the `guix shell' that wrapped it.
-;;
-;; The image packages are what the application's manifest does not name and a
-;; `guix shell' inherited from the machine instead: Podman (the server starts
-;; its builds in containers through the host's API socket), git (it clones the
-;; projects it builds), coreutils (the framework shells out to `mkdir') and
-;; glibc-locales (`(setlocale LC_MESSAGES "en_US.UTF-8")' is fatal when the
-;; locale is missing, and a container has none of the host's).
+;; in a Podman container: (project registry-image), where registry-image is the
+;; published, self-contained image the daemon's image is pulled from.  The
+;; image carries its own entrypoint and environment (byggsteg's is `/app/serve'
+;; with the pinned profile inside it), so the host needs neither Guix nor the
+;; project's manifest to run it: a job pulls the release into the admin
+;; account's Podman storage under the local tag `app-container-image' names.
 (define app-containers
-  '(("byggsteg" ("bin/art" "work" "-c" "conf/production.conf")
-     ("podman" "git" "coreutils" "glibc-locales"))))
+  '(("byggsteg" "docker.io/jjba23/byggsteg:latest")))
 
-(define default-app-container-command '("bin/maak" "production-server"))
-(define default-app-container-packages '("coreutils"))
-
-(define (app-container-command project)
-  "Return the command a containerized PROJECT's image runs."
+(define (app-container-registry-image project)
+  "Return the registry reference a containerized PROJECT's image is pulled from."
   (let ((entry (assoc project app-containers)))
-    (if entry (cadr entry) default-app-container-command)))
-
-(define (app-container-packages project)
-  "Return the packages a containerized PROJECT's image carries beyond its manifest."
-  (let ((entry (assoc project app-containers)))
-    (if (and entry (caddr entry)) (caddr entry) default-app-container-packages)))
+    (and entry (cadr entry))))
 
 (define (app-container-image project)
   "Return the image tag of a containerized PROJECT, local to this host."
@@ -512,9 +493,15 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 ;; (the containers are the account byggsteg runs as) and the runtime points
 ;; the Podman client at the socket the admin account's service serves, which
 ;; is the same uid the container's user is mapped to.
+;;
+;; The state stays on the host: BYGGSTEG_ENV and BYGGSTEG_DB point the server
+;; at the deployment's own env.scm and byggsteg.db, which live in its checkout
+;; and are mounted into the container at the same path.
 (define app-container-environments
   '(("byggsteg" "BYGGSTEG_CONTAINER_RUNTIME=podman"
      "BYGGSTEG_CONTAINER_USER="
+     "BYGGSTEG_ENV=/etc/byggsteg/job-clone/byggsteg/trunk/env.scm"
+     "BYGGSTEG_DB=/etc/byggsteg/job-clone/byggsteg/trunk/byggsteg.db"
      "CARGO_INCREMENTAL=0"
      "CARGO_PROFILE_DEV_DEBUG=0"
      "CARGO_PROFILE_TEST_DEBUG=0")))

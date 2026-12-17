@@ -308,6 +308,30 @@
                 #:got (stat:gid (stat second))
                 #:name "The service directory group is applied"))
             (lambda () (remove-directory-tree directory))))))
+    (test "The Subordinate Id Files Hold What the Plan Declared"
+      (let* ((directory (make-temporary-directory "heks-vps-subid-spec"))
+             (subuid (string-append directory "/subuid"))
+             (subgid (string-append directory "/subgid"))
+             (declared "joe:100000:65536\nbyggsteg-runner:165536:65536\n"))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            ;; What shadow's `useradd' leaves behind once /etc/subuid exists:
+            ;; a block of its own, after the plan's.
+            (core:write-file-atomic
+             subuid
+             "joe:100000:65536\nbyggsteg-runner:165536:65536\njoe:231072:65536\nbacker-upper:362144:65536\n")
+            (core:write-file-atomic subuid "old\n" #:mode #o666)
+            (assert-true (rt:write-subid-files declared #:files (list subuid subgid))
+              #:name "The declared ranges are written")
+            (assert-equal #:expect declared #:got (rt:read-file-safe subuid)
+              #:name "/etc/subuid is exactly the plan's text, with no block useradd added")
+            (assert-equal #:expect declared #:got (rt:read-file-safe subgid)
+              #:name "/etc/subgid carries the same ranges")
+            (assert-equal #:expect #o644
+              #:got (logand (stat:mode (stat subuid)) #o777)
+              #:name "the file is 0644, which is what newuidmap insists on"))
+          (lambda () (remove-directory-tree directory)))))
     (test "A Refresh Works on a Checkout Another Account Owns"
       (let* ((directory (make-temporary-directory "heks-vps-clone-refresh"))
              (clone-root (string-append directory "/clone"))

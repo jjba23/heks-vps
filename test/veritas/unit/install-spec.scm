@@ -217,6 +217,11 @@
                     #:name "create-accounts receives the checkout directory")
                   (assert-true (contains? accounts "#:gfs-marker-directory")
                     #:name "create-accounts receives the GFS marker directory")
+                  (assert-true
+                   (contains? accounts
+                              (format #f "#:subid-text ~s"
+                                      (read-all (format #f "~a/etc/subuid" root))))
+                   #:name "create-accounts receives the same subordinate id ranges the plan wrote")
                   (assert-true (contains? clone "#:owner")
                     #:name "clone-applications receives the admin owner")))
               (test "Nginx Activation and Certificate Jobs Run in Order"

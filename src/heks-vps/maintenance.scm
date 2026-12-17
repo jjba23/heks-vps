@@ -29,6 +29,7 @@
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps plan)
   #:use-module (heks-vps jobs)
+  #:use-module (heks-vps containers)
   #:use-module (heks-vps gfs)
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (disk-report-script
@@ -85,16 +86,22 @@
   (maintenance-call "fstrim"
                     (format #f "#:log-file ~s" (service-log-file 'fstrim))))
 
-(define* (podman-prune-script #:key (users core:default-podman-users))
+;; The accounts whose Podman storage is pruned are the ones the plan gives
+;; subordinate id ranges to (`(heks-vps containers)'), read when the plan is
+;; rendered: a host that renames its admin or runner account prunes that
+;; account's storage and not a name this module guessed.
+(define* (podman-prune-script #:key (users (podman-users)))
   (maintenance-call
    "podman-prune"
    (format #f "#:log-file ~s~%  #:users '~s"
            (service-log-file 'podman-prune)
            users)))
 
+;; Likewise the caches that are cleaned belong to the accounts this host
+;; creates, and to root.
 (define* (cache-clean-script
           #:key
-          (users core:default-cache-users)
+          (users (append (podman-users) (list "root")))
           (caches core:default-cache-paths))
   (maintenance-call
    "cache-clean"

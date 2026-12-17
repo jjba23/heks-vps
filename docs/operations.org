@@ -106,10 +106,10 @@ need, and the stores are what builds and CI/CD run from.  A generation kept
 "just in case" is only disk.  Both jobs say "not installed, skipped" and exit 0
 on a host that does not carry the store.
 
-~/etc/cron.d/heks-vps~ also runs ~build-app-images.scm~ every hour at minute
-12: it builds the images of the containerized daemons (see
-[[Application daemons and PostgreSQL][below]]) and does nothing once an image is
-current.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
+~/etc/cron.d/heks-vps~ also runs ~pull-app-images.scm~ every hour at minute
+12: it pulls the images of the containerized daemons (see
+[[Application daemons and PostgreSQL][below]]) into the admin account's Podman
+storage.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
 (restarting every application daemon), the backup and prune jobs, the radio
 health check every five minutes and the radio scan daily at 04:20, and
 ~auto-upgrade.scm~ on Monday at 00:00.
@@ -141,7 +141,8 @@ What keeps a small VPS from filling its disk:
   daily entries in the maintenance cron above.
 - *Images instead of store paths*: a containerized daemon runs from the
   closure its image carries, so the host's store can be collected while it
-  runs; ~build-app-images~ is a no-op unless the project's manifest changed.
+  runs; ~pull-app-images~ only pulls the published release, and a tag whose
+  image is already current costs one registry check.
 - *~fstrim~ weekly*: on a VPS the disk is usually a thin volume on the host,
   and space freed inside the guest is the host's only when the guest discards
   it.
@@ -180,7 +181,7 @@ directories its own install script creates.  This tree adds:
   (falling back to ~nix-store --gc~), then ~nix-store --optimise~ and a prune
   of build logs older than seven days.
 
-Guix (~enable-guix?~, off by default, on in this repository's ~config.scm~):
+Guix (~enable-guix?~, off by default and off in this repository's ~config.scm~):
 Void's repository carries no guix, so ~install-guix.scm~ installs Guix's
 binary installation: ~guix-binary-<guix-version>.x86_64-linux.tar.xz~,
 unpacked into ~/gnu~ and ~/var/guix~, with the ~guixbuild~ group, the ten
@@ -245,12 +246,26 @@ Seven application runit services run from the checkouts under
 
 A daemon named in ~containerized-apps~ (Byggsteg by default) runs in a Podman
 container instead of as ~maak production-server~ in the checkout; the others
-run the command directly.  A containerized daemon's run script is
-~run-app-daemon-container~:
+run the command directly.  A containerized daemon's image is the project's own
+published, self-contained release: for Byggsteg an image built by
+~maak container-image~ and sent to the registry by ~maak container-push~, with
+the release and the closure of its pinned profile inside it, so this server
+needs neither Guix nor the project's manifest.  The project keeps ~env.scm~
+and its SQLite database in its checkout; their paths travel into the container
+as ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~.
 
-- the checkout is bind-mounted at the path it has on the host, and is the
-  container's working directory: a ~git pull~ is live without rebuilding the
-  image, and the daemon's SQLite database and ~env.scm~ stay in the checkout;
+A containerized daemon's run script is ~run-app-daemon-container~:
+
+- the image is ~localhost/heks-vps-<project>:latest~, pulled by
+  ~/etc/heks-vps/jobs/pull-app-images.scm~ (cron ~/etc/cron.d/heks-vps~, hourly
+  at minute 12) from the registry reference ~core:app-container-registry-image~
+  names -- ~docker.io/jjba23/byggsteg:latest~ for Byggsteg -- into the admin
+  account's rootless storage;
+- the checkout is bind-mounted at the path it has on the host: the daemon's
+  SQLite database and ~env.scm~ stay there (the container is told where with
+  ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~), and ~/etc/byggsteg~ itself is mounted so
+  the clone root, the artifacts and Artanis' ~prv~ directory survive a
+  replaced container;
 - the container runs rootless as the admin account (~--userns=keep-id~), shares
   the host's network (~--network=host~), so it listens on the same loopback
   port nginx proxies to, and it is that account's uid inside as outside;
@@ -262,40 +277,11 @@ run the command directly.  A containerized daemon's run script is
   ~BYGGSTEG_CONTAINER_USER~ is empty inside the container (there is no account
   to switch to) and ~byggsteg-runner~ only names the build account for daemons
   that run on the host;
-- the image is ~localhost/heks-vps-<project>:latest~, built by
-  ~/etc/heks-vps/jobs/build-app-images.scm~ (cron ~/etc/cron.d/heks-vps~, hourly
-  at minute 12) from the project's ~manifest.scm~ and ~channels.scm~:
-
-  1. ~guix time-machine -C channels.scm -- shell -m manifest.scm PACKAGES -- env~
-     builds the same profile ~maak production-server~ runs in and prints its
-     environment (~PACKAGES~ are the image's extra packages from
-     ~core:app-containers~: for Byggsteg ~podman~, ~git~, ~coreutils~,
-     ~glibc-locales~ - the utilities a ~guix shell~ inherited from the host and
-     a container has none of);
-  2. the profile's closure (~guix gc -R~) is tarred out of ~/gnu/store~ with a
-     ~/bin~ of symlinks to the profile's programs (Artanis runs ~mkdir -p~, and
-     a store closure has no ~/bin~ at all);
-  3. ~podman import~ into the admin account's rootless storage, then the
-     tarball is deleted;
-  4. the shell's environment is written to
-     ~/var/lib/heks-vps/containers/<project>/env~ (the ~GUILE_*~ load paths,
-     ~GUIX_LOCPATH~ when the image carries ~glibc-locales~, and a ~HOME~ in the
-     state directory), and the profile path is recorded as the image's
-     version.  An image built from the recorded profile is not rebuilt: a
-     manifest that has not changed costs a ~guix shell~ evaluation and no
-     copying of gigabytes.
-
-  ~guix pack -f docker~ cannot build this image: its profile refuses the two
-  Guile versions byggsteg's manifest and a channel package propagate, while
-  ~guix shell~ accepts that same profile (~#:allow-collisions? #t~).  So the
-  closure is tarred from the profile the shell built, which is also the only
-  environment known to run the server.
-
-  The image is a *copy* of the closure, not a reference to the host's store: a
-  nightly ~guix gc~ may delete the host's profile while the container keeps
-  running from its image.  Until the image exists (a fresh install, before the
-  first cron run), the daemon logs what it is waiting for once a minute and
-  retries - a runit service that exits would be restarted every second.
+- the image is self-contained, so the host needs no Guix store, no Guix daemon
+  and no ~guix~ build tool; a nightly store collection cannot disturb it.
+  Until the image exists (a fresh install, before the first cron run), the
+  daemon logs what it is waiting for once a minute and retries - a runit
+  service that exits would be restarted every second.
 
 The Byggsteg environment sets ~BYGGSTEG_CONTAINER_RUNTIME=podman~,
 ~BYGGSTEG_CONTAINER_USER=byggsteg-runner~, ~CARGO_INCREMENTAL=0~,
@@ -366,12 +352,53 @@ replaced.  ~heks-vps-repository~ and ~heks-vps-branch~ name what is fetched.
 
 * Containers
 
-Rootless Podman is configured for ~joe~ and ~byggsteg-runner~:
+Rootless Podman is configured for the admin account and the runner
+(~joe~ and ~byggsteg-runner~ by default), the two accounts that get a Podman
+API socket:
 
 - ~/etc/containers/registries.conf~, ~storage.conf~, ~policy.json~,
   ~containers.conf~ are rendered by ~(heks-vps containers)~.
-- ~/etc/subuid~ and ~/etc/subgid~ give deterministic ranges (~joe~ 100000,
-  ~byggsteg-runner~ 165536, 65536 ids each).
+- ~/etc/subuid~ and ~/etc/subgid~ are rendered from the settings, not edited by
+  hand: one line per container account, ~user:start:count~, laid out from
+  ~podman-subuid-base~ (100000) in blocks of ~podman-subuid-count~ (65536) ids
+  in the order ~(heks-vps containers)~ names the accounts, so ~joe~ gets
+  100000 and ~byggsteg-runner~ 165536 and the ranges never overlap.  The two
+  files carry the same ranges, are root-owned and mode 0644, which is what
+  ~newuidmap~ and ~newgidmap~ (Void's ~shadow~ package, installed by the plan)
+  require before they will write a container's id map.  Both numbers are
+  checked when the plan is rendered: a block smaller than 65536 is refused
+  (Podman maps the container's 16-bit id space in one range) and so is a base
+  inside the ids the host hands out (~/etc/login.defs~ stops at 60000), rather
+  than the host discovering either as ~cannot find UID/GID for user~.  A host
+  that changes them after containers exist runs ~podman system migrate~ in
+  each account, which rewrites the storage to the new mapping.
+- The two files are written twice on a fresh install, on purpose: the plan
+  stages them, and ~create-accounts~ writes them again as its last step once
+  the accounts exist.  Shadow's ~useradd~ allocates a subordinate id block of
+  its own for every account it creates whenever ~/etc/subuid~ exists (65536
+  ids from ~SUB_UID_MIN~, 100000 by default, after whatever the file already
+  holds), so without the second write the file ends up with a second, different
+  range for the same accounts - and one for accounts that run no containers at
+  all - and which block Podman gets is down to the order ~newuidmap~ reads
+  them in.
+- The same accounts - read from the settings - are the ones ~podman-prune~ and
+  ~cache-clean~ work on, so renaming the admin or runner account in
+  ~config.scm~ moves the ranges and the jobs together.
+
+To check a host that was installed (or applied) as root, in the account's own
+session:
+
+#+begin_src sh
+podman unshare cat /proc/self/uid_map
+# the account's own id, then the subordinate range it was given:
+#         0       1000          1
+#         1     100000      65536
+podman unshare cat /proc/self/gid_map
+podman info --format '{{.Store.GraphRoot}}'
+#+end_src
+
+A range that is missing or too small fails there with
+~cannot find UID/GID for user~, not silently.
 - ~/etc/heks-vps/jobs/secrets-apply.scm~ runs every 15 minutes from
   ~/etc/cron.d/heks-vps-secrets~, executing
   ~/usr/local/bin/heks-vps secrets-apply --apply --user joe --user byggsteg-runner~.

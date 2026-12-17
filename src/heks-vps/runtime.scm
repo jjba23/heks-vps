@@ -64,7 +64,7 @@
             run-node-exporter-service
             run-app-daemon
             run-app-daemon-container
-            build-app-images
+            pull-app-images
             run-supervised-service
             prepare-owned-directories
             run-grafana-service
@@ -90,6 +90,7 @@
             install-guix
             install-monitoring-binaries
             create-accounts
+            write-subid-files
             account-ownership-specs
             apply-account-ownership-spec
             enable-sshd-include
@@ -627,55 +628,15 @@ and why in the service's own log instead."
 ;;; ====== Containerised application daemons ======
 ;;
 ;; An application daemon can run in a Podman container instead of as
-;; `maak production-server' in its checkout.  What the container replaces is
-;; the environment, not the code: the checkout is bind-mounted at the path it
-;; has on the host, so a `git pull' is live without an image rebuild, and what
-;; the image carries is the dependency closure the application's `guix shell'
-;; would have assembled - copied, not referenced, so the host's `/gnu/store'
-;; can be collected while the daemon runs.
+;; `maak production-server' in its checkout.  The image is the project's own
+;; published, self-contained image: it carries the release, its pinned
+;; environment and its entrypoint, so the host needs no Guix and no manifest
+;; to run it.  `pull-app-images' pulls the release into the admin account's
+;; rootless Podman storage under the local tag the daemon's run script names.
 ;;
-;; The image is built from the application's own `manifest.scm' and
-;; `channels.scm' in one job that says what the image is: the closure of a
-;; `guix shell' profile, tarred from `/gnu/store' with a `/bin' of symlinks to
-;; the profile's binaries, imported into the admin account's rootless Podman.
-;; `guix pack -f docker' would be the shorter way and cannot pack this
-;; manifest: its profile refuses two Guile versions that a channel package
-;; propagates, while `guix shell' accepts the same profile - so the closure
-;; comes from the shell, which is also the environment `maak production-server'
-;; ran in and therefore the one known to work.
-;;
-;; The env file beside the image is what that shell set, minus the parts that
-;; are the host's: the `PATH', the `GUILE_*' load paths and `GUIX_LOCPATH' the
-;; profile's locales need.  `(heks-vps runtime)' passes it to the container
-;; with `--env-file', and reads the profile path out of it to name the program.
-
-(define (read-env-pairs path)
-  "Return the KEY=VALUE lines of PATH as (KEY . VALUE) pairs."
-  (filter-map
-   (lambda (line)
-     (let ((equals (string-index line #\=)))
-       (and equals
-            (> equals 0)
-            (cons (substring line 0 equals) (substring line (+ equals 1))))))
-   (read-lines-safe path)))
-
-(define (env-pair-value pairs key)
-  (let ((entry (assoc key pairs)))
-    (and entry (cdr entry))))
-
-(define (profile-from-env-file path)
-  "Return the Guix profile a container's env file points at, or #f.
-
-The PATH a `guix shell' sets begins with `<profile>/bin'; the profile is where
-the application's program lives inside the image the env file belongs to."
-  (let* ((pairs (read-env-pairs path))
-         (path-value (env-pair-value pairs "PATH"))
-         (first (and path-value (string? path-value)
-                     (car (string-split path-value #\:)))))
-    (and first
-         (string-suffix? "/bin" first)
-         (> (string-length first) 4)
-         (substring first 0 (- (string-length first) 4)))))
+;; The state stays on the host: the checkout with `env.scm' and the SQLite
+;; database is bind-mounted at the path it has on the host, so a `git pull' and
+;; a database write are live without rebuilding the image.
 
 (define* (podman-as-user user thunk)
   "Call THUNK with the environment a rootless Podman needs for USER.
@@ -727,7 +688,6 @@ daemon's run script has to, or Podman refuses to store anything."
                                    log-file
                                    name
                                    image
-                                   command
                                    directory
                                    user
                                    (mounts '())
@@ -744,23 +704,23 @@ same owner inside and out - and it is also what lets the Podman client inside
 the container talk to the API socket we mount, because the socket's owner is
 the uid the client has there.
 
-DIRECTORY is the checkout the daemon runs from, mounted at the path it has on
-the host; MOUNTS is what else it needs from the host at the same path - the
-clone root (a container that starts build containers names paths in it) and
-the state directory itself (its env file and its home).  The host's account
+The image is self-contained: its entrypoint and environment are its own, so
+the container is started with no `--entrypoint' and no env file.  DIRECTORY is
+the checkout the deployment keeps its `env.scm' and SQLite database in, mounted
+at the path it has on the host; MOUNTS is what else it needs from the host at
+the same path - the clone root and state root, so the clones, artifacts and
+Artanis' prv/ directory survive a replaced container.  The host's account
 database is mounted read-only so a `getpwuid' on the container's own uid answers
 instead of returning #f.
 
-The env file is the application's `guix shell' environment, written by
-`build-app-images'; COMMAND is relative to the image's profile.  Until the
-image exists the daemon waits rather than exiting: a runit service that exits
-is restarted every second, and the log of a machine whose image is still being
-built should say what it is waiting for once a minute, not sixty times."
+Until the image exists the daemon waits rather than exiting: a runit service
+that exits is restarted every second, and the log of a machine whose image is
+still being pulled should say what it is waiting for once a minute, not sixty
+times."
   (unless (directory? directory)
     (format (current-error-port) "checkout ~a is missing~%" directory)
     (exit 1))
-  (let* ((env-file (string-append state-directory "/env"))
-         (account (catch #t (lambda () (getpwnam user)) (lambda args #f))))
+  (let* ((account (catch #t (lambda () (getpwnam user)) (lambda args #f))))
     (if (not account)
         (begin
           (format (current-error-port)
@@ -788,299 +748,51 @@ built should say what it is waiting for once a minute, not sixty times."
           (mkdir-p home-dir)
           (catch #t (lambda () (chown home-dir uid gid)) (lambda args #f))
           (let wait ()
-            (cond
-             ((not (file-exists? env-file))
-              (format #t "~a: the image ~a has not been built yet (no ~a); waiting ~a seconds - the build-app-images job builds it~%"
-                      name image env-file wait-seconds)
+            (unless (image-present?)
+              (format #t "~a: waiting for the image ~a to be loaded into ~a's Podman storage; waiting ~a seconds - the pull-app-images job fetches it~%"
+                      name image user wait-seconds)
               (sleep wait-seconds)
-              (wait))
-             ((not (image-present?))
-              (format #t "~a: waiting for the image ~a to be loaded into ~a's Podman storage~%"
-                      name image user)
-              (sleep wait-seconds)
-              (wait))))
-          (let ((profile (profile-from-env-file env-file)))
-            (if (not profile)
-                (begin
-                  (format (current-error-port)
-                          "~a: ~a has no PATH naming a Guix profile~%"
-                          name env-file)
-                  (exit 1))
-                (let* ((program (string-append profile "/" (car command)))
-                       (all-mounts
-                        (delete-duplicates
-                         (append (list directory state-directory)
-                                 mounts
-                                 (list socket-dir))))
-                       (argv (append
-                              (list "podman" "run" "--rm" "--replace"
-                                    "--name" container-name
-                                    "--userns=keep-id"
-                                    "--network=host"
-                                    "--tmpfs" "/tmp:rw,mode=1777"
-                                    "--env-file" env-file)
-                              ;; DOCKER_HOST is what a job's container client
-                              ;; and testcontainers read; CONTAINER_HOST is
-                              ;; what the Podman client reads.  Both name the
-                              ;; socket whose account this container's user is.
-                              (list "--env" (format #f "DOCKER_HOST=unix://~a" socket)
-                                    "--env" (format #f "CONTAINER_HOST=unix://~a" socket))
-                              (append-map
-                               (lambda (entry)
-                                 (list "--env"
-                                       (if (pair? entry)
-                                           (format #f "~a=~a" (car entry) (cdr entry))
-                                           entry)))
-                               (env-list extra-env))
-                              (list "--workdir" directory)
-                              (append-map
-                               (lambda (path)
-                                 (list "--volume" (format #f "~a:~a" path path)))
-                               all-mounts)
-                              (list "--volume" "/etc/passwd:/etc/passwd:ro"
-                                    "--volume" "/etc/group:/etc/group:ro"
-                                    "--entrypoint" program)
-                              (list image)
-                              (cdr command))))
-                  (umask #o002)
-                  (run-supervised-service
-                   #:log-file log-file
-                   #:user (format #f "~a:~a" user gid)
-                   #:directory directory
-                   #:env (list (cons "HOME" home)
-                               (cons "XDG_RUNTIME_DIR" runtime-dir)
-                               '("PATH" . "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"))
-                   #:argv argv))))))))
-
-(define (run-capture-in directory argv)
-  "Run ARGV with working directory DIRECTORY and capture its output."
-  (let ((cwd (getcwd)))
-    (dynamic-wind
-      (lambda () (chdir directory))
-      (lambda () (run-capture argv))
-      (lambda () (chdir cwd)))))
-
-(define (env-file-text pairs profile home)
-  "Return the env file a containerised daemon is started with.
-
-PAIRS are the variables a `guix shell' set for the application's manifest;
-PROFILE is the profile it built and HOME the state directory the container
-writes its auto-compiled files to.  Only the variables that name something
-inside the image are kept - the load paths and the DBD path - because the
-others name the host (its `PATH', its `GUIX_LOCPATH', its user's profile) and a
-container that reads them reads a path that is not there.  The locale is
-`C.UTF-8', which glibc carries without a locale archive; an application that
-asks for a locale by name gets one from `glibc-locales' in its image, which the
-profile's `lib/locale' then holds."
-  (let* ((load-path (env-pair-value pairs "GUILE_LOAD_PATH"))
-         (compiled (env-pair-value pairs "GUILE_LOAD_COMPILED_PATH"))
-         (extensions (env-pair-value pairs "GUILE_EXTENSIONS_PATH"))
-         (dbd (env-pair-value pairs "GUILE_DBD_PATH"))
-         (locale-directory (string-append profile "/lib/locale"))
-         (lines
-          (append
-           (list (format #f "PATH=~a/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                         profile))
-           (if load-path (list (format #f "GUILE_LOAD_PATH=~a" load-path)) '())
-           (if compiled
-               (list (format #f "GUILE_LOAD_COMPILED_PATH=~a" compiled))
-               '())
-           (if extensions
-               (list (format #f "GUILE_EXTENSIONS_PATH=~a" extensions))
-               '())
-           (if dbd (list (format #f "GUILE_DBD_PATH=~a" dbd)) '())
-           (if (directory? locale-directory)
-               (list (format #f "GUIX_LOCPATH=~a" locale-directory))
-               '())
-           (list "LANG=C.UTF-8"
-                 "LC_CTYPE=C.UTF-8"
-                 (format #f "HOME=~a" home)))))
-    (string-append (string-join lines "\n") "\n")))
-
-(define (symlink-bin-directory profile destination)
-  "Fill DESTINATION with symlinks to every program in PROFILE's bin.
-
-The image is a Guix store closure, so its programs live in store paths and the
-root filesystem has no `/bin' at all.  An application that shells out - GNU
-Artanis runs `mkdir -p' - needs `/bin/sh' by that name, so the image gets a
-`/bin' of symlinks to the profile's programs, which is what `guix pack -S
-/bin=bin' would have written."
-  (mkdir-p destination)
-  (for-each
-   (lambda (name)
-     (let ((target (string-append profile "/bin/" name))
-           (link (string-append destination "/" name)))
-       (catch #t
-         (lambda ()
-           (when (file-exists? link) (delete-file link))
-           (symlink target link))
-         (lambda args #f))))
-   (catch #t
-     (lambda ()
-       (filter (lambda (name) (not (member name '("." ".."))))
-               (scandir (string-append profile "/bin"))))
-     (lambda args '()))))
-
-(define* (build-app-images #:key
-                           (log-file "/var/log/heks-vps/build-app-images.log")
-                           (apps '())
-                           (user "joe")
-                           (state-directory "/var/lib/heks-vps/containers")
-                           (guix "/usr/local/bin/guix"))
-  "Build the images of the containerised application daemons in APPS.
-
-Each entry is (NAME PROJECT DIRECTORY COMMAND PACKAGES): the daemon's name for
-the log, the project whose image it is, its checkout, the command its image
-runs and the packages its image carries beyond its manifest.  Returns 0 when
-every image is built (or already current) and 1 when one is not, so a cron log
-says which.
-
-The image is the closure of `guix time-machine -C channels.scm -- shell -m
-manifest.scm PACKAGES -- env' - the very environment `maak production-server'
-runs in - tarred out of `/gnu/store' with a `/bin' of symlinks and imported
-into USER's rootless Podman storage.  The env that shell printed is written
-beside the image, and the profile it names doubles as the image's version: when
-the profile is the one the image was built from, and the image is still in
-Podman's storage, nothing is rebuilt - a manifest that has not changed costs a
-`guix shell' evaluation and no copying of two gigabytes.
-
-The intermediate root filesystem tarball is deleted as soon as `podman import'
-has read it: it is the same size as the image and no second copy of either is
-worth a VPS's disk."
-  (run-job
-   log-file
-   (lambda ()
-     (format #t "== application images =========================================~%")
-     (let ((failed 0))
-       (for-each
-        (lambda (app)
-          (let ((name (car app))
-                (project (cadr app))
-                (directory (caddr app))
-                (command (cadddr app))
-                (packages (car (cddddr app))))
-            (catch #t
-              (lambda ()
-                (unless (zero? (build-app-image #:name name
-                                                #:project project
-                                                #:directory directory
-                                                #:command command
-                                                #:packages packages
-                                                #:user user
-                                                #:state-directory state-directory
-                                                #:guix guix))
-                  (set! failed 1)))
-              (lambda (key . args)
-                (format (current-error-port)
-                        "~a: image build failed: ~a ~s~%" name key args)
-                (set! failed 1)))))
-        apps)
-       failed))))
-
-(define (parse-env-lines text)
-  "Return the KEY=VALUE lines of TEXT as (KEY . VALUE) pairs."
-  (filter-map
-   (lambda (line)
-     (let ((equals (string-index line #\=)))
-       (and equals
-            (> equals 0)
-            (cons (substring line 0 equals) (substring line (+ equals 1))))))
-   (string-split text #\newline)))
-
-(define* (build-app-image #:key
-                          name
-                          project
-                          directory
-                          command
-                          packages
-                          user
-                          state-directory
-                          guix)
-  "Build one application's container image and return 0, or 1 on failure."
-  (let* ((state (string-append state-directory "/" project))
-         (env-file (string-append state "/env"))
-         (profile-file (string-append state "/profile"))
-         (tar-file (string-append state "/rootfs.tar"))
-         (bin-directory (string-append state "/bin"))
-         (home-directory (string-append state "/home"))
-         (image (format #f "localhost/heks-vps-~a:latest" project))
-         (manifest (string-append directory "/manifest.scm"))
-         (channels (string-append directory "/channels.scm")))
-    (cond
-     ((not (directory? directory))
-      (format #t "~a: ~a is not there yet, skipped~%" name directory)
-      0)
-     ((not (file-exists? manifest))
-      (format #t "~a: ~a has no manifest.scm, skipped~%" name directory)
-      0)
-     (else
-      (format #t "== ~a: ~a ==============================================~%"
-              name image)
-      (let-values (((code output)
-                    (run-capture-in
-                     directory
-                     (append (list guix "time-machine" "-C" channels
-                                   "--" "shell" "-m" manifest)
-                             packages
-                             (list "--" "env")))))
-        (if (not (zero? code))
-            (begin
-              (format #t "guix shell failed (exit ~a):~%~a~%" code output)
-              1)
-            (let* ((pairs (parse-env-lines output))
-                   (path-value (env-pair-value pairs "PATH"))
-                   (first (and path-value (string? path-value)
-                               (car (string-split path-value #\:))))
-                   (profile (and first
-                                 (string-suffix? "/bin" first)
-                                 (> (string-length first) 4)
-                                 (substring first 0
-                                            (- (string-length first) 4))))
-                   (recorded (if (file-exists? profile-file)
-                                 (string-trim-both
-                                  (or (read-first-line profile-file) ""))
-                                 "")))
-              (if (not profile)
-                  (begin
-                    (format #t "guix shell did not name a profile in PATH:~%~a~%"
-                            output)
-                    1)
-                  (begin
-                    (mkdir-p state)
-                    (write-file-atomic
-                     env-file
-                     (env-file-text pairs profile home-directory)
-                     #:mode #o644)
-                    (mkdir-p home-directory)
-                    (let ((account (catch #t (lambda () (getpwnam user))
-                                     (lambda args #f))))
-                      (if (not account)
-                          (begin
-                            (format (current-error-port)
-                                    "~a: user ~a does not exist~%" name user)
-                            1)
-                          (begin
-                            (catch #t
-                              (lambda ()
-                                (chown home-directory
-                                       (passwd:uid account)
-                                       (passwd:gid account)))
-                              (lambda args #f))
-                            (if (and (string=? recorded profile)
-                                     (zero? (podman-image-exists user image)))
-                                (begin
-                                  (format #t "~a: image ~a is already built from ~a~%"
-                                          name image profile)
-                                  0)
-                                (build-image-from-profile!
-                                 #:name name
-                                 #:image image
-                                 #:profile profile
-                                 #:user user
-                                 #:tar-file tar-file
-                                 #:bin-directory bin-directory
-                                 #:profile-file profile-file
-                                 #:guix guix))))))))))))))
+              (wait)))
+          (let* ((all-mounts
+                  (delete-duplicates
+                   (append (list directory state-directory)
+                           mounts
+                           (list socket-dir))))
+                 (argv (append
+                        (list "podman" "run" "--rm" "--replace"
+                              "--name" container-name
+                              "--userns=keep-id"
+                              "--network=host"
+                              "--tmpfs" "/tmp:rw,mode=1777")
+                        ;; DOCKER_HOST is what a job's container client
+                        ;; and testcontainers read; CONTAINER_HOST is
+                        ;; what the Podman client reads.  Both name the
+                        ;; socket whose account this container's user is.
+                        (list "--env" (format #f "DOCKER_HOST=unix://~a" socket)
+                              "--env" (format #f "CONTAINER_HOST=unix://~a" socket))
+                        (append-map
+                         (lambda (entry)
+                           (list "--env"
+                                 (if (pair? entry)
+                                     (format #f "~a=~a" (car entry) (cdr entry))
+                                     entry)))
+                         (env-list extra-env))
+                        (append-map
+                         (lambda (path)
+                           (list "--volume" (format #f "~a:~a" path path)))
+                         all-mounts)
+                        (list "--volume" "/etc/passwd:/etc/passwd:ro"
+                              "--volume" "/etc/group:/etc/group:ro")
+                        (list image))))
+            (umask #o002)
+            (run-supervised-service
+             #:log-file log-file
+             #:user (format #f "~a:~a" user gid)
+             #:directory directory
+             #:env (list (cons "HOME" home)
+                         (cons "XDG_RUNTIME_DIR" runtime-dir)
+                         '("PATH" . "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"))
+             #:argv argv))))))
 
 (define (podman-image-exists user image)
   "Return 0 when IMAGE is in USER's Podman storage, 1 otherwise."
@@ -1092,105 +804,82 @@ worth a VPS's disk."
          (run-command (argv (list "podman" "image" "exists" image))))))
     (lambda args 1)))
 
-(define* (build-image-from-profile! #:key
-                                    name
-                                    image
-                                    profile
-                                    user
-                                    tar-file
-                                    bin-directory
-                                    profile-file
-                                    guix)
-  "Tar PROFILE's closure with a `/bin', import it as IMAGE and record PROFILE.
+(define* (pull-app-image #:key name source image user)
+  "Pull SOURCE into USER's rootless Podman storage as local tag IMAGE.
 
-Returns 0 when the image was imported and 1 when it was not.  The recording is
-what makes the next run skip the rebuild; it is written last, so an interrupted
-build is a build that runs again."
-  (let-values (((code closure) (run-capture (list guix "gc" "-R" profile))))
-    (if (not (zero? code))
+The image is the project's own self-contained release: it is pulled from the
+registry its packaging published it to and tagged with the name the daemon's
+run script asks for.  Returns 0 on success and 1 on failure."
+  (format #t "== ~a: ~a ==============================================~%" name image)
+  (let ((pulled
+         (catch #t
+           (lambda ()
+             (podman-as-user
+              user
+              (lambda (argv)
+                (format #t "~a: pulling ~a into ~a's Podman storage~%"
+                        name source user)
+                (run-command (argv (list "podman" "pull" source))))))
+           (lambda (key . args)
+             (format (current-error-port)
+                     "~a: podman pull failed: ~a ~s~%" name key args)
+             1))))
+    (if (not (zero? pulled))
         (begin
-          (format #t "guix gc -R ~a failed (exit ~a):~%~a~%"
-                  profile code closure)
+          (format #t "~a: podman pull failed (exit ~a)~%" name pulled)
           1)
-        (let* ((paths (filter (lambda (path)
-                                (> (string-length path) 1))
-                              (map string-trim-both
-                                   (string-split closure #\newline))))
-               (relative (map (lambda (path)
-                                (if (string-prefix? "/" path)
-                                    (substring path 1)
-                                    path))
-                              paths))
-               (window 100)
-               (create-status 0)
-               (append-status 0))
-          (format #t "~a: ~a store paths in the closure of ~a~%"
-                  name (length relative) profile)
-          (symlink-bin-directory profile bin-directory)
-          ;; `tar' is given the closure in windows: an argv is not a file, and
-          ;; a store with thousands of paths in one is a command line the
-          ;; kernel refuses.
-          (let ((first? #t))
-            (let loop ((rest relative))
-              (if (null? rest)
-                  #t
-                  (let* ((chunk (take (min window (length rest)) rest))
-                         (status
-                          (if first?
-                              (run-command
-                               (append (list "tar" "-C" "/" "-cf" tar-file)
-                                       chunk))
-                              (run-command
-                               (append (list "tar" "-C" "/" "-rf" tar-file)
-                                       chunk)))))
-                    (when first? (set! first? #f))
-                    (if (zero? status)
-                        (loop (drop rest (length chunk)))
-                        (begin (set! create-status status) #f))))))
-          (when (zero? create-status)
-            (set! append-status
-                  (run-command
-                   (list "tar" "-rf" tar-file "--owner=0" "--group=0"
-                         "--numeric-owner" "-C" (dirname bin-directory) "bin"))))
-          (if (or (not (zero? create-status)) (not (zero? append-status)))
+        (let ((tagged
+               (catch #t
+                 (lambda ()
+                   (podman-as-user
+                    user
+                    (lambda (argv)
+                      (run-command (argv (list "podman" "tag" source image))))))
+                 (lambda (key . args)
+                   (format (current-error-port)
+                           "~a: podman tag failed: ~a ~s~%" name key args)
+                   1))))
+          (if (not (zero? tagged))
               (begin
-                (format #t "~a: could not write ~a (exit ~a/~a)~%"
-                        name tar-file create-status append-status)
-                (catch #t (lambda () (when (file-exists? tar-file)
-                                       (delete-file tar-file)))
-                  (lambda args #f))
+                (format #t "~a: podman tag failed (exit ~a)~%" name tagged)
                 1)
-              (let ((imported
-                     (catch #t
-                       (lambda ()
-                         (podman-as-user
-                          user
-                          (lambda (argv)
-                            (format #t "~a: importing ~a into ~a's Podman storage~%"
-                                    name image user)
-                            (run-command
-                             (argv (list "podman" "import" tar-file image))))))
-                       (lambda (key . args)
-                         (format (current-error-port)
-                                 "~a: podman import failed: ~a ~s~%"
-                                 name key args)
-                         1))))
-                (catch #t
-                  (lambda ()
-                    (when (file-exists? tar-file) (delete-file tar-file)))
-                  (lambda args #f))
-                (if (not (zero? imported))
-                    (begin
-                      (format #t "~a: podman import failed (exit ~a)~%"
-                              name imported)
-                      1)
-                    (begin
-                      (write-file-atomic profile-file
-                                         (string-append profile "\n")
-                                         #:mode #o644)
-                      (format #t "~a: image ~a built from ~a~%"
-                              name image profile)
-                      0))))))))
+              (begin
+                (format #t "~a: image ~a is ~a~%" name image source)
+                0))))))
+
+(define* (pull-app-images #:key
+                          (log-file "/var/log/heks-vps/pull-app-images.log")
+                          (apps '())
+                          (user "joe"))
+  "Pull the images of the containerised application daemons in APPS.
+
+Each entry is (NAME PROJECT SOURCE IMAGE): the daemon's name for the log, the
+project whose image it is, the registry reference it is pulled from and the
+local tag the daemon's run script names.  Returns 0 when every image is pulled
+and 1 when one is not, so a cron log says which."
+  (run-job
+   log-file
+   (lambda ()
+     (format #t "== application images =========================================~%")
+     (let ((failed 0))
+       (for-each
+        (lambda (app)
+          (let ((name (car app))
+                (source (caddr app))
+                (image (cadddr app)))
+            (catch #t
+              (lambda ()
+                (unless (zero? (pull-app-image #:name name
+                                               #:source source
+                                               #:image image
+                                               #:user user))
+                  (set! failed 1)))
+              (lambda (key . args)
+                (format (current-error-port)
+                        "~a: image pull failed: ~a ~s~%" name key args)
+                (set! failed 1)))))
+        apps)
+       failed))))
 
 (define (make-logs-readable!)
   "Make every daemon log under /var/log/heks-vps readable by Alloy."
@@ -2561,6 +2250,22 @@ account and mode 0700."
           (else #f)))
       (lambda args #f))))
 
+(define* (write-subid-files text #:key (files '("/etc/subuid" "/etc/subgid")))
+  "Write TEXT to every file in FILES as root's, mode 0644, and return #t.
+
+/etc/subuid and /etc/subgid are what `newuidmap' and `newgidmap' read to
+decide which ids a container may be given, and they refuse a file that any
+other account could have written: root-owned and not writable by the group or
+the world is the whole of their permission check.  The content comes from
+`podman-subid-text' in `(heks-vps containers)', which is ordered in
+`/etc/subuid'."
+  (for-each
+   (lambda (path)
+     (write-file-atomic path text #:mode #o644)
+     (catch #t (lambda () (chown path 0 0)) (lambda args #f)))
+   files)
+  #t)
+
 (define* (create-accounts #:key
                           (log-file #f)
                           admin-user
@@ -2569,9 +2274,19 @@ account and mode 0700."
                           (clone-root "/etc/byggsteg/job-clone")
                           (checkout-directory #f)
                           (gfs-marker-directory "/var/lib/heks-vps/gfs")
-                          (postgresql-data-directory #f))
+                          (postgresql-data-directory #f)
+                          (subid-text #f))
   "Create service groups and accounts, login accounts and directory
-ownership for a fresh Void host."
+ownership for a fresh Void host.
+
+SUBID-TEXT, when given, is written to /etc/subuid and /etc/subgid as the job's
+last step instead of before the accounts exist.  It has to be written here
+because shadow's `useradd' allocates a subordinate id block of its own for
+every account it creates once /etc/subuid exists - 65536 ids from
+SUB_UID_MIN (100000) by default, after the block the file already holds - so
+the plan's file was followed by a second, different block for the same two
+accounts and for accounts that run no containers at all, and which block
+Podman used depended on the order `newuidmap' reads them in."
   (run-job
    log-file
    (lambda ()
@@ -2592,6 +2307,9 @@ ownership for a fresh Void host."
      (ensure-login-user admin-user "/bin/bash" (string-append "/home/" admin-user))
      (ensure-login-user runner-user "/sbin/nologin" (string-append "/home/" runner-user))
      (ensure-login-user backup-user "/sbin/nologin" (string-append "/home/" backup-user))
+     (when (and subid-text (> (string-length subid-text) 0))
+       (write-subid-files subid-text)
+       (format #t "create-accounts: /etc/subuid and /etc/subgid hold the plan's ranges~%"))
      (for-each (lambda (name)
                  (catch #t
                    (lambda ()

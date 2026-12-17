@@ -73,6 +73,8 @@
             postgresql-max-wal-size
             postgresql-min-wal-size
             containerized-apps
+            podman-subuid-base
+            podman-subuid-count
             enable-nix?
             enable-guix?
             nix-substituters
@@ -276,6 +278,24 @@
 ;; its own: run in a container, its dependencies are an image rather than
 ;; paths in `/gnu/store' that a garbage collection has to keep.
 (define containerized-apps (make-parameter '("byggsteg-daemon")))
+
+;; The subordinate UID and GID ranges rootless Podman maps a container's ids
+;; into: /etc/subuid and /etc/subgid, one range per account that runs
+;; containers (the admin login and the build runner).
+;;
+;; `podman-subuid-base' is where the first account's range starts and
+;; `podman-subuid-count' is how many ids each account gets - one block per
+;; account, in the order `(heks-vps containers)' names them, so the ranges
+;; never overlap.  Podman maps 65536 ids (the 16-bit id space of a container)
+;; in one range, so a smaller count is refused when the plan is rendered
+;; rather than discovered as `cannot find UID/GID for user' on the host; the
+;; base is refused below the ids the host itself hands out (Void's login.defs
+;; stops automatic UID and GID allocation at 60000), because a subordinate id
+;; that is also a host id is a file whose owner is ambiguous.  A host that
+;; already has containers from another range changes these and runs
+;; `podman system migrate' in each account afterwards.
+(define podman-subuid-base (make-parameter 100000))
+(define podman-subuid-count (make-parameter 65536))
 
 ;; Nix and Guix on the server.  Nix is on by default because Void packages it
 ;; with the runit service, the nixbld accounts and the store directories the

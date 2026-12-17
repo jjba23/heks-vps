@@ -28,6 +28,8 @@
   #:use-module (heks-vps jobs)
   #:export (podman-users
             podman-user-ranges
+            podman-subid-text
+            subid-range-problem
             podman-api-service-scripts
             podman-registries-conf-text
             podman-storage-conf-text
@@ -38,12 +40,50 @@
 (define (podman-users)
   (list (set:admin-user) (set:runner-user)))
 
-;; Deterministic subordinate ID ranges, one 65536-ID block per account.
+;; The lowest subordinate id a host may hand to a container: Void's
+;; /etc/login.defs allocates automatic UIDs and GIDs from 1000 up to 60000
+;; (`UID_MAX', `GID_MAX'), and `/etc/subuid' starting inside that space would
+;; map a container's id onto a host account's id.
+(define subid-host-ceiling 60000)
+
+;; Podman maps the container's 16-bit id space in one range, so a smaller
+;; range is a container that cannot be started.
+(define subid-minimum-count 65536)
+
+(define (subid-range-problem base count)
+  "Return why BASE and COUNT cannot be a subordinate id range, or #f.
+
+The check is made when the plan is rendered because the alternative is the
+host finding out: `newuidmap' refuses a mapping that asks for more ids than
+the range holds, and Podman reports it as `cannot find UID/GID for user'."
+  (cond
+   ((not (and (exact-integer? base) (exact-integer? count)))
+    (format #f "the subordinate id range must be two whole numbers, not ~s and ~s"
+            base count))
+   ((< base (+ subid-host-ceiling 1))
+    (format #f "the subordinate id range starts at ~a, inside the ids the host itself hands out (~a and above is outside /etc/login.defs' UID_MAX)"
+            base (+ subid-host-ceiling 1)))
+   ((< count subid-minimum-count)
+    (format #f "each account gets ~a subordinate ids, and Podman maps ~a in one range"
+            count subid-minimum-count))
+   (else #f)))
+
 (define (podman-user-ranges)
-  (map (lambda (user index)
-         (list user (+ 100000 (* index 65536)) 65536))
-       (podman-users)
-       (iota (length (podman-users)))))
+  "Return (USER START COUNT) for every account that runs rootless Podman.
+
+One block per account from `podman-subuid-base', `podman-subuid-count' ids
+each, so the ranges are deterministic, do not overlap and follow the
+settings rather than being written into a rendered file by hand."
+  (let* ((base (set:podman-subuid-base))
+         (count (set:podman-subuid-count))
+         (users (podman-users))
+         (problem (subid-range-problem base count)))
+    (when problem
+      (error (format #f "heks-vps: cannot lay out /etc/subuid: ~a" problem)))
+    (map (lambda (user index)
+           (list user (+ base (* index count)) count))
+         users
+         (iota (length users)))))
 
 (define (podman-registries-conf-text)
   "unqualified-search-registries = [\"docker.io\", \"quay.io\", \"ghcr.io\", \"registry.gitlab.com\"]
@@ -89,7 +129,8 @@ events_logger = \"file\"
                (podman-api-run-script user)))
        (podman-users)))
 
-(define (subid-text)
+(define (podman-subid-text)
+  "Return the text of /etc/subuid and /etc/subgid: one range per account."
   (string-join
    (map (lambda (range)
           (format #f "~a:~a:~a" (car range) (cadr range) (caddr range)))
@@ -123,11 +164,15 @@ events_logger = \"file\"
    (file-entry "/etc/containers/containers.conf"
                (podman-containers-conf-text)
                #:mode #o644)
+   ;; Rootless Podman's id ranges.  root-owned and 0644 like shadow's own
+   ;; files: newuidmap and newgidmap refuse a /etc/subuid that another account
+   ;; could have written, and the two files are the same ranges because a
+   ;; container maps its uids and gids the same way.
    (file-entry "/etc/subuid"
-               (string-append (subid-text) "\n")
+               (string-append (podman-subid-text) "\n")
                #:mode #o644)
    (file-entry "/etc/subgid"
-               (string-append (subid-text) "\n")
+               (string-append (podman-subid-text) "\n")
                #:mode #o644)
    (file-entry "/etc/heks-vps/jobs/secrets-apply.scm"
                (secrets-apply-script)

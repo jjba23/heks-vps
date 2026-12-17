@@ -44,6 +44,7 @@
   #:use-module (heks-vps packages)
   #:use-module (heks-vps monitoring)
   #:use-module (heks-vps stores)
+  #:use-module (heks-vps containers)
   #:use-module (heks-vps install)
   #:use-module ((heks-vps runtime) #:prefix rt:)
   #:use-module ((heks-vps cli) #:prefix cli:)
@@ -1388,6 +1389,90 @@
 (define (containers-suite)
   (suite "Containers"
     #:concurrent? #f #:shuffle? #f
+    (test "The Subordinate Id Ranges Are Declared for Rootless Podman"
+      (let ((subuid (read-entry "/etc/subuid" (containers-entries)))
+            (subgid (read-entry "/etc/subgid" (containers-entries))))
+        (assert-equal #:expect "joe:100000:65536\nbyggsteg-runner:165536:65536\n"
+          #:got subuid
+          #:name "One range per account, from the plan's own text")
+        (assert-equal #:expect subuid #:got subgid
+          #:name "uids and gids are mapped the same way")
+        (for-each
+         (lambda (path)
+           (let ((entry (find (lambda (candidate)
+                                (and (eq? (entry-kind candidate) 'file)
+                                     (string=? (entry-path candidate) path)))
+                              (containers-entries))))
+             (assert-equal #:expect #o644 #:got (entry-mode entry)
+               #:name (format #f "~a is 0644" path))
+             (assert-equal #:expect "root" #:got (entry-owner entry)
+               #:name (format #f "~a is root's, as newuidmap requires" path))))
+         '("/etc/subuid" "/etc/subgid"))))
+    (test "Every Account That Runs Containers Has a Range"
+      (let* ((ranges (podman-user-ranges))
+             (api-users (map (lambda (entry)
+                               (string-drop (car entry)
+                                            (string-length "podman-api-")))
+                             (podman-api-service-scripts))))
+        (assert-equal #:expect api-users #:got (map car ranges)
+          #:name "The ranged accounts are the ones with a Podman API socket")
+        (for-each
+         (lambda (range)
+           (assert-true (>= (caddr range) 65536)
+             #:name (format #f "~a maps a whole 16-bit id space" (car range)))
+           (assert-true (> (cadr range) 60000)
+             #:name (format #f "~a's range is above the host's own ids"
+                            (car range))))
+         ranges)
+        (let loop ((rest (cdr ranges)) (seen (car ranges)))
+          (unless (null? rest)
+            (let ((start (cadr (car rest)))
+                  (seen-end (+ (cadr seen) (caddr seen))))
+              (assert-true (>= start seen-end)
+                #:name (format #f "~a starts after the range before it"
+                               (car (car rest))))
+              (loop (cdr rest) (car rest)))))))
+    (test "The Ranges Follow the Settings"
+      (let ((moved (parameterize ((set:podman-subuid-base 300000)
+                                  (set:podman-subuid-count 100000))
+                     (podman-subid-text))))
+        (assert-equal #:expect "joe:300000:100000\nbyggsteg-runner:400000:100000"
+          #:got moved
+          #:name "A host that moves the base or resizes the blocks says so in config.scm"))
+      (let ((renamed (parameterize ((set:admin-user "alice")
+                                    (set:runner-user "builder"))
+                       (podman-subid-text))))
+        (assert-equal #:expect "alice:100000:65536\nbuilder:165536:65536"
+          #:got renamed
+          #:name "and the accounts are the ones config.scm names")))
+    (test "A Range Podman Cannot Map Is Refused When Rendering"
+      (let ((too-small (catch #t
+                         (lambda ()
+                           (parameterize ((set:podman-subuid-count 1000))
+                             (podman-subid-text))
+                           #f)
+                         (lambda (key . args) args)))
+            (inside-host (catch #t
+                           (lambda ()
+                             (parameterize ((set:podman-subuid-base 2000))
+                               (podman-subid-text))
+                             #f)
+                           (lambda (key . args) args))))
+        (assert-true (if too-small #t #f)
+          #:name "A range smaller than the id space Podman maps is refused")
+        (assert-true (if inside-host #t #f)
+          #:name "A range inside the host's own ids is refused")))
+    (test "The Prune Jobs Follow the Configured Accounts"
+      (let ((prune (parameterize ((set:admin-user "alice")
+                                  (set:runner-user "builder"))
+                     (podman-prune-script)))
+            (caches (parameterize ((set:admin-user "alice")
+                                   (set:runner-user "builder"))
+                      (cache-clean-script))))
+        (assert-true (contains? prune "#:users '(\"alice\" \"builder\")")
+          #:name "Podman prune names the accounts this host creates")
+        (assert-true (contains? caches "#:users '(\"alice\" \"builder\" \"root\")")
+          #:name "Cache cleanup names them and root")))
     (test "Byggsteg Runs in a Podman Container"
       (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries)))
             (torikomi (read-entry "/etc/sv/torikomi-daemon/run" (services-entries))))
@@ -1395,8 +1480,10 @@
           #:name "The daemon runs in a container")
         (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
           #:name "The run script names the image")
-        (assert-true (contains? script "\"bin/art\" \"work\" \"-c\" \"conf/production.conf\"")
-          #:name "The container runs the production server command")
+        (assert-true (contains? script "BYGGSTEG_ENV=/etc/byggsteg/job-clone/byggsteg/trunk/env.scm")
+          #:name "The container loads the deployment's env.scm")
+        (assert-true (contains? script "BYGGSTEG_DB=/etc/byggsteg/job-clone/byggsteg/trunk/byggsteg.db")
+          #:name "And the deployment's byggsteg SQLite database")
         (assert-true (contains? script "BYGGSTEG_CONTAINER_RUNTIME=podman")
           #:name "Its builds still run in containers")
         (assert-equal #:expect #f
@@ -1410,19 +1497,21 @@
         (assert-equal #:expect #f
           #:got (contains? torikomi "run-app-daemon-container")
           #:name "and not in a container")))
-    (test "The Image Job Builds What the Daemons Run"
+    (test "The Image Job Pulls What the Daemons Run"
       (let* ((entries (jobs-entries))
-             (script (read-entry "/etc/heks-vps/jobs/build-app-images.scm" entries))
+             (script (read-entry "/etc/heks-vps/jobs/pull-app-images.scm" entries))
              (cron (read-entry "/etc/cron.d/heks-vps" entries)))
         (assert-true (contains? script "(heks-vps runtime)")
           #:name "The job script calls the runtime")
-        (assert-true (contains? script "build-app-images")
-          #:name "It builds the application images")
+        (assert-true (contains? script "pull-app-images")
+          #:name "It pulls the application images")
         (assert-true (contains? script "\"byggsteg\"")
-          #:name "Byggsteg's image is built")
-        (assert-true (contains? script "/etc/byggsteg/job-clone/byggsteg/trunk")
-          #:name "From its checkout")
-        (assert-true (contains? cron "/etc/heks-vps/jobs/build-app-images.scm")
+          #:name "Byggsteg's image is pulled")
+        (assert-true (contains? script "docker.io/jjba23/byggsteg:latest")
+          #:name "From its published registry reference")
+        (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
+          #:name "Into the local tag the daemon runs")
+        (assert-true (contains? cron "/etc/heks-vps/jobs/pull-app-images.scm")
           #:name "The job is in the cron")
         (assert-true (contains? cron "12 * * * *")
           #:name "Every hour, so a fresh install gets its image")))
@@ -1430,18 +1519,22 @@
       (assert-equal #:expect "localhost/heks-vps-byggsteg:latest"
         #:got (core:app-container-image "byggsteg")
         #:name "The image is local to the host and named after the project")
-      (assert-equal #:expect '("bin/art" "work" "-c" "conf/production.conf")
-        #:got (core:app-container-command "byggsteg")
-        #:name "The command is the one `maak production-server' runs")
+      (assert-equal #:expect "docker.io/jjba23/byggsteg:latest"
+        #:got (core:app-container-registry-image "byggsteg")
+        #:name "The image is pulled from its published self-contained release")
+      (assert-equal #:expect #f
+        #:got (core:app-container-registry-image "torikomi")
+        #:name "A project that publishes no image has none to pull")
       (assert-true
-        (if (member "podman" (core:app-container-packages "byggsteg")) #t #f)
-        #:name "The image carries the Podman client byggsteg builds with")
+        (if (member "BYGGSTEG_ENV=/etc/byggsteg/job-clone/byggsteg/trunk/env.scm"
+                    (core:app-container-environment "byggsteg"))
+            #t #f)
+        #:name "The daemon is told where the deployment's env.scm is")
       (assert-true
-        (if (member "glibc-locales" (core:app-container-packages "byggsteg")) #t #f)
-        #:name "And the locale the server refuses to start without")
-      (assert-equal #:expect '("bin/maak" "production-server")
-        #:got (core:app-container-command "torikomi")
-        #:name "A project without a recipe runs its maak server")
+        (if (member "BYGGSTEG_DB=/etc/byggsteg/job-clone/byggsteg/trunk/byggsteg.db"
+                    (core:app-container-environment "byggsteg"))
+            #t #f)
+        #:name "And where its SQLite database is")
       (assert-true (if (member "byggsteg-daemon" (set:containerized-apps)) #t #f)
         #:name "Byggsteg's daemon is containerized by default")
       (parameterize ((set:containerized-apps '()))

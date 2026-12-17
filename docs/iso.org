@@ -183,9 +183,9 @@ remote repository, which is what its later upgrades use.
 
 What still wants a network after the install is the network's own business:
 ~certbot-initial~ (non-fatal, it has always been), ~heks-vps upgrade~ and the
-weekly ~auto-upgrade~, and the first ~build-app-images~ run for a
-containerized daemon, whose ~guix time-machine~ fetches the application's
-channel.  A host that never gets a network installs and boots without them.
+weekly ~auto-upgrade~, and the first ~pull-app-images~ run for a containerized
+daemon, which fetches its published image from the registry.  A host that
+never gets a network installs and boots without them.
 
 * Which tree the ISO came from
 

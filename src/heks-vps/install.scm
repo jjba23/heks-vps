@@ -58,8 +58,11 @@
                               "/src/heks-vps/install.scm"))))
 
 (define (accounts-script)
+  ;; The subordinate id ranges travel with the accounts because the accounts
+  ;; are what makes shadow's `useradd' allocate a block of its own: the job
+  ;; writes the plan's /etc/subuid and /etc/subgid after the accounts exist.
   (call-script 'runtime "create-accounts"
-               (format #f "#:log-file ~s~%  #:admin-user ~s~%  #:runner-user ~s~%  #:backup-user ~s~%  #:clone-root ~s~%  #:checkout-directory ~s~%  #:gfs-marker-directory ~s~%  #:postgresql-data-directory ~s"
+               (format #f "#:log-file ~s~%  #:admin-user ~s~%  #:runner-user ~s~%  #:backup-user ~s~%  #:clone-root ~s~%  #:checkout-directory ~s~%  #:gfs-marker-directory ~s~%  #:postgresql-data-directory ~s~%  #:subid-text ~s"
                        (service-log-file 'create-accounts)
                        (set:admin-user)
                        (set:runner-user)
@@ -67,7 +70,8 @@
                        (set:clone-root)
                        (set:checkout-directory)
                        (set:gfs-marker-directory)
-                       (set:postgresql-data-directory))))
+                       (set:postgresql-data-directory)
+                       (string-append (podman-subid-text) "\n"))))
 
 (define (install-tools-script)
   "Return the job script that installs the collection's own tools.

@@ -55,23 +55,23 @@
 (define (app-daemon-container-run-script name project)
   "Return the run script of a daemon that runs in its project's image.
 
-The script names the image, the command the image runs (relative to its Guix
-profile) and what the container mounts: the clone root, so a job container the
-daemon starts can be handed a path under it, and the state directory, which
-holds the env file and the home the daemon writes its auto-compiled files to.
-The socket of the account's Podman API service is mounted by the runtime,
-which is the only place that knows the account's uid."
+The script names the image the pull job has loaded and what the container
+mounts: the checkout (whose env.scm and SQLite database the daemon loads), the
+clone root and the state root /etc/byggsteg so the clones, artifacts and
+Artanis' prv/ directory survive a replaced container, and the state directory
+byggsteg's image state lives in.  The socket of the account's Podman API
+service is mounted by the runtime, which is the only place that knows the
+account's uid."
   (call-script
    'runtime "run-app-daemon-container"
-   (format #f "#:log-file ~s~%  #:name ~s~%  #:image ~s~%  #:command '~s~%  #:directory ~s~%  #:user ~s~%  #:state-directory ~s~%  #:mounts '~s~%  #:extra-env '~s"
+   (format #f "#:log-file ~s~%  #:name ~s~%  #:image ~s~%  #:directory ~s~%  #:user ~s~%  #:state-directory ~s~%  #:mounts '~s~%  #:extra-env '~s"
            (service-log-file name)
            name
            (core:app-container-image project)
-           (core:app-container-command project)
            (join-path (set:clone-root) project "trunk")
            (set:admin-user)
            (container-state-directory project)
-           (list (set:clone-root))
+           (list (set:clone-root) "/etc/byggsteg")
            (core:app-container-environment project))))
 
 (define (app-daemon-run-script name project extra-env)

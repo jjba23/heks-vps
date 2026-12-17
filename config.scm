@@ -129,14 +129,22 @@
 (enable-dev-toolchain? #t)
 
 ;; Application daemons that run in a Podman container.  Byggsteg is the first:
-;; its dependencies are a whole development environment, and in an image they
-;; are a copy its container carries instead of store paths the host has to keep
-;; alive.  The image is built by `/etc/heks-vps/jobs/build-app-images.scm' from
-;; the project's own manifest.scm and channels.scm; its checkout stays
-;; bind-mounted, so an upgrade to the checkout is live without a rebuild.
-;; Removing a daemon from this list puts it back on `maak production-server'
-;; in its checkout.
+;; its dependencies are a whole development environment, and its image is
+;; self-contained -- the release and its closure in one image, built and
+;; published by byggsteg's own `maak container-image' and `maak container-push'.
+;; `/etc/heks-vps/jobs/pull-app-images.scm' pulls that image into the admin
+;; account's Podman storage; the checkout stays bind-mounted, so of the
+;; deployment only env.scm and byggsteg.db live there.  Removing a daemon from
+;; this list puts it back on `maak production-server' in its checkout.
 (containerized-apps '("byggsteg-daemon"))
+
+;; Rootless Podman's /etc/subuid and /etc/subgid: one block of
+;; `podman-subuid-count' ids per container account (the admin login and the
+;; build runner), starting at `podman-subuid-base', so the ranges are laid out
+;; by the plan and never overlap.  These are the defaults: a host that moves
+;; them after containers exist runs `podman system migrate' in each account.
+(podman-subuid-base 100000)
+(podman-subuid-count 65536)
 
 ;; Package stores.  Nix comes from Void's repository - with its runit
 ;; service, its nixbld accounts and the store directories the package's
@@ -145,9 +153,11 @@
 ;; installation (pinned by version and digest); the ISO build carries that
 ;; archive on the medium and the provisioner copies it into the new system,
 ;; so a machine installed from the medium gets both stores without the
-;; network.  Set either to #f to keep the host XBPS-only.
+;; network.  Set either to #f to keep the host XBPS-only.  Guix is off here:
+;; the containerised daemon's image is pulled from the registry, so nothing on
+;; this server builds with it.
 (enable-nix? #t)
-(enable-guix? #t)
+(enable-guix? #f)
 
 ;; Every domain that gets a vhost and a Let's Encrypt certificate.  A
 ;; `:www' suffix adds the `www.' alias to the certificate and redirects
