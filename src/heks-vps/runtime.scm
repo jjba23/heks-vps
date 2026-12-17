@@ -69,6 +69,8 @@
             run-node-exporter-service
             run-app-daemon
             run-app-daemon-container
+            migrate-app-container
+            migrate-app-daemons
             pull-app-images
             run-supervised-service
             prepare-owned-directories
@@ -962,6 +964,97 @@ times."
          (run-command (argv (list "podman" "image" "exists" image))))))
     (lambda args 1)))
 
+(define* (app-container-migration-podman-argv name project image
+                                              #:key
+                                              (arguments '("migrate")))
+  "Return the rootless `podman run' argv that applies PROJECT's migrations.
+
+The one-shot container is the image the daemon is about to run, started with
+its own entrypoint and ARGUMENTS, carrying the state mounts the daemon's
+container carries so the database it migrates is the one the daemon opens.
+`--rm' leaves no container behind and `--userns=keep-id' keeps the database
+USER's own file inside the container as it is outside."
+  (append (podman-run-options (format #f "heks-vps-~a-migrate" name)
+                              #:userns? #t)
+          (list "--tmpfs" "/tmp:rw,mode=1777")
+          (append-map (lambda (mount) (list "--volume" mount))
+                      (map (lambda (mount)
+                             (format #f "~a:~a" (car mount) (cdr mount)))
+                           (app-container-mounts project)))
+          (list "--volume" "/etc/passwd:/etc/passwd:ro"
+                "--volume" "/etc/group:/etc/group:ro")
+          (list image)
+          arguments))
+
+(define* (migrate-app-container #:key
+                                name
+                                project
+                                (user "joe")
+                                (log-file #f)
+                                (arguments '("migrate")))
+  "Apply PROJECT's SQL migrations with its container image, as USER.
+
+Returns 0 when the migrations ran and when the image has not been pulled yet
+(the daemon's run script waits for it, and the next pass migrates what
+arrived), and 1 when the migration failed."
+  (run-job
+   log-file
+   (lambda ()
+     (let ((image (app-container-image project)))
+       (if (not (zero? (podman-image-exists user image)))
+           (begin
+             (format #t "~a: image ~a is not loaded yet; nothing to migrate~%"
+                     name image)
+             0)
+           (let ((status
+                  (catch #t
+                    (lambda ()
+                      (podman-as-user
+                       user
+                       (lambda (argv)
+                         (run-command
+                          (argv (app-container-migration-podman-argv
+                                 name project image #:arguments arguments))))))
+                    (lambda (key . args)
+                      (format (current-error-port)
+                              "~a: migration could not run: ~a ~s~%"
+                              name key args)
+                      1))))
+             (if (zero? status)
+                 (begin
+                   (format #t "~a: migrations are up to date~%" name)
+                   0)
+                 (begin
+                   (format (current-error-port)
+                           "~a: migration failed (exit ~a)~%" name status)
+                   1))))))))
+
+(define* (migrate-app-daemons #:key
+                              (log-file "/var/log/heks-vps/migrate-app-daemons.log")
+                              (apps '())
+                              (user "joe"))
+  "Apply the SQL migrations of containerized APPS, each a (DAEMON PROJECT) pair.
+
+Returns 0 when every migration ran and 1 when one failed."
+  (run-job
+   log-file
+   (lambda ()
+     (if (every zero?
+                (map (lambda (app)
+                       (let* ((name (car app))
+                              (project (cadr app))
+                              (arguments (app-container-migration-arguments
+                                          project)))
+                         (if (pair? arguments)
+                             (migrate-app-container #:name name
+                                                    #:project project
+                                                    #:user user
+                                                    #:arguments arguments)
+                             0)))
+                     apps))
+         0
+         1))))
+
 (define* (pull-app-image #:key name source image user)
   "Pull SOURCE into USER's rootless Podman storage as local tag IMAGE.
 
@@ -1680,8 +1773,37 @@ elogind unsupervised.  Returns 0."
 
 (define* (restart-app-daemons #:key
                               (log-file "/var/log/heks-vps/restart-app-daemons.log")
-                              (daemons (app-daemon-names)))
-  (restart-services #:log-file log-file #:services daemons))
+                              (daemons (app-daemon-names))
+                              (migrations '())
+                              (user "joe"))
+  "Restart the application daemons, after applying their images' migrations.
+
+MIGRATIONS names the (DAEMON PROJECT) pairs whose container image applies SQL
+migrations before the daemon serves.  A daemon whose migration failed is not
+restarted: the old container keeps serving rather than starting code the
+database cannot serve, and the job answers 1."
+  (run-job
+   log-file
+   (lambda ()
+     (let* ((failed
+             (filter-map
+              (lambda (app)
+                (let* ((name (car app))
+                       (project (cadr app))
+                       (arguments (app-container-migration-arguments project)))
+                  (and (pair? arguments)
+                       (not (zero? (migrate-app-container
+                                    #:name name
+                                    #:project project
+                                    #:user user
+                                    #:arguments arguments)))
+                       name)))
+              migrations))
+            (restartable (filter (lambda (service)
+                                   (not (member service failed)))
+                                 daemons)))
+       (restart-services #:log-file #f #:services restartable)
+       (if (null? failed) 0 1)))))
 
 (define (git-in directory . arguments)
   "Return (values STATUS OUTPUT) of git ARGUMENTS run in DIRECTORY."

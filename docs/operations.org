@@ -209,7 +209,8 @@ on a host that does not carry the store.
 enabled, the upstream images of Prometheus, Loki, Grafana, Tempo and Alloy
 (see [[file:monitoring.org][monitoring]]) into the admin account's Podman
 storage.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
-(restarting every application daemon), the backup and prune jobs, the radio
+(restarting every application daemon, after applying its image's migrations
+with ~migrate-app-daemons~), the backup and prune jobs, the radio
 health check every five minutes and the radio scan daily at 04:20, and
 ~auto-upgrade.scm~ on Monday at 00:00.
 
@@ -564,6 +565,22 @@ A containerized daemon's run script is ~run-app-daemon-container~:
   Until the image exists (a fresh install, before the first cron run), the
   daemon logs what it is waiting for once a minute and retries - a runit
   service that exits would be restarted every second.
+
+A release can bring a schema its new code reads, so the image applies its own
+migrations before the daemon is restarted with it.  ~core:app-container-migrations~
+names the images that ship a ~migrate~ entry point (~byggsteg~, ~wikimusic~ and
+~lucidplan~, each ~migrate --lock-timeout 30~: the wait lets the migration take
+the write lock while the running daemon still writes).  ~restart-app-daemons~
+migrates each of them first with a one-shot container of the same image and the
+same state mount, as the admin account and ~--userns=keep-id~, and only then
+restarts the daemon; a migration that fails leaves the old container serving
+and makes the job exit 1 rather than starting code the database cannot serve.
+~migrate-app-daemons~ is the same step on its own, so an operator can apply
+pending migrations without a restart:
+
+#+begin_src sh
+/etc/heks-vps/jobs/migrate-app-daemons.scm
+#+end_src
 
 The Byggsteg environment sets ~BYGGSTEG_CONTAINER_RUNTIME=podman~,
 ~BYGGSTEG_CONTAINER_USER=byggsteg-runner~, ~CARGO_INCREMENTAL=0~,

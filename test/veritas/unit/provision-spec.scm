@@ -694,6 +694,85 @@ BODY is extra shell text run after the argv is recorded."
                   #:got (rt:service-restart-argv "postgresql" #:running? #f)
                   #:name "A stopped cluster is started, not signalled"))))
           (lambda () (remove-directory-tree base)))))
+    (test "A Daemon Is Migrated Before It Is Restarted"
+      ;; The schema a release's image expects is applied with that image before
+      ;; the daemon starts using it; a migration that fails leaves the old
+      ;; container serving instead of starting code the database cannot serve.
+      (let* ((base (make-temporary-directory "heks-vps-provision-migrate"))
+             (bin (string-append base "/bin"))
+             (log (string-append base "/calls.log")))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p bin)
+            (core:write-file-atomic log "")
+            (write-stub! bin "chpst"
+                         "case \"$*\" in\n  *\" podman image exists \"*) exit 0 ;;\n  *) exit 0 ;;\nesac\n")
+            (write-stub! bin "sv" "")
+            (let* ((status (with-live-environment
+                             bin log
+                             (lambda ()
+                               (rt:restart-app-daemons
+                                #:log-file (string-append base "/restart.log")
+                                #:daemons '("wikimusic-daemon")
+                                #:migrations '(("wikimusic-daemon" "wikimusic"))
+                                #:user "joe"))))
+                   (calls (read-text log)))
+              (assert-equal #:expect 0 #:got status
+                #:name "the migrate-then-restart job succeeds")
+              (assert-true (contains? calls "podman run")
+                #:name "the image's entrypoint runs")
+              (assert-true (contains? calls "--userns=keep-id")
+                #:name "as the admin account's own files")
+              (assert-true (contains? calls "/etc/wikimusic:/etc/wikimusic")
+                #:name "with the state directory mounted where the image reads it")
+              (assert-true
+               (contains? calls "localhost/heks-vps-wikimusic:latest migrate --lock-timeout 30")
+               #:name "applying the migrations of the image about to run")
+              (let ((migrate-at (string-contains calls "podman run"))
+                    (restart-at (string-contains calls
+                                                 "sv -w 30 restart wikimusic-daemon")))
+                (assert-true (if (and migrate-at restart-at
+                                       (< migrate-at restart-at)) #t #f)
+                  #:name "before the daemon is restarted")))
+            ;; The migration fails: the old container keeps serving.
+            (core:write-file-atomic log "")
+            (write-stub! bin "chpst"
+                         "case \"$*\" in\n  *\" podman run \"*) exit 1 ;;\n  *) exit 0 ;;\nesac\n")
+            (let* ((failed (with-live-environment
+                             bin log
+                             (lambda ()
+                               (rt:restart-app-daemons
+                                #:log-file (string-append base "/restart-fail.log")
+                                #:daemons '("wikimusic-daemon")
+                                #:migrations '(("wikimusic-daemon" "wikimusic"))
+                                #:user "joe"))))
+                   (fail-calls (read-text log)))
+              (assert-equal #:expect 1 #:got failed
+                #:name "a failed migration is reported by the job")
+              (assert-equal #:expect #f
+                #:got (contains? fail-calls "sv -w 30 restart wikimusic-daemon")
+                #:name "and the daemon is not restarted into a schema that is not there"))
+            ;; The image has not been pulled yet: nothing to migrate, and the
+            ;; daemon's run script waits for the image as it always did.
+            (core:write-file-atomic log "")
+            (write-stub! bin "chpst"
+                         "case \"$*\" in\n  *\" podman image exists \"*) exit 1 ;;\n  *) exit 0 ;;\nesac\n")
+            (let* ((waiting (with-live-environment
+                              bin log
+                              (lambda ()
+                                (rt:restart-app-daemons
+                                 #:log-file (string-append base "/restart-wait.log")
+                                 #:daemons '("wikimusic-daemon")
+                                 #:migrations '(("wikimusic-daemon" "wikimusic"))
+                                 #:user "joe"))))
+                   (wait-calls (read-text log)))
+              (assert-equal #:expect 0 #:got waiting
+                #:name "a host whose image is not pulled yet still restarts")
+              (assert-equal #:expect #f
+                #:got (contains? wait-calls "podman run")
+                #:name "and runs no migration against an image that is not there")))
+          (lambda () (remove-directory-tree base)))))
     (test "Guix's Builders Are Members of guixbuild and Not Only Its Primaries"
       ;; Guix's daemon reads the group's member list (`gr_mem') and answers
       ;; the first build it is asked for with `the build users group

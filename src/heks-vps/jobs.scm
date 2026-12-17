@@ -36,6 +36,8 @@
             restart-apps-script
             auto-upgrade-script
             containerized-app-specs
+            migration-app-specs
+            migrate-apps-script
             pull-app-images-script
             jobs-entries))
 
@@ -187,15 +189,43 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                        (set:storage-remote-root)
                        (set:gfs-marker-directory))))
 
+;; The migration step of each containerized daemon whose image carries one,
+;; as (DAEMON PROJECT) pairs.  A daemon in `disabled-app-daemons' is not
+;; migrated, and one that is not in `containerized-apps' runs from its
+;; checkout and applies no container migrations.
+(define (migration-app-specs)
+  "Return the (DAEMON PROJECT) pairs whose images apply SQL migrations."
+  (filter-map
+   (lambda (daemon)
+     (let ((name (car daemon))
+           (project (cadr daemon)))
+       (and (member name (set:containerized-apps))
+            (pair? (core:app-container-migration-arguments project))
+            (list name project))))
+   (core:enabled-app-daemons (set:disabled-app-daemons))))
+
+(define (migrate-apps-script)
+  "Return the job script that applies the containerized daemons' migrations."
+  (call-script 'runtime "migrate-app-daemons"
+               (format #f "#:log-file ~s~%  #:apps '~s~%  #:user ~s"
+                       (service-log-file 'migrate-app-daemons)
+                       (migration-app-specs)
+                       (set:admin-user))))
+
 (define (restart-apps-script)
   ;; The daemons this host runs, which is `core:app-daemons' minus the ones in
   ;; `disabled-app-daemons': restarting a service that is not in the plan is a
-  ;; line in the log about a directory that does not exist.
+  ;; line in the log about a directory that does not exist.  The migrations of
+  ;; the images they run are applied first: a release can bring a schema its
+  ;; new code reads, and the new code must not start before the database has
+  ;; it.
   (call-script 'runtime "restart-app-daemons"
-               (format #f "#:log-file ~s~%  #:daemons '~s"
+               (format #f "#:log-file ~s~%  #:daemons '~s~%  #:migrations '~s~%  #:user ~s"
                        (service-log-file 'restart-app-daemons)
                        (map car (core:enabled-app-daemons
-                                 (set:disabled-app-daemons))))))
+                                 (set:disabled-app-daemons)))
+                       (migration-app-specs)
+                       (set:admin-user))))
 
 ;; Each entry is (name project source image): what the image of a
 ;; containerized daemon is pulled from.  A daemon in `containerized-apps'
@@ -261,6 +291,9 @@ fills the admin account's rootless Podman storage for both."
                         #:mode #o755)
             (file-entry (job-script-path 'restart-app-daemons)
                         (restart-apps-script)
+                        #:mode #o755)
+            (file-entry (job-script-path 'migrate-app-daemons)
+                        (migrate-apps-script)
                         #:mode #o755)
             (file-entry (job-script-path 'auto-upgrade)
                         (auto-upgrade-script)
