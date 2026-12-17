@@ -72,6 +72,8 @@
             app-daemon-names
             app-containers
             app-container-registry-image
+            app-container-mounts
+            app-container-state-mounts
             app-container-image
             app-container-environment
             default-podman-users
@@ -473,13 +475,49 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 ;; with the pinned profile inside it), so the host needs neither Guix nor the
 ;; project's manifest to run it: a job pulls the release into the admin
 ;; account's Podman storage under the local tag `app-container-image' names.
+;;
+;; Byggsteg publishes to Docker Hub (`maak container-push'), wikimusic to
+;; GitHub Packages (its own `container-registry', published by its container
+;; workflow), and lucidplan and torikomi follow byggsteg's namespace.  A
+;; project that publishes nowhere has no entry here and its daemon runs from
+;; its checkout.
 (define app-containers
-  '(("byggsteg" "docker.io/jjba23/byggsteg:latest")))
+  '(("byggsteg" "docker.io/jjba23/byggsteg:latest")
+    ("wikimusic" "ghcr.io/jjba23/wikimusic:latest")
+    ("lucidplan" "docker.io/jjba23/lucidplan:latest")
+    ("torikomi" "docker.io/jjba23/torikomi:latest")))
 
 (define (app-container-registry-image project)
   "Return the registry reference a containerized PROJECT's image is pulled from."
   (let ((entry (assoc project app-containers)))
     (and entry (cadr entry))))
+
+;; Where a containerized project's image reads the state that stays on the
+;; host, as (HOST . CONTAINER) pairs: HOST is a host path, or "." for the
+;; project's checkout, and CONTAINER is the path inside the image.
+;;
+;; The images are self-contained and each looks for its state where its own
+;; entrypoint says.  Byggsteg's reads /etc/byggsteg - which is also where this
+;; host keeps the clone root, so that one mount carries the clones, the
+;; artifacts and Artanis' prv/ directory as well.  wikimusic's image links
+;; env.scm, wikimusic.db and the upload directory from /etc/wikimusic into
+;; /app, and the Artanis applications keep those files in their checkout: so
+;; the checkout is what that mount points at.  lucidplan and torikomi follow
+;; the same convention - their env.scm and (for lucidplan) SQLite database are
+;; in the checkout too, torikomi keeps no database at all.
+(define app-container-state-mounts
+  '(("byggsteg" ("/etc/byggsteg" . "/etc/byggsteg"))
+    ("wikimusic" ("." . "/etc/wikimusic"))
+    ("lucidplan" ("." . "/etc/lucidplan"))
+    ("torikomi" ("." . "/etc/torikomi"))))
+
+(define (app-container-mounts project)
+  "Return the (HOST . CONTAINER) state mounts of containerized PROJECT.
+
+\".\" as the host is the project's checkout, which the caller resolves: only
+it knows the clone root."
+  (let ((entry (assoc project app-container-state-mounts)))
+    (if entry (cdr entry) '())))
 
 (define (app-container-image project)
   "Return the image tag of a containerized PROJECT, local to this host."

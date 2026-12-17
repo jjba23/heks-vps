@@ -244,28 +244,48 @@ Seven application runit services run from the checkouts under
 ~symbanta-api-daemon~, ~wikimusic-daemon~, ~pingwing-daemon~,
 ~ggg-daemon~.
 
-A daemon named in ~containerized-apps~ (Byggsteg by default) runs in a Podman
-container instead of as ~maak production-server~ in the checkout; the others
-run the command directly.  A containerized daemon's image is the project's own
-published, self-contained release: for Byggsteg an image built by
-~maak container-image~ and sent to the registry by ~maak container-push~, with
-the release and the closure of its pinned profile inside it, so this server
-needs neither Guix nor the project's manifest.  The project keeps ~env.scm~
-and its SQLite database in its checkout; their paths travel into the container
-as ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~.
+A daemon named in ~containerized-apps~ runs in a Podman container instead of as
+~maak production-server~ in the checkout; the others (~symbanta-api-daemon~,
+~pingwing-daemon~, ~ggg-daemon~ today) run the command directly.  By default
+the four containerized daemons are ~byggsteg-daemon~, ~wikimusic-daemon~,
+~lucidplan-daemon~ and ~torikomi-daemon~.
+
+A containerized daemon's image is the project's own published, self-contained
+release, so this server needs neither Guix nor the project's manifest to run
+it: Byggsteg's is built by ~maak container-image~ and sent to
+~docker.io/jjba23/byggsteg~ by ~maak container-push~, wikimusic's to
+~ghcr.io/jjba23/wikimusic~ by its container workflow, and lucidplan and
+torikomi follow byggsteg's namespace.  A project that publishes nowhere has no
+entry in ~core:app-containers~ and its daemon keeps running from its checkout;
+a daemon whose image is not in the registry yet waits for it, logging what it
+is waiting for once a minute, until ~pull-app-images~ has fetched it.  A
+registry that wants a login (a private GitHub package, say) is logged into
+once as the admin account: ~podman login ghcr.io~.
+
+Where the state lives is the image's own business: Byggsteg's reads
+/etc/byggsteg (and this host's ~/etc/byggsteg~ is its state root, with the
+clone root at ~/etc/byggsteg/job-clone~ inside it), so the project's ~env.scm~
+and ~byggsteg.db~ travel into the container as ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~.
+The Artanis applications keep ~env.scm~ (and wikimusic's and lucidplan's
+SQLite database, and wikimusic's upload directory) in their checkout, and
+their images read them at ~/etc/<project>~ - wikimusic's image links
+~/etc/wikimusic/env.scm~, ~wikimusic.db~ and ~upload~ into ~/app~ - so the
+run script mounts the checkout there.
 
 A containerized daemon's run script is ~run-app-daemon-container~:
 
 - the image is ~localhost/heks-vps-<project>:latest~, pulled by
   ~/etc/heks-vps/jobs/pull-app-images.scm~ (cron ~/etc/cron.d/heks-vps~, hourly
   at minute 12) from the registry reference ~core:app-container-registry-image~
-  names -- ~docker.io/jjba23/byggsteg:latest~ for Byggsteg -- into the admin
-  account's rootless storage;
-- the checkout is bind-mounted at the path it has on the host: the daemon's
-  SQLite database and ~env.scm~ stay there (the container is told where with
-  ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~), and ~/etc/byggsteg~ itself is mounted so
-  the clone root, the artifacts and Artanis' ~prv~ directory survive a
-  replaced container;
+  names -- ~docker.io/jjba23/byggsteg:latest~, ~ghcr.io/jjba23/wikimusic:latest~,
+  ~docker.io/jjba23/lucidplan:latest~, ~docker.io/jjba23/torikomi:latest~ --
+  into the admin account's rootless storage;
+- the checkout is bind-mounted at the path it has on the host, so a ~git pull~
+  and a database write are live without replacing the container, and so is the
+  clone root; the project's own state mount follows from
+  ~core:app-container-mounts~: ~/etc/byggsteg~ for Byggsteg (the clones, the
+  artifacts and Artanis' ~prv~ directory survive a replaced container), and the
+  checkout at ~/etc/<project>~ for the Artanis applications;
 - the container runs rootless as the admin account (~--userns=keep-id~), shares
   the host's network (~--network=host~), so it listens on the same loopback
   port nginx proxies to, and it is that account's uid inside as outside;

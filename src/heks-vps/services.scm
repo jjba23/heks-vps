@@ -56,23 +56,31 @@
   "Return the run script of a daemon that runs in its project's image.
 
 The script names the image the pull job has loaded and what the container
-mounts: the checkout (whose env.scm and SQLite database the daemon loads), the
-clone root and the state root /etc/byggsteg so the clones, artifacts and
-Artanis' prv/ directory survive a replaced container, and the state directory
-byggsteg's image state lives in.  The socket of the account's Podman API
-service is mounted by the runtime, which is the only place that knows the
-account's uid."
-  (call-script
-   'runtime "run-app-daemon-container"
-   (format #f "#:log-file ~s~%  #:name ~s~%  #:image ~s~%  #:directory ~s~%  #:user ~s~%  #:state-directory ~s~%  #:mounts '~s~%  #:extra-env '~s"
-           (service-log-file name)
-           name
-           (core:app-container-image project)
-           (join-path (set:clone-root) project "trunk")
-           (set:admin-user)
-           (container-state-directory project)
-           (list (set:clone-root) "/etc/byggsteg")
-           (core:app-container-environment project))))
+mounts: the checkout, whose env.scm and SQLite database the daemon loads, the
+clone root, so the clones, artifacts and Artanis' prv/ directory survive a
+replaced container, and the state mounts the project's own image reads
+(`core:app-container-mounts') - /etc/byggsteg for byggsteg, the checkout at
+/etc/<project> for the Artanis applications.  A state mount whose host side is
+\".\" is the checkout, whose path only this script knows.  The socket of the
+account's Podman API service is mounted by the runtime, which is the only place
+that knows the account's uid."
+  (let ((checkout (join-path (set:clone-root) project "trunk")))
+    (call-script
+     'runtime "run-app-daemon-container"
+     (format #f "#:log-file ~s~%  #:name ~s~%  #:image ~s~%  #:directory ~s~%  #:user ~s~%  #:state-directory ~s~%  #:mounts '~s~%  #:extra-env '~s"
+             (service-log-file name)
+             name
+             (core:app-container-image project)
+             checkout
+             (set:admin-user)
+             (container-state-directory project)
+             (append (list (set:clone-root))
+                     (map (lambda (mount)
+                            (if (string=? (car mount) ".")
+                                (string-append checkout ":" (cdr mount))
+                                (string-append (car mount) ":" (cdr mount))))
+                          (core:app-container-mounts project)))
+             (core:app-container-environment project)))))
 
 (define (app-daemon-run-script name project extra-env)
   (if (containerized-daemon? name)

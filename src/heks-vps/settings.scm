@@ -277,7 +277,9 @@
 ;; one that carries a whole development environment and a container runtime of
 ;; its own: run in a container, its dependencies are an image rather than
 ;; paths in `/gnu/store' that a garbage collection has to keep.
-(define containerized-apps (make-parameter '("byggsteg-daemon")))
+(define containerized-apps
+  (make-parameter '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
+                    "torikomi-daemon")))
 
 ;; The subordinate UID and GID ranges rootless Podman maps a container's ids
 ;; into: /etc/subuid and /etc/subgid, one range per account that runs

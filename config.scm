@@ -136,7 +136,8 @@
 ;; account's Podman storage; the checkout stays bind-mounted, so of the
 ;; deployment only env.scm and byggsteg.db live there.  Removing a daemon from
 ;; this list puts it back on `maak production-server' in its checkout.
-(containerized-apps '("byggsteg-daemon"))
+(containerized-apps '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
+                       "torikomi-daemon"))
 
 ;; Rootless Podman's /etc/subuid and /etc/subgid: one block of
 ;; `podman-subuid-count' ids per container account (the admin login and the

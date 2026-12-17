@@ -1475,7 +1475,7 @@
           #:name "Cache cleanup names them and root")))
     (test "Byggsteg Runs in a Podman Container"
       (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries)))
-            (torikomi (read-entry "/etc/sv/torikomi-daemon/run" (services-entries))))
+            (pingwing (read-entry "/etc/sv/pingwing-daemon/run" (services-entries))))
         (assert-true (contains? script "run-app-daemon-container")
           #:name "The daemon runs in a container")
         (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
@@ -1492,11 +1492,41 @@
         (assert-true (contains? script
                                 (format #f "#:user ~s" (set:admin-user)))
           #:name "The container is the admin account's")
-        (assert-true (contains? torikomi "run-app-daemon ")
+        (assert-true (contains? script "/etc/byggsteg:/etc/byggsteg")
+          #:name "The deployment's state root is mounted where its image reads it")
+        (assert-true (contains? pingwing "run-app-daemon ")
           #:name "A daemon that is not containerized still runs from its checkout")
         (assert-equal #:expect #f
-          #:got (contains? torikomi "run-app-daemon-container")
+          #:got (contains? pingwing "run-app-daemon-container")
           #:name "and not in a container")))
+    (test "The Artanis Daemons Run From Their Published Images"
+      (let ((wikimusic (read-entry "/etc/sv/wikimusic-daemon/run" (services-entries)))
+            (lucidplan (read-entry "/etc/sv/lucidplan-daemon/run" (services-entries)))
+            (torikomi (read-entry "/etc/sv/torikomi-daemon/run" (services-entries))))
+        (assert-true (contains? wikimusic "run-app-daemon-container")
+          #:name "wikimusic runs in its image")
+        (assert-true (contains? wikimusic "localhost/heks-vps-wikimusic:latest")
+          #:name "under the local tag the pull job fills")
+        (assert-true
+         (contains? wikimusic
+                    "/etc/byggsteg/job-clone/wikimusic/trunk:/etc/wikimusic")
+         #:name "with its checkout mounted where its image links env.scm and the database from")
+        (assert-equal #:expect #f
+          #:got (contains? wikimusic "BYGGSTEG_")
+          #:name "and none of byggsteg's environment")
+        (for-each
+         (lambda (entry)
+           (let ((project (car entry))
+                 (script (cdr entry)))
+             (assert-true (contains? script "run-app-daemon-container")
+               #:name (format #f "~a runs in its image" project))
+             (assert-true
+              (contains? script
+                         (format #f "/etc/byggsteg/job-clone/~a/trunk:/etc/~a"
+                                 project project))
+              #:name (format #f "~a's checkout is mounted at /etc/~a, where its image reads its state"
+                             project project))))
+         (list (cons "lucidplan" lucidplan) (cons "torikomi" torikomi)))))
     (test "The Image Job Pulls What the Daemons Run"
       (let* ((entries (jobs-entries))
              (script (read-entry "/etc/heks-vps/jobs/pull-app-images.scm" entries))
@@ -1511,6 +1541,19 @@
           #:name "From its published registry reference")
         (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
           #:name "Into the local tag the daemon runs")
+        (for-each
+         (lambda (entry)
+           (let ((project (car entry))
+                 (source (cdr entry)))
+             (assert-true (contains? script source)
+               #:name (format #f "~a's published image is pulled from ~a"
+                              project source))
+             (assert-true
+              (contains? script (format #f "localhost/heks-vps-~a:latest" project))
+              #:name (format #f "into the local tag ~a's daemon runs" project))))
+         '(("wikimusic" . "ghcr.io/jjba23/wikimusic:latest")
+           ("lucidplan" . "docker.io/jjba23/lucidplan:latest")
+           ("torikomi" . "docker.io/jjba23/torikomi:latest")))
         (assert-true (contains? cron "/etc/heks-vps/jobs/pull-app-images.scm")
           #:name "The job is in the cron")
         (assert-true (contains? cron "12 * * * *")
@@ -1522,9 +1565,27 @@
       (assert-equal #:expect "docker.io/jjba23/byggsteg:latest"
         #:got (core:app-container-registry-image "byggsteg")
         #:name "The image is pulled from its published self-contained release")
-      (assert-equal #:expect #f
+      (assert-equal #:expect "ghcr.io/jjba23/wikimusic:latest"
+        #:got (core:app-container-registry-image "wikimusic")
+        #:name "wikimusic is pulled from the registry its own build publishes to")
+      (assert-equal #:expect "docker.io/jjba23/lucidplan:latest"
+        #:got (core:app-container-registry-image "lucidplan")
+        #:name "lucidplan from byggsteg's namespace")
+      (assert-equal #:expect "docker.io/jjba23/torikomi:latest"
         #:got (core:app-container-registry-image "torikomi")
+        #:name "and torikomi from it too")
+      (assert-equal #:expect #f
+        #:got (core:app-container-registry-image "pingwing")
         #:name "A project that publishes no image has none to pull")
+      (assert-equal #:expect '(("/etc/byggsteg" . "/etc/byggsteg"))
+        #:got (core:app-container-mounts "byggsteg")
+        #:name "byggsteg mounts its deployment state at /etc/byggsteg")
+      (assert-equal #:expect '(("." . "/etc/wikimusic"))
+        #:got (core:app-container-mounts "wikimusic")
+        #:name "wikimusic mounts its checkout where its image links its state from")
+      (assert-equal #:expect '()
+        #:got (core:app-container-mounts "pingwing")
+        #:name "A project with no image has no state to mount")
       (assert-true
         (if (member "BYGGSTEG_ENV=/etc/byggsteg/job-clone/byggsteg/trunk/env.scm"
                     (core:app-container-environment "byggsteg"))
@@ -1535,8 +1596,12 @@
                     (core:app-container-environment "byggsteg"))
             #t #f)
         #:name "And where its SQLite database is")
-      (assert-true (if (member "byggsteg-daemon" (set:containerized-apps)) #t #f)
-        #:name "Byggsteg's daemon is containerized by default")
+      (for-each
+       (lambda (name)
+         (assert-true (if (member name (set:containerized-apps)) #t #f)
+           #:name (format #f "~a is containerized by default" name)))
+       '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
+         "torikomi-daemon"))
       (parameterize ((set:containerized-apps '()))
         (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries))))
           (assert-equal #:expect #f

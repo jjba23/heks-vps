@@ -778,8 +778,15 @@ times."
                                      entry)))
                          (env-list extra-env))
                         (append-map
-                         (lambda (path)
-                           (list "--volume" (format #f "~a:~a" path path)))
+                         (lambda (mount)
+                           (list "--volume"
+                                 (if (string-contains mount ":")
+                                     ;; HOST:CONTAINER - the images of the
+                                     ;; Artanis applications read their state at
+                                     ;; /etc/<project> rather than at the
+                                     ;; checkout's own path.
+                                     mount
+                                     (format #f "~a:~a" mount mount))))
                          all-mounts)
                         (list "--volume" "/etc/passwd:/etc/passwd:ro"
                               "--volume" "/etc/group:/etc/group:ro")
