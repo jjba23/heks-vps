@@ -255,6 +255,7 @@ temporary trees and injected command runners.  See
 - [[file:docs/configuration.org][Configuration and CLI]]: settings, commands, environment.
 - [[file:docs/monitoring.org][Monitoring]]: stack, ports, dashboards, alerts, logs and metrics.
 - [[file:docs/operations.org][Operations]]: backups, GFS, radio, maintenance, containers, security audit.
+- [[file:docs/disaster-recovery.org][Disaster recovery and runbook]]: what to restore when the host, the Storage Box or one site is gone or wrong, the restore drill and the routine runbook.
 - [[file:docs/testing.org][Testing and verification]]: unit tests, task runner and CI checks.
 - [[file:docs/non-goals.org][Non-goals]]: deliberate differences from wolk-jjba (Minecraft, desktop services, local mail).
 

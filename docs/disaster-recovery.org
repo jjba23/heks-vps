@@ -1,0 +1,326 @@
+#+TITLE: Disaster recovery and runbook
+
+What to do when the host, the Storage Box or a single site is gone or wrong,
+and how to keep the answers current.  The other documents describe how the
+system is built ([[file:deployment.org][deployment]], [[file:operations.org][operations]],
+[[file:iso.org][ISO]]); this one is the day it breaks.
+
+* What you are protecting
+
+| What | Where it lives | How it comes back |
+|------+----------------+-------------------|
+| The configuration and the plan | this repository, on GitHub and in the checkout at ~/etc/byggsteg/job-clone/heks-vps/trunk~ | ~git~, then ~heks-vps apply~ |
+| The PostgreSQL cluster | the Storage Box, ~//u600604.your-storagebox.de/backup/heks-vps/postgresql~ over CIFS at ~/mnt/wolkenschlosslagerung/heks-vps/postgresql~ | restore the newest dump, or re-copy the cluster directory |
+| Application state | ~/etc/<project>~ on the VPS (wikimusic's ~wikimusic.db~ and ~upload/~, byggsteg's ~byggsteg.db~, torikomi's ~sunk/~, ...) | the project's own archive on the Storage Box, or ~maak backup-fetch~ |
+| Static sites and the mail/HTTP root | ~/srv/http~, ~/srv/torikomi~ | the ~static-sites~ archive |
+| Radio library | the Storage Box, ~music/~ (sshfs at ~/mnt/wolkenschlosslagerung/music~) | it never left the box |
+| Backups themselves | local ~/heks-vps-backups/<project>/~, the box's mirror ~heks-vps-backups/<project>/~, and the generational tree ~heks-vps-backups/archive/<project>/~ | they *are* the recovery material - see the drill below |
+| Operator secrets | the VPS only: ~/root/.backup-password~, ~/etc/cifs-credentials~, ~/root/.ssh/wolk_id~, ~/etc/secrets/~, ~/srv/.htpasswd~ | *nowhere*: see the next section |
+
+* What nothing can reconstruct
+
+These five are the ones a reinstall does not bring back and no archive holds.
+Keep a copy in a password manager or an offline note, not only on the host:
+
+- ~/root/.backup-password~ - the passphrase of every archive.  Without it the
+  backups on the box are noise.  It is *not* in the archives (obviously) and
+  not in ~/etc/secrets~.
+- ~/root/.ssh/wolk_id~ (and ~/home/backer-upper/.ssh/wolk_id~) - the key the
+  Storage Box accepts.  Its public half is in ~config.scm~'s
+  ~iso-ssh-key-files~, so a medium restores *login*, not the *private* key.
+- ~/etc/cifs-credentials~ - the Storage Box account's CIFS password, which is
+  what mounts the cluster and holds no key.
+- ~/etc/secrets/~ - ~dockerhub-token~, ~grafana-smtp~ (operator-provided) and
+  the radio passwords (~heks-vps secrets bootstrap~ generates new ones, which
+  is fine: they are read from the same directory by every service).
+- ~/srv/.htpasswd~ - the admin vhosts' passwords.  ~heks-vps htpasswd add~ is
+  the way back in; the old hashes are not archived.
+
+Also outside this host: the Hetzner Robot account (the Storage Box, the VPS,
+the reverse DNS), the DNS at the registrar, and the GitHub account that owns
+the packages and the repository.
+
+* What the backups do not hold
+
+The archives are per project and hold what that project's deploy directory
+owns.  What they deliberately do *not* hold, and what that costs on a real
+loss:
+
+- *_env.scm_* - each Artanis application's ~/etc/<project>/env.scm~ (the keys
+  it seals sessions with) is not archived.  A restored host signs everybody
+  out and starts new keys; nothing else breaks.
+- *_wikimusic's uploads_* - ~/etc/wikimusic/upload/~ is not in the
+  ~wikimusic~ archive (the job archives the SQLite database only).  Add
+  ~"upload"~ to the project's includes in ~src/heks-vps/jobs.scm~ if the
+  uploaded images matter.
+- *_the radio library_* - it lives on the box, not on the VPS, and is not
+  backed up anywhere else.
+- *_the metrics_* - Prometheus, Loki, Tempo and Grafana are not archived:
+  they are observability, not data.
+
+* Getting in
+
+#+begin_src sh
+ssh -p 2323 root@heks-vps     # root, by key
+ssh -p 2323 joe@heks-vps      # the admin account
+#+end_src
+
+~joe~ is not in ~wheel~ and there is no sudoers rule for it: ~sudo~ from the
+admin account answers ~not in the sudoers file~, and the answer is to log in
+as root (see [[file:operations.org][operations]]).  If root's key is missing,
+boot a Void medium and copy the admin account's ~authorized_keys~ in - the
+procedure is in the same document.
+
+Where to look first on a sick host:
+
+#+begin_src sh
+sv status /var/service/*                       # what runs
+tail -n 50 /var/log/heks-vps/<service>.log     # a daemon or a job
+ls -lt /var/log/heks-vps/ | head -20           # what failed recently
+journalctl -b 2>/dev/null | tail -50           # kernel/runit, when available
+curl -sf http://127.0.0.1:81/nginx_status      # nginx is up
+grep -E 'up|state' /var/lib/prometheus/node-exporter/heks_vps_*.prom | head
+#+end_src
+
+* Scenario: the VPS is gone (disk lost, or the machine lost)
+
+The host is disposable; the box is not.  A rebuild is an ISO install followed
+by restoring what the medium cannot know.
+
+1. *Install from the medium* - render and build one on the workstation, boot
+   it, let it provision: [[file:iso.org][docs/iso.org]].  It writes ~/etc/fstab~
+   (root, EFI, tmpfs), installs the packages, runs ~heks-vps secrets
+   bootstrap~ and ~apply~, clones the checkouts and installs the SSH keys
+   named in ~config.scm~'s ~iso-ssh-key-files~.
+2. *Put back the operator files* the medium cannot carry (see *What nothing
+   can reconstruct*): ~/root/.ssh/wolk_id~ and the two ~ssh/config~ aliases
+   (~wolkenschlosslagerung~), ~/root/.backup-password~,
+   ~/etc/cifs-credentials~, ~/etc/secrets/dockerhub-token~ and
+   ~grafana-smtp~, and ~/srv/.htpasswd~ (or rebuild it with ~heks-vps
+   htpasswd add~).
+3. *Put back the network mounts* - they are the operator's, not the plan's.
+   The two entries are in [[file:operations.org][operations]]: sshfs for the
+   music library, CIFS for the cluster's own subdirectory
+   (~//u600604.your-storagebox.de/backup/heks-vps/postgresql~ - the share is
+   named ~backup~ and is not browsable).  ~heks-vps-storage~ runs ~mount -a~
+   at start and every five minutes; ~/var/log/heks-vps/storage.log~ says when
+   it fails.
+4. *Bring the cluster back before anything uses it.*  With the CIFS mount in
+   place there are two ways, in order of preference:
+   - *the cluster directory was untouched on the box* (this is the normal
+     case: the data never lived on the VPS): nothing to restore.  Start the
+     service - ~sv up postgresql~ - and check
+     ~sudo -u postgres psql -h /run/postgresql -c 'show data_directory'~.
+   - *the box's directory is gone or damaged*: restore the newest dump onto an
+     empty cluster, see *Scenario: the cluster is wrong*.
+5. *Application state*: ~/etc/<project>~ is on the VPS, so it is gone.  Fetch
+   the newest archive of each project and unpack it (see *Scenario: an
+   application's state is lost*).  ~wikimusic~, ~byggsteg~, ~lucidplan~ and
+   ~pingwing~ hold their SQLite databases there; ~torikomi~ its ~sunk/~
+   directory.
+6. *Static sites*: unpack the ~static-sites~ archive into ~/srv~.
+7. *Certificates*: ~certbot~ re-requests what ~/etc/letsencrypt~ does not have
+   during ~apply~ (~certbot-auto-initial?~).  A fresh host issues new
+   certificates; the old ones are not needed.
+8. *Images*: ~/etc/heks-vps/jobs/pull-app-images.scm~ runs hourly at minute
+   12 and fills the admin account's Podman storage from GitHub Packages; the
+   daemons wait for their image and say so in their log until it lands.  Run
+   it by hand to skip the wait.
+9. *Verify*: the checks in *The restore drill* below, then the site list.
+
+* Scenario: the cluster is wrong (corrupt, or restored to the wrong point)
+
+The cluster lives on the box; the dumps live beside it, in
+~heks-vps-backups/postgres/~ (the mirror) and ~heks-vps-backups/archive/postgres/~
+(one per week and one per month, kept by GFS).
+
+#+begin_src sh
+# On the VPS, as root.  Pick the archive you want - newest first:
+ls -t /heks-vps-backups/postgres/ | head
+# Stop everything that writes, and the cluster:
+sv down postgresql symbanta-api-daemon byggsteg-daemon wikimusic-daemon \
+        lucidplan-daemon torikomi-daemon pingwing-daemon ggg-daemon
+# Decrypt (the passphrase is prompted; -iter 100000 is mandatory):
+openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
+  -in /heks-vps-backups/postgres/postgres-backup-<stamp>.sql.gz.enc \
+  -out /tmp/postgres-dump.sql.gz
+gzip -t /tmp/postgres-dump.sql.gz && echo "gzip ok"
+zcat /tmp/postgres-dump.sql.gz | head -3      # -- PostgreSQL database cluster dump
+# The job runs pg_dumpall --clean --if-exists: it is a *cluster* dump - roles,
+# databases and their contents - so it restores into the running cluster's
+# `postgres' database, not into app_db:
+zcat /tmp/postgres-dump.sql.gz | \
+  sudo -u postgres /usr/bin/psql -h /run/postgresql -U postgres -d postgres
+# Back up, and start what you stopped (the order matters: the API needs the DB):
+sv up postgresql && sleep 5 && sv up symbanta-api-daemon byggsteg-daemon \
+        wikimusic-daemon lucidplan-daemon torikomi-daemon pingwing-daemon ggg-daemon
+rm -f /tmp/postgres-dump.sql.gz
+#+end_src
+
+~--clean --if-exists~ makes the dump drop what it is about to recreate, so a
+restore into the same cluster is repeatable.  A restore loses every event
+written after the dump was taken (at most twelve hours: the job runs at 00:30
+and 12:30) - check ~select max(timestamp) from events;~ against the dump's
+stamp (the epoch in the file name) afterwards.
+
+* Scenario: an application's state is lost
+
+Each project's archive is a ~tar.gz~ of what its job names, taken with the
+project's state directory as the working directory:
+
+| Project | What the archive holds |
+|---------+------------------------|
+| ~wikimusic~ | ~wikimusic.db~ (a ~sqlite3 .backup~ snapshot) |
+| ~byggsteg~ | ~byggsteg.db~ |
+| ~lucidplan~ | ~lucidplan.db~ |
+| ~pingwing~ | ~pingwing.db~ |
+| ~torikomi~ | ~sunk/~ |
+| ~static-sites~ | ~http/~ (the web root) |
+
+#+begin_src sh
+# Which archive: newest first in the mirror, oldest kept in archive/.
+ls -t /heks-vps-backups/wikimusic/ | head
+openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
+  -in /heks-vps-backups/wikimusic/wikimusic-backup-<stamp>.tar.gz.enc \
+  -out /tmp/wikimusic.tar.gz
+gzip -t /tmp/wikimusic.tar.gz
+tar tzf /tmp/wikimusic.tar.gz                   # look before you unpack
+# Stop the service first: a daemon holding the old file open would keep
+# writing to the inode you just replaced.
+sv down wikimusic-daemon
+tar xzf /tmp/wikimusic.tar.gz -C /etc/wikimusic
+chown -R joe:users /etc/wikimusic
+sv up wikimusic-daemon && rm -f /tmp/wikimusic.tar.gz
+#+end_src
+
+Static sites are the same with ~-C /srv~: the archive's paths are ~http/...~.
+
+* Scenario: the Storage Box is unreachable or lost
+
+- *Unreachable* (network, credentials, a changed share): the VPS keeps
+  working - the cluster is on the box, so PostgreSQL is the first casualty
+  when the CIFS mount drops; the run script refuses to start a cluster on the
+  local disk and says so in ~/var/log/heks-vps/postgresql.log~.  Check, in
+  order: ~sv status heks-vps-storage~, ~tail
+  /var/log/heks-vps/storage.log~, ~mount | grep wolkenschlosslagerung~,
+  ~smbclient //u600604.your-storagebox.de/backup -A /etc/cifs-credentials -c
+  ls~ (the share is named ~backup~ and ~smbclient -L~ lists only ~IPC$~),
+  ~sftp wolkenschlosslagerung~ for the SSH side, and ~/etc/fstab~.
+- *Lost*: local ~/heks-vps-backups~ still holds the latest archives the prune
+  jobs keep (six per project by default) and the cluster directory was on the
+  box with it.  Point the settings at a new box
+  (~storage-mount~, ~storage-ssh-alias~, ~storage-remote-root~,
+  ~postgresql-data-directory~) and run ~heks-vps apply~; upload what is left
+  with ~/etc/heks-vps/jobs/backup-upload.scm~.  This is why the archive tree
+  in ~archive/<project>/~ matters: it is the only copy of anything older than
+  the mirror window.
+
+* Scenario: a bad release on the VPS
+
+~auto-upgrade~ runs as root every Monday at 00:00 and does: ~git pull~ of
+~heks-vps-repository~ on ~heks-vps-branch~, ~xbps-install -Suy~, ~apply~,
+then a reboot.  When that - or a hand-run ~heks-vps upgrade~ - leaves the
+host worse than it was:
+
+#+begin_src sh
+cd /etc/byggsteg/job-clone/heks-vps/trunk
+git log --oneline -10                    # find the last good release
+git checkout v3.23.3                     # a release tag, not a branch
+/usr/local/bin/heks-vps apply            # re-render and restart from that tree
+#+end_src
+
+A detached checkout is a state ~git pull~ will refuse; to go back to the
+branch once the fix is in: ~git checkout main~ (or ~heks-vps-branch~) and
+~heks-vps upgrade~.  A change that a *service* or a *render* caused is
+reverted by the same ~apply~ - the plan is rendered from the tree, so the
+previous tag's plan is the previous host.
+
+A bad *image* is different: the daemons run ~localhost/heks-vps-<project>:latest~
+and the pull job replaces it from ~ghcr.io/jjba23/<project>:latest~ every
+hour.  To go back, point ~core:app-containers~ at the older tag
+(~ghcr.io/jjba23/<project>:v0.6.9~), ~apply~, and run
+~/etc/heks-vps/jobs/pull-app-images.scm~; the runit service restarts into the
+older image.
+
+* Scenario: a certificate or a vhost is wrong
+
+#+begin_src sh
+nginx -t                                   # what nginx thinks of the config
+ls -l /etc/letsencrypt/live/<domain>/      # a certificate is there or it is not
+/usr/local/bin/heks-vps certbot status     # expiry for every configured site
+/usr/local/bin/heks-vps certbot request --domain <domain>   # ask again
+#+end_src
+
+A vhost with no certificate answers through the HTTP bootstrap block
+(~certbot-nginx-conf~) and redirects.  A ~nginx -t~ failure leaves the running
+nginx on its old configuration: fix the tree, ~heks-vps apply~.
+
+* The restore drill
+
+A backup nobody has restored is a hope.  Once a quarter, on the VPS, without
+stopping anything:
+
+#+begin_src sh
+# 1. The verify job's verdict (weekly, Sunday 04:00) says the local sidecars
+#    match; read it rather than trusting the schedule:
+tail -20 /var/log/heks-vps/verify-backups.log
+cat /var/lib/prometheus/node-exporter/heks_vps_backup_verify.prom
+
+# 2. The box holds what the host holds - list both and compare the newest:
+ls -t /heks-vps-backups/*/ | head -20
+sftp wolkenschlosslagerung <<< "ls heks-vps-backups/postgres"
+ls -lt heks-vps-backups/archive/*/ 2>/dev/null | head   # generational copies
+
+# 3. Decrypt the newest database dump and prove it is a dump (no restore):
+openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
+  -in /heks-vps-backups/postgres/postgres-backup-<stamp>.sql.gz.enc \
+  -out /tmp/drill.sql.gz
+gzip -t /tmp/drill.sql.gz && zcat /tmp/drill.sql.gz | head -2
+rm -f /tmp/drill.sql.gz
+
+# 4. Decrypt one project archive and list it (no unpack):
+openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
+  -in /heks-vps-backups/torikomi/torikomi-backup-<stamp>.tar.gz.enc \
+  -out /tmp/drill.tar.gz
+tar tzf /tmp/drill.tar.gz | head && rm -f /tmp/drill.tar.gz
+
+# 5. A real restore, into a scratch database, once a year:
+sudo -u postgres createdb drill_restore
+zcat /tmp/drill.sql.gz | sed 's/app_db/drill_restore/g' | \
+  sudo -u postgres psql -h /run/postgresql -U postgres -d drill_restore
+sudo -u postgres psql -h /run/postgresql -c 'select count(*) from events;' drill_restore
+sudo -u postgres dropdb drill_restore
+#+end_src
+
+What the drill must answer, every time: the archive of *every* project in
+~backup-projects~ is on the box, the newest of each decrypts with the
+passphrase on the host, and the generational tree has something in it
+(~heks_vps_archive_backups~ is not empty in Grafana).
+
+* Routine runbook
+
+| When | What | How |
+|------+------+-----|
+| Every day | backups ran, upload ran, GFS ran | ~ls -lt /var/log/heks-vps/backup-*.log~, ~tail /var/log/heks-vps/gfs-backup.log~, ~grep gfs_ /var/lib/prometheus/node-exporter/heks_vps_disk.prom~ |
+| Every day | the cluster is on the box | ~sudo -u postgres psql -h /run/postgresql -c 'show data_directory'~ |
+| Weekly | the certificate and service dashboards | Grafana, ~heks_vps_security.prom~, ~sv status /var/service/* | grep -v '^run:'~ |
+| Weekly | verify-backups ran | ~tail /var/log/heks-vps/verify-backups.log~ |
+| On a new site | add it to ~nginx-sites~, ~heks-vps apply~; a measured site is also a property in symbanta's ~application.yaml~ (the seeder creates what is missing at the API's next start) | |
+| On a new daemon | ~core:app-daemons~ + ~core:app-containers~ + ~containerized-apps~, then ~apply~ | |
+| A backup by hand | ~/etc/heks-vps/jobs/backup-<project>.scm~ as root | see [[file:operations.org][operations]] |
+| GFS by hand | ~sudo -u backer-upper /usr/local/bin/heks-vps gfs~ (dry run), then ~--apply~ | the header says whether it is allowed to delete |
+| Fetch a copy home | ~maak backup-fetch~ (or ~maak backup-fetch wikimusic postgres~) | ~~/Downloads/heks-vps-backups/~ |
+| Rotate a secret | write the new value into ~/etc/secrets/<name>~, ~heks-vps apply~ (or wait 15 minutes for ~secrets-apply~) | |
+| Add an admin password | ~sudo heks-vps htpasswd add <user>~ | nginx reads the file per request |
+| Upgrade | ~sudo heks-vps upgrade~ (~--no-apply~ fetches only) | the weekly job does the same, then reboots |
+
+* When you are the operator on call
+
+Have these ready before you need them: the Hetzner Robot login (Storage Box,
+VPS, reverse DNS), the registrar, the GitHub account (packages, releases), the
+backup passphrase, the Storage Box key, and this document.  The first three
+questions on any incident here are the same ones: *is the box reachable* (the
+cluster and the music live there), *is the host's tree the one you think it
+is* (~git -C /etc/byggsteg/job-clone/heks-vps/trunk log -1~), and *is what is
+broken the data or the thing in front of it* (~sv status~, ~nginx -t~,
+~tail /var/log/heks-vps/<thing>.log~).
