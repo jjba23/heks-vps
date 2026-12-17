@@ -30,12 +30,16 @@
   #:use-module (ice-9 format)
   #:use-module (ice-9 optargs)
   #:use-module (ice-9 textual-ports)
+  #:use-module ((ice-9 binary-ports) #:select (get-bytevector-n))
+  #:use-module (rnrs bytevectors)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-13)
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
   #:use-module ((heks-vps core) #:prefix core:)
+  #:use-module ((heks-vps secrets) #:prefix secrets:)
   #:export (htpasswd-file
+            random-password
             htpasswd-hash
             htpasswd-entries
             htpasswd-users
@@ -108,7 +112,8 @@ the first colon - stays in the line untouched."
          (bytes (and port (get-bytevector-n port 18))))
     (when port (close-port port))
     (let ((encoded (catch #t
-                     (lambda () (base64-encode (or bytes #vu8())))
+                     (lambda ()
+                       (secrets:base64-encode-bytes (or bytes #vu8())))
                      (lambda args ""))))
       (string-map (lambda (c)
                     (cond ((char=? c #\/) #\_)

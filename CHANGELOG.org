@@ -4,6 +4,10 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.23.2 — 2026-12-17
+- *`heks-vps htpasswd add USER --random` ran into `get-bytevector-n` unbound.*  The random password reads 18 bytes of /dev/urandom and encodes them with the base64 the secrets module already carries - and the module imported neither (ice-9 binary-ports) nor (heks-vps secrets).  ~--random~ and ~add~ are what the release was for, so: the imports, and a test that the generated password is 24 characters of the terminal-safe alphabet.
+  - also checked on the host: the certificate request the upgrade logged a failure for (~api.symbanta.jointhefreeworld.org~) is a renewal that certbot deferred, not a missing certificate - the status still reads ~valid~.
+
 * v3.23.1 — 2026-12-17
 - *The basic-auth file has a command now.*  The admin vhosts point nginx at ~/srv/.htpasswd~ (~prometheus~, ~prometheus-exporter~, ~torikomi~, ~pingwing~) and the tree documented the path without anything that made one.  ~heks-vps htpasswd~ writes it: ~add USER~ prompts with no echo, ~add USER --random~ generates a password and prints it, ~list~ prints the names only, ~remove USER~ deletes one; ~basic-auth-file~ (new setting, default ~/srv/.htpasswd~) is the path nginx is pointed at.  ~openssl passwd -apr1 -stdin~ does the hash - Void carries openssl and no ~htpasswd~ binary - with the password in a private temporary file, never on a command line where ~ps~ would show it to every account.  The file is written 0644 root:root (the nginx worker reads it), a user already in it has its line replaced in place, and nginx reads the file on every request, so nothing needs reloading.
   - docs: "Admin vhosts and the basic-auth file" in ~docs/operations.org~ (which vhosts, the CLI, the raw ~openssl~ one-liner, the ~curl~ check, and that the other vhosts are open on purpose), the ~basic-auth-file~ row in ~docs/configuration.org~.

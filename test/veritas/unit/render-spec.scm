@@ -1671,6 +1671,13 @@
       ;; /srv/.htpasswd is the operator's: the plan never renders it, and
       ;; `heks-vps htpasswd' is what writes it (openssl passwd -apr1, the
       ;; password on stdin and never on a command line).
+      (let ((generated (htpasswd:random-password)))
+        (assert-equal #:expect 24 #:got (string-length generated)
+          #:name "--random generates a 24-character password")
+        (assert-equal #:expect #f
+          #:got (if (string-any (lambda (c) (memv c '(#\+ #\/ #\=))) generated)
+                    #t #f)
+          #:name "with nothing in it that reads badly in a terminal"))
       (let ((hash (htpasswd:htpasswd-hash "correct horse battery staple")))
         (assert-true (if (and hash (string-prefix? "$apr1$" hash)) #t #f)
           #:name "openssl makes an apr1 hash for nginx")
