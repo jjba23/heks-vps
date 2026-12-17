@@ -341,6 +341,47 @@ reads a file back as ASCII - the test says which encoding it means."
                    (guile-syntax-ok?
                     (format #f "~a/etc/sv/guix-daemon/run" guix-root))
                    #:name "The daemon run script parses as Guile")))
+              (test "A Copied Tree Keeps the Times It Was Copied From"
+                ;; Guile loads a module's compiled `.go' only while it is no
+                ;; older than the `.scm' it was compiled from (`more-recent?'
+                ;; in ice-9/boot-9.scm), and a Guix store stamps every file it
+                ;; holds with one time - `lib/.../*.go' beside its
+                ;; `share/.../*.scm'.  `copy-file' stamped the destination with
+                ;; the clock of the copy instead, and a walk writes `lib'
+                ;; before `share', so every compiled module came out older than
+                ;; its source: Guile then tried to recompile its own compiler,
+                ;; which is what stopped `guix' from booting in a byggsteg job.
+                (let* ((source (string-append fixture "/copy-times/source"))
+                       (copy (string-append fixture "/copy-times/copy"))
+                       (compiled (string-append source "/lib/mod.go"))
+                       (module (string-append source "/share/mod.scm"))
+                       (stamped (string-append source "/etc/stamped")))
+                  (core:write-file-atomic compiled "compiled\n" #:mode #o644)
+                  (core:write-file-atomic module "source\n" #:mode #o644)
+                  (core:write-file-atomic stamped "other\n" #:mode #o644)
+                  ;; The store's own time on both halves of the module ...
+                  (utime compiled 1 1 0 0)
+                  (utime module 1 1 0 0)
+                  ;; ... and a time of its own on a third file, to tell a copy
+                  ;; that carries times from one that stamps everything alike.
+                  (utime stamped 1234567890 1234567890 123456789 987654321)
+                  (utime source 1 1 0 0)
+                  (core:copy-tree-recursive source copy)
+                  (let ((go (stat (string-append copy "/lib/mod.go")))
+                        (scm (stat (string-append copy "/share/mod.scm")))
+                        (other (stat (string-append copy "/etc/stamped"))))
+                    (assert-true (>= (stat:mtime go) (stat:mtime scm))
+                      #:name "The compiled module is no older than its source")
+                    (assert-equal #:expect 1 #:got (stat:mtime go)
+                      #:name "The store's time is the copy's, to the second")
+                    (assert-equal #:expect 0 #:got (stat:mtimensec go)
+                      #:name "and to the nanosecond")
+                    (assert-equal #:expect 1234567890 #:got (stat:mtime other)
+                      #:name "A file's own time is carried, not the copy's clock")
+                    (assert-equal #:expect 987654321 #:got (stat:mtimensec other)
+                      #:name "nanoseconds included")
+                    (assert-equal #:expect 1 #:got (stat:mtime (stat copy))
+                      #:name "A directory keeps its time after its children are written"))))
               (test "Every Service Is Named With a String"
                 (let ((names (map car (service-run-scripts))))
                   (assert-equal #:expect '()

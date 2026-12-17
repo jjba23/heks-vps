@@ -2297,11 +2297,15 @@ re-applied when its settings change."
   (run-job
    log-file
    (lambda ()
-     ;; Guix is a Guile program, and the store it unpacks carries Guile's
-     ;; sources without the compiled forms: `guix archive --authorize' then
-     ;; auto-compiles the standard library book by book.  On a VM that was
-     ;; twenty minutes of compiler warnings in the log for four lines of
-     ;; work, and it is not what this job is doing.
+     ;; Guix is a Guile program running out of the store this job has just
+     ;; unpacked, and `guix archive --authorize' is the first thing that runs
+     ;; it.  The store carries every module's compiled `.go' beside its `.scm'
+     ;; and its times are one value on all of them, so there is nothing to
+     ;; compile - but the times are what says so, and a store restored wrong
+     ;; answers `guix archive --authorize' with twenty minutes of compiler
+     ;; warnings for four lines of work.  The copy below keeps the archive's
+     ;; own times (`set-file-times'); this keeps the job from ever starting
+     ;; that cascade if it did not.
      (setenv "GUILE_AUTO_COMPILE" "0")
      (when (and profile-file profile-text)
        (write-file-atomic profile-file profile-text #:mode #o644))

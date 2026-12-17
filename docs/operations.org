@@ -272,6 +272,24 @@ then ~mirrors.kernel.org~, then ~ftp.gnu.org~, skipping a mirror that fails or
 serves a wrong archive.  Either way it is checked against
 ~guix-binary-checksum~ before anything is unpacked.
 
+The store is put down as the archive built it, times included: every file of
+it carries one time, ~1970-01-01 00:00:01 UTC~, and the copy out of the
+unpacking directory into ~/gnu~ carries that time with it (~copy-tree~ keeps
+the access and modification times of what it copies).  Those times are not
+bookkeeping: Guile loads a module's compiled ~.go~ only while it is no older
+than the ~.scm~ it was compiled from, and a store stamped with the clock of
+the copy instead - the walk writes ~lib~ before ~share~, so every ~.go~ lands
+before the source it belongs to - leaves every module stale.  Guile then tries
+to recompile its own compiler and the store runs nothing at all, ~guix~
+included: ~variable is unbound~, ~no such language tree-il~, minutes of it.
+A host that unpacked its store before the times were carried keeps them by
+being re-stamped in place, as root:
+
+#+begin_src sh
+find /gnu/store -exec touch -h -d @1 {} +
+/gnu/store/*-guile-3.0.9/bin/guile -c '(display "ok\n")'   # silent: no recompiling
+#+end_src
+
 Guix's binary installation writes a systemd unit and a sysvinit script,
 neither of which Void has, so this tree also renders ~/etc/sv/guix-daemon/run~
 and enables it, and ~/etc/profile.d/heks-vps-guix.sh~ exports ~GUIX_LOCPATH~
