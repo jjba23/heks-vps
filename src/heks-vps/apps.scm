@@ -86,12 +86,23 @@ state directory; a daemon that runs from its checkout keeps everything in it."
                 #:mode #o755))
    ;; One /etc subdirectory per containerized application, owned by the account
    ;; its containers run as: env.scm carries the keys an instance seals its
-   ;; sessions with, so nobody else has any business in it.
-   (map (lambda (spec)
-          (directory-entry (cadddr spec)
-                           #:mode #o750
-                           #:owner (set:admin-user)
-                           #:group "users"))
-        (app-state-specs))))
+   ;; sessions with, so nobody else has any business in it.  The subdirectories
+   ;; an image links its state from (torikomi's sunk/) are staged inside it.
+   (append-map
+    (lambda (spec)
+      (let ((state (cadddr spec))
+            (project (cadr spec)))
+        (append
+         (list (directory-entry state
+                                #:mode #o750
+                                #:owner (set:admin-user)
+                                #:group "users"))
+         (map (lambda (name)
+                (directory-entry (join-path state name)
+                                 #:mode #o750
+                                 #:owner (set:admin-user)
+                                 #:group "users"))
+              (core:app-state-subdirectories project)))))
+    (app-state-specs))))
 
 ;;; apps.scm ends here

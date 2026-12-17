@@ -129,13 +129,15 @@
 (enable-dev-toolchain? #t)
 
 ;; Application daemons that run in a Podman container.  Byggsteg is the first:
-;; its dependencies are a whole development environment, and its image is
-;; self-contained -- the release and its closure in one image, built and
-;; published by byggsteg's own `maak container-image' and `maak container-push'.
-;; `/etc/heks-vps/jobs/pull-app-images.scm' pulls that image into the admin
-;; account's Podman storage; the checkout stays bind-mounted, so of the
-;; deployment only env.scm and byggsteg.db live there.  Removing a daemon from
-;; this list puts it back on `maak production-server' in its checkout.
+;; its dependencies are a whole development environment, and each project's
+;; image is self-contained -- the release and its closure in one image, built
+;; from its `Containerfile' and published to GitHub Packages by its container
+;; workflow on a release tag (`ghcr.io/jjba23/<project>:latest').
+;; `/etc/heks-vps/jobs/pull-app-images.scm' pulls those images into the admin
+;; account's Podman storage, and the deployment's own files live in
+;; `/etc/<project>' (env.scm, the SQLite database, torikomi's sunk/), mounted
+;; where the image reads them.  Removing a daemon from this list puts it back on
+;; `maak production-server' in its checkout.
 (containerized-apps '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
                        "torikomi-daemon"))
 

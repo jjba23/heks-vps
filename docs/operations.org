@@ -252,25 +252,29 @@ the four containerized daemons are ~byggsteg-daemon~, ~wikimusic-daemon~,
 
 A containerized daemon's image is the project's own published, self-contained
 release, so this server needs neither Guix nor the project's manifest to run
-it: Byggsteg's is built by ~maak container-image~ and sent to
-~docker.io/jjba23/byggsteg~ by ~maak container-push~, wikimusic's to
-~ghcr.io/jjba23/wikimusic~ by its container workflow, and lucidplan and
-torikomi follow byggsteg's namespace.  A project that publishes nowhere has no
-entry in ~core:app-containers~ and its daemon keeps running from its checkout;
-a daemon whose image is not in the registry yet waits for it, logging what it
-is waiting for once a minute, until ~pull-app-images~ has fetched it.  A
-registry that wants a login (a private GitHub package, say) is logged into
-once as the admin account: ~podman login ghcr.io~.
+it: each project's ~Containerfile~ is built by its container workflow on a push
+to trunk and published to GitHub Packages from a ~v*~ tag, so the reference is
+~ghcr.io/jjba23/byggsteg~, ~ghcr.io/jjba23/wikimusic~, ~ghcr.io/jjba23/lucidplan~
+or ~ghcr.io/jjba23/torikomi~ (the ~:version~ tag of the release and
+~:latest~).  A project that publishes nowhere has no entry in
+~core:app-containers~ and its daemon keeps running from its checkout; a daemon
+whose image is not in the registry yet waits for it, logging what it is
+waiting for once a minute, until ~pull-app-images~ has fetched it.  A registry
+that wants a login (a private GitHub package, say) is logged into once as the
+admin account: ~podman login ghcr.io~.
 
 *Where an application's state lives: one /etc directory per app.*  What a
 deployment owns - the ~env.scm~ an instance seals its sessions with, the SQLite
-database, wikimusic's upload directory - is in ~/etc/<project>~:
-~/etc/byggsteg~, ~/etc/wikimusic~, ~/etc/lucidplan~, ~/etc/torikomi~.  It does
-not live in the checkout, which a ~git pull~, a freshly unpacked tarball or a
-replaced image may take with it, and it is where the images look anyway
-(wikimusic's links ~/etc/wikimusic/env.scm~, ~wikimusic.db~ and ~upload~ into
-~/app~; byggsteg's reads ~/etc/byggsteg~, which is also why ~BYGGSTEG_ENV~ and
-~BYGGSTEG_DB~ name ~/etc/byggsteg/env.scm~ and ~/etc/byggsteg/byggsteg.db~).
+database, wikimusic's upload directory, torikomi's ~sunk/~ directory - is in
+~/etc/<project>~: ~/etc/byggsteg~, ~/etc/wikimusic~, ~/etc/lucidplan~,
+~/etc/torikomi~.  It does not live in the checkout, which a ~git pull~, a
+freshly unpacked tarball or a replaced image may take with it, and it is where
+the images look anyway (wikimusic's links ~/etc/wikimusic/env.scm~,
+~wikimusic.db~ and ~upload~ into ~/app~; byggsteg's reads ~/etc/byggsteg~,
+which is also why ~BYGGSTEG_ENV~ and ~BYGGSTEG_DB~ name
+~/etc/byggsteg/env.scm~ and ~/etc/byggsteg/byggsteg.db~; lucidplan's links
+~/etc/lucidplan/env.scm~ and ~lucidplan.db~; torikomi's links
+~/etc/torikomi/env.scm~ and ~sunk/~ into ~/app~).
 
 The plan stages each ~/etc/<project>~ as a directory of the admin account
 (mode 0750) - the account its containers run as - and
@@ -290,16 +294,18 @@ incomplete:
 ~/etc/byggsteg~ is also the parent of the clone root (~/etc/byggsteg/job-clone~,
 root:users mode 2775, so a container can clone into it); byggsteg's artifacts
 and Artanis' ~prv~ directory live there and in ~/etc/byggsteg~ itself.  The
-backup jobs read each database from ~/etc/<project>~, where it now is.
+backup jobs read each database from ~/etc/<project>~, where it now is, and
+torikomi's backup archives ~/etc/torikomi/sunk~ (the directory the plan stages
+inside the state directory, so it is there before the first file is sunk).
 
 A containerized daemon's run script is ~run-app-daemon-container~:
 
 - the image is ~localhost/heks-vps-<project>:latest~, pulled by
   ~/etc/heks-vps/jobs/pull-app-images.scm~ (cron ~/etc/cron.d/heks-vps~, hourly
   at minute 12) from the registry reference ~core:app-container-registry-image~
-  names -- ~docker.io/jjba23/byggsteg:latest~, ~ghcr.io/jjba23/wikimusic:latest~,
-  ~docker.io/jjba23/lucidplan:latest~, ~docker.io/jjba23/torikomi:latest~ --
-  into the admin account's rootless storage;
+  names -- ~ghcr.io/jjba23/byggsteg:latest~, ~ghcr.io/jjba23/wikimusic:latest~,
+  ~ghcr.io/jjba23/lucidplan:latest~, ~ghcr.io/jjba23/torikomi:latest~ -- into
+  the admin account's rootless storage;
 - the checkout is bind-mounted at the path it has on the host, so a ~git pull~
   is live without replacing the container, and so is the clone root; the state
   mount follows from ~core:app-container-mounts~ and is the project's own

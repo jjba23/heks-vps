@@ -74,6 +74,7 @@
             app-container-registry-image
             app-container-mounts
             app-state-directory
+            app-state-subdirectories
             app-container-state-mounts
             app-container-image
             app-container-environment
@@ -477,16 +478,16 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 ;; project's manifest to run it: a job pulls the release into the admin
 ;; account's Podman storage under the local tag `app-container-image' names.
 ;;
-;; Byggsteg publishes to Docker Hub (`maak container-push'), wikimusic to
-;; GitHub Packages (its own `container-registry', published by its container
-;; workflow), and lucidplan and torikomi follow byggsteg's namespace.  A
-;; project that publishes nowhere has no entry here and its daemon runs from
-;; its checkout.
+;; All four publish to GitHub Packages: every project's own container workflow
+;; builds its `Containerfile' on a push to trunk and pushes a `v*' tag to
+;; `ghcr.io/jjba23/<project>:<version>' and `:latest', so the reference here is
+;; the same one the project's README names.  A project that publishes nowhere
+;; has no entry here and its daemon runs from its checkout.
 (define app-containers
-  '(("byggsteg" "docker.io/jjba23/byggsteg:latest")
+  '(("byggsteg" "ghcr.io/jjba23/byggsteg:latest")
     ("wikimusic" "ghcr.io/jjba23/wikimusic:latest")
-    ("lucidplan" "docker.io/jjba23/lucidplan:latest")
-    ("torikomi" "docker.io/jjba23/torikomi:latest")))
+    ("lucidplan" "ghcr.io/jjba23/lucidplan:latest")
+    ("torikomi" "ghcr.io/jjba23/torikomi:latest")))
 
 (define (app-container-registry-image project)
   "Return the registry reference a containerized PROJECT's image is pulled from."
@@ -496,16 +497,28 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 ;; Where an application keeps the state that is its deployment's and not its
 ;; source: one /etc subdirectory per project - /etc/byggsteg, /etc/wikimusic,
 ;; /etc/lucidplan, /etc/torikomi - holding `env.scm' (the keys an instance
-;; seals sessions with) and its SQLite database.  The state does not live in
-;; the checkout: a `git pull' cannot take it with it, a replaced image does not
+;; seals sessions with) and its SQLite database (torikomi has no database; its
+;; `sunk/' directory is the state it serves).  The state does not live in the
+;; checkout: a `git pull' cannot take it with it, a replaced image does not
 ;; have to be told where it is, and the images look there anyway - wikimusic's
 ;; links `env.scm', `wikimusic.db' and its upload directory from /etc/wikimusic
-;; into /app, byggsteg's reads /etc/byggsteg.  `prepare-app-state' creates the
-;; directories and moves a database and an `env.scm' that are still in a
-;; checkout into them, once.
+;; into /app, byggsteg's reads /etc/byggsteg, lucidplan's links `env.scm' and
+;; `lucidplan.db' there, and torikomi's links `env.scm' and `sunk/'.
+;; `prepare-app-state' creates the directories and moves a database and an
+;; `env.scm' that are still in a checkout into them, once.
 (define (app-state-directory project)
   "Return the /etc directory a containerized PROJECT keeps its state in."
   (string-append "/etc/" project))
+
+;; Subdirectories of an application's state directory the plan stages as well,
+;; so a containerised image that mounts the directory has the shape it links
+;; into `/app' from the first start instead of creating it inside the mount:
+;; torikomi writes the files it sinks into `/etc/torikomi/sunk' and the backup
+;; job archives that directory.
+(define (app-state-subdirectories project)
+  "Return the subdirectories the plan stages inside PROJECT's state directory."
+  (cond ((string=? project "torikomi") '("sunk"))
+        (else '())))
 
 ;; What a containerized project's image mounts of that state, as
 ;; (HOST . CONTAINER) pairs.  The paths are the same on both sides - the image

@@ -1556,7 +1556,12 @@
             #:name (format #f "~a's checkout and state directory are named" project)))
          '("byggsteg" "wikimusic" "lucidplan" "torikomi"))
         (assert-true (contains? script (format #f "#:owner ~s" (set:admin-user)))
-          #:name "The state directories are given to the admin account")))
+          #:name "The state directories are given to the admin account")
+        (let ((sunk (state-dir "/etc/torikomi/sunk")))
+          (assert-true (if sunk #t #f)
+            #:name "torikomi's sunk directory is staged inside its state directory")
+          (assert-equal #:expect (set:admin-user) #:got (entry-owner sunk)
+            #:name "and belongs to the account its container runs as"))))
     (test "Backups Read a Database From Its State Directory"
       (for-each
        (lambda (expected)
@@ -1569,10 +1574,14 @@
        '(("wikimusic" . "/etc/wikimusic")
          ("byggsteg" . "/etc/byggsteg")
          ("lucidplan" . "/etc/lucidplan")
+         ("torikomi" . "/etc/torikomi")
          ("pingwing" . "/srv/clone/pingwing/trunk")))
       (assert-equal #:expect '("wikimusic.db")
         #:got (cadddr (backup-project-spec "wikimusic" "/srv/clone"))
-        #:name "and still backs up the database file itself"))
+        #:name "and still backs up the database file itself")
+      (assert-equal #:expect '("sunk")
+        #:got (caddr (backup-project-spec "torikomi" "/srv/clone"))
+        #:name "torikomi's backup archives the files it sunk from its state directory"))
     (test "The Image Job Pulls What the Daemons Run"
       (let* ((entries (jobs-entries))
              (script (read-entry "/etc/heks-vps/jobs/pull-app-images.scm" entries))
@@ -1583,7 +1592,7 @@
           #:name "It pulls the application images")
         (assert-true (contains? script "\"byggsteg\"")
           #:name "Byggsteg's image is pulled")
-        (assert-true (contains? script "docker.io/jjba23/byggsteg:latest")
+        (assert-true (contains? script "ghcr.io/jjba23/byggsteg:latest")
           #:name "From its published registry reference")
         (assert-true (contains? script "localhost/heks-vps-byggsteg:latest")
           #:name "Into the local tag the daemon runs")
@@ -1597,9 +1606,10 @@
              (assert-true
               (contains? script (format #f "localhost/heks-vps-~a:latest" project))
               #:name (format #f "into the local tag ~a's daemon runs" project))))
-         '(("wikimusic" . "ghcr.io/jjba23/wikimusic:latest")
-           ("lucidplan" . "docker.io/jjba23/lucidplan:latest")
-           ("torikomi" . "docker.io/jjba23/torikomi:latest")))
+         '(("byggsteg" . "ghcr.io/jjba23/byggsteg:latest")
+           ("wikimusic" . "ghcr.io/jjba23/wikimusic:latest")
+           ("lucidplan" . "ghcr.io/jjba23/lucidplan:latest")
+           ("torikomi" . "ghcr.io/jjba23/torikomi:latest")))
         (assert-true (contains? cron "/etc/heks-vps/jobs/pull-app-images.scm")
           #:name "The job is in the cron")
         (assert-true (contains? cron "12 * * * *")
@@ -1608,18 +1618,13 @@
       (assert-equal #:expect "localhost/heks-vps-byggsteg:latest"
         #:got (core:app-container-image "byggsteg")
         #:name "The image is local to the host and named after the project")
-      (assert-equal #:expect "docker.io/jjba23/byggsteg:latest"
-        #:got (core:app-container-registry-image "byggsteg")
-        #:name "The image is pulled from its published self-contained release")
-      (assert-equal #:expect "ghcr.io/jjba23/wikimusic:latest"
-        #:got (core:app-container-registry-image "wikimusic")
-        #:name "wikimusic is pulled from the registry its own build publishes to")
-      (assert-equal #:expect "docker.io/jjba23/lucidplan:latest"
-        #:got (core:app-container-registry-image "lucidplan")
-        #:name "lucidplan from byggsteg's namespace")
-      (assert-equal #:expect "docker.io/jjba23/torikomi:latest"
-        #:got (core:app-container-registry-image "torikomi")
-        #:name "and torikomi from it too")
+      (for-each
+       (lambda (project)
+         (assert-equal
+          #:expect (format #f "ghcr.io/jjba23/~a:latest" project)
+          #:got (core:app-container-registry-image project)
+          #:name (format #f "~a is pulled from GitHub Packages, where its container workflow publishes it" project)))
+       '("byggsteg" "wikimusic" "lucidplan" "torikomi"))
       (assert-equal #:expect #f
         #:got (core:app-container-registry-image "pingwing")
         #:name "A project that publishes no image has none to pull")
