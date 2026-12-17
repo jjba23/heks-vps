@@ -94,14 +94,16 @@ carry instead of downloading one.  What each switch renders is in
 [[file:operations.org][operations]].
 
 ~nginx-sites~ maps domains to blocks: the two main domains are static sites;
-~byggsteg~, ~lucidplan~, ~torikomi~, ~api.symbanta~, ~grafana~, ~prometheus~,
+~byggsteg~, ~lucidplan~, ~torikomi~, ~symbanta~ (the dashboard image),
+~api.symbanta~ (the API image), ~grafana~, ~prometheus~,
 ~prometheus-exporter~, ~wikimusic~, ~ggg~ and ~pingwing~ are reverse-proxied
 to their loopback upstreams; ~sift~ is reserved for a certificate before its
 vhost exists, so a certificate is issued for it and no server block is
-rendered; ~symbanta~, ~visus-aeternus~, ~wip-site~ and ~hygguile~ are static
-vhosts - ~symbanta~ serves from ~/srv/symbanta.<primary-domain>~,
-~visus-aeternus~ from ~/srv/torikomi~, and the rest from
-~<web-root>/<domain>~.  ~wip-site~ also sends the no-store headers.
+rendered; ~visus-aeternus~, ~wip-site~ and ~hygguile~ are static
+vhosts - ~visus-aeternus~ serves from ~/srv/torikomi~ and the rest from
+~<web-root>/<domain>~.  ~wip-site~ also sends the no-store headers.  The SPA
+fallback ~symbanta~ wants (~try_files $uri $uri/ /index.html~) is the
+dashboard image's own nginx config, not this host's.
 
 ~backup-projects~ defaults to ~wikimusic~, ~static-sites~, ~lucidplan~,
 ~torikomi~, ~byggsteg~, ~pingwing~ and ~postgres~.  Each project gets

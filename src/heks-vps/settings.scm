@@ -148,6 +148,7 @@
          "inkaartbrenger" "iter-vitae" "jointhefreeworld"
          "keuringsdienst" "kracht" "lucidplan" "maak" "olive-css"
          "orgwebalchemy" "pingwing" "static-assets" "symbanta"
+         "symbanta-dashboard"
          "torikomi" "veritas" "web-welkomscherm" "wikimusic"
          "wip-site" "wolk-jjba" "zzspec")))
 
@@ -310,7 +311,8 @@
 ;; paths in `/gnu/store' that a garbage collection has to keep.
 (define containerized-apps
   (make-parameter '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
-                    "torikomi-daemon" "pingwing-daemon" "ggg-daemon")))
+                    "torikomi-daemon" "pingwing-daemon" "ggg-daemon"
+                    "symbanta-api-daemon" "symbanta-dashboard-daemon")))
 
 ;; Daemons this host does not run at all.  A daemon is a runit service, and a
 ;; daemon whose toolchain the host deliberately does not carry cannot be one:

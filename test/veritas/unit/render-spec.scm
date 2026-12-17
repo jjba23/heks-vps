@@ -108,6 +108,20 @@
           #:name "The Icecast upstream is declared")
         (assert-true (contains? conf "/radio/")
           #:name "The radio paths are proxied")))
+    (test "The Dashboard Is Proxied To Its Container"
+      ;; The dashboard is its own image now: an nginx carrying the Vite bundle
+      ;; on 127.0.0.1:50056.  `symbanta.<primary>' proxies to it instead of
+      ;; serving /srv/symbanta.<primary> from the host's disk.
+      (let ((conf (nginx-conf-text)))
+        (assert-true (contains? conf "upstream symbanta-dashboard-proxy")
+          #:name "The dashboard upstream is declared")
+        (assert-true (contains? conf "server 127.0.0.1:50056;")
+          #:name "on the loopback port the image's nginx listens on")
+        (assert-true (contains? conf "proxy_pass http://symbanta-dashboard-proxy")
+          #:name "The vhost proxies to it")
+        (assert-equal #:expect #f
+          #:got (contains? conf (format #f "/srv/symbanta.~a" (set:primary-domain)))
+          #:name "and /srv/symbanta.<primary> is no longer a web root")))
     (test "Minimal nginx Keeps Only the Core Vhosts"
       (let ((full (nginx-conf-text))
             (minimal (nginx-conf-text #:minimal-conf #t)))
@@ -1656,7 +1670,15 @@
           #:name "Cache cleanup names them and root")))
     (test "Byggsteg Runs in a Podman Container"
       (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries)))
-            (other (read-entry "/etc/sv/symbanta-api-daemon/run" (services-entries)))
+            ;; Every daemon of this host has an image now; the checkout path is
+            ;; what a host whose project publishes nothing falls back to, so the
+            ;; test asks for a host that keeps symbanta on its checkout.
+            (other (parameterize ((set:containerized-apps
+                                   '("byggsteg-daemon" "wikimusic-daemon"
+                                     "lucidplan-daemon" "torikomi-daemon"
+                                     "pingwing-daemon" "ggg-daemon")))
+                     (read-entry "/etc/sv/symbanta-api-daemon/run"
+                                 (services-entries))))
             (ggg (read-entry "/etc/sv/ggg-daemon/run" (services-entries))))
         (assert-true (contains? script "run-app-daemon-container")
           #:name "The daemon runs in a container")
@@ -1817,7 +1839,7 @@
                     #t #f)
           #:name "and no enable link")
         (assert-true (contains? restart
-                                "#:daemons '(\"byggsteg-daemon\" \"torikomi-daemon\" \"lucidplan-daemon\" \"symbanta-api-daemon\" \"wikimusic-daemon\" \"pingwing-daemon\")")
+                                "#:daemons '(\"byggsteg-daemon\" \"torikomi-daemon\" \"lucidplan-daemon\" \"symbanta-api-daemon\" \"symbanta-dashboard-daemon\" \"wikimusic-daemon\" \"pingwing-daemon\")")
           #:name "The hourly restart names the daemons this host runs")
         (assert-equal #:expect #f
           #:got (contains? restart "ggg-daemon")
@@ -1956,6 +1978,8 @@
               (contains? script (format #f "localhost/heks-vps-~a:latest" project))
               #:name (format #f "into the local tag ~a's daemon runs" project))))
          '(("byggsteg" . "ghcr.io/jjba23/byggsteg:latest")
+           ("symbanta" . "ghcr.io/jjba23/symbanta:latest")
+           ("symbanta-dashboard" . "ghcr.io/jjba23/symbanta-dashboard:latest")
            ("wikimusic" . "ghcr.io/jjba23/wikimusic:latest")
            ("lucidplan" . "ghcr.io/jjba23/lucidplan:latest")
            ("torikomi" . "ghcr.io/jjba23/torikomi:latest")
@@ -1974,9 +1998,10 @@
           #:expect (format #f "ghcr.io/jjba23/~a:latest" project)
           #:got (core:app-container-registry-image project)
           #:name (format #f "~a is pulled from GitHub Packages, where its container workflow publishes it" project)))
-       '("byggsteg" "wikimusic" "lucidplan" "torikomi" "pingwing" "ggg"))
+       '("byggsteg" "symbanta" "symbanta-dashboard" "wikimusic" "lucidplan"
+         "torikomi" "pingwing" "ggg"))
       (assert-equal #:expect #f
-        #:got (core:app-container-registry-image "symbanta")
+        #:got (core:app-container-registry-image "olive-css")
         #:name "A project that publishes no image has none to pull")
       (assert-equal #:expect '("--serve" "--host" "127.0.0.1" "--port" "50055")
         #:got (core:app-container-argv-tail "ggg")

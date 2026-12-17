@@ -278,16 +278,38 @@ regular expression, and reading it as one would replace the wrong line."
           (catch #t (lambda () (delete-file path)) (lambda args #f)))))
   (values))
 
+;; A copy carries the times it was made from, and in one case that is the
+;; difference between a tree that runs and one that does not.  `copy-file'
+;; stamps the destination with the clock of the copy, while Guile decides
+;; whether to load a module's compiled `.go' or recompile it from its `.scm'
+;; by comparing their mtimes (`more-recent?' in ice-9/boot-9.scm: the
+;; compiled file has to be no older than the source).  The Guix store is such
+;; a tree - every package carries its compiled modules beside their sources,
+;; and every store file's time is the store's own, 1970-01-01 00:00:01 UTC -
+;; and a walk copies `lib/guile/3.0/ccache/*.go' before `share/guile/3.0/*.scm'
+;; simply because `lib' sorts before `share'.  Every module then looked stale,
+;; and Guile tried to recompile its own compiler: `variable is unbound', `no
+;; such language tree-il', and minutes of it before the script it was given
+;; ever started (a byggsteg job on heks-vps, in /gnu/store/...-guile-3.0.9).
+;; So a copied file keeps the source's access and modification times.
+(define (set-file-times path st)
+  "Give PATH the access and modification times STAT carries, to the nanosecond."
+  (utime path
+         (stat:atime st) (stat:mtime st)
+         (stat:atimensec st) (stat:mtimensec st)))
+
 (define (copy-file-mode source destination mode)
   (mkdir-p (dirname destination))
   (when (and (file-exists? destination)
              (eq? (stat:type (lstat destination)) 'directory))
     (rm-rf destination))
   (copy-file source destination)
-  (chmod destination mode))
+  (chmod destination mode)
+  (set-file-times destination (stat source)))
 
 (define (copy-tree-recursive source destination)
-  "Copy SOURCE to DESTINATION recursively, preserving regular modes and links."
+  "Copy SOURCE to DESTINATION recursively, preserving regular modes, links and
+timestamps."
   (let ((st (lstat source)))
     (case (stat:type st)
       ((directory)
@@ -296,8 +318,12 @@ regular expression, and reading it as one would replace the wrong line."
                    (unless (member name '("." ".."))
                      (copy-tree-recursive (string-append source "/" name)
                                           (string-append destination "/" name))))
-                 (scandir source)))
+                 (scandir source))
+       ;; After the children: writing them into it moved its own mtime.
+       (set-file-times destination st))
       ((symlink)
+       ;; A link's own time is not carried: `utime' follows it, and stamping
+       ;; the target with the link's time would undo the target's own copy.
        (let ((target (readlink source)))
          (when (catch #t (lambda () (lstat destination) #t) (lambda args #f))
            (catch #t (lambda () (delete-file destination)) (lambda args #f)))
@@ -486,6 +512,10 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 ;;; ====== Shared service and maintenance data ======
 
 ;; (service-name project-directory extra-environment)
+;;
+;; `symbanta-api-daemon' is the analytics API and `symbanta-dashboard-daemon'
+;; the browser bundle that reads it: two projects, two images, two services -
+;; the dashboard used to be a directory of static files nginx served from /srv.
 (define app-daemons
   '(("byggsteg-daemon" "byggsteg"
      ("BYGGSTEG_CONTAINER_RUNTIME=podman"
@@ -496,6 +526,7 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
     ("torikomi-daemon" "torikomi" ())
     ("lucidplan-daemon" "lucidplan" ())
     ("symbanta-api-daemon" "symbanta" ())
+    ("symbanta-dashboard-daemon" "symbanta-dashboard" ())
     ("wikimusic-daemon" "wikimusic" ())
     ("pingwing-daemon" "pingwing" ())
     ("ggg-daemon" "ggg" ())))
@@ -519,11 +550,16 @@ the toolchain they need is not on it."
 ;; project's manifest to run it: a job pulls the release into the admin
 ;; account's Podman storage under the local tag `app-container-image' names.
 ;;
-;; All six publish to GitHub Packages: every project's own container workflow
-;; builds its `Containerfile' on a push to trunk and pushes a `v*' tag to
-;; `ghcr.io/jjba23/<project>:<version>' and `:latest', so the reference here is
-;; the same one the project's README names.  A project that publishes nowhere
-;; has no entry here and its daemon runs from its checkout.
+;; Every project here publishes to GitHub Packages: its own `container'
+;; workflow builds the `Containerfile' on a push to trunk and pushes a `v*'
+;; tag to `ghcr.io/jjba23/<project>:<version>' and `:latest', so the reference
+;; here is the same one the project's README names.  A project that publishes
+;; nowhere has no entry here and its daemon runs from its checkout.
+;;
+;; symbanta is two of them: the API (`symbanta', Spring Boot on a JRE) and the
+;; dashboard (`symbanta-dashboard', a Vite bundle in an nginx), which nginx on
+;; this host proxies to on `symbanta.<primary>' where it used to serve
+;; /srv/symbanta.<primary> from disk.
 ;;
 ;; ggg published nowhere until its 2.5.0 image: its server was `maak
 ;; production-server', which runs `guix time-machine', which is why a host
@@ -532,6 +568,8 @@ the toolchain they need is not on it."
 ;; ggg is a container like the rest now.
 (define app-containers
   '(("byggsteg" "ghcr.io/jjba23/byggsteg:latest")
+    ("symbanta" "ghcr.io/jjba23/symbanta:latest")
+    ("symbanta-dashboard" "ghcr.io/jjba23/symbanta-dashboard:latest")
     ("wikimusic" "ghcr.io/jjba23/wikimusic:latest")
     ("lucidplan" "ghcr.io/jjba23/lucidplan:latest")
     ("torikomi" "ghcr.io/jjba23/torikomi:latest")
@@ -611,7 +649,14 @@ it knows the clone root."
 ;; inside the image.  The image's PATH is Alpine's, and a job that runs `guix
 ;; time-machine' or `nix develop' needs these first.
 (define app-container-environments
-  '(("byggsteg" "BYGGSTEG_CONTAINER_RUNTIME=podman"
+  '(;; The API reads its datasource from the environment Spring Boot names.
+  ;; `127.0.0.1' and not `localhost': the container shares the host's network
+  ;; namespace, so that is the cluster PostgreSQL listens on, and the IPv4
+  ;; literal cannot resolve to ::1 first on a host that listens on 127.0.0.1
+  ;; only.  User and password are the image's own defaults
+  ;; (`postgres'/`postgres_password', the pair the cluster has).
+  ("symbanta" "SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/app_db")
+    ("byggsteg" "BYGGSTEG_CONTAINER_RUNTIME=podman"
      "BYGGSTEG_CONTAINER_USER="
      "BYGGSTEG_ENV=/etc/byggsteg/env.scm"
      "BYGGSTEG_DB=/etc/byggsteg/byggsteg.db"

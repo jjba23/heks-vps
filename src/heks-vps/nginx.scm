@@ -327,6 +327,7 @@ never does, or a render would overwrite the passwords."
     ("byggsteg-proxy" . ("127.0.0.1:50002"))
     ("lucidplan-proxy" . ("127.0.0.1:50025"))
     ("symbanta-api-proxy" . ("127.0.0.1:8080"))
+    ("symbanta-dashboard-proxy" . ("127.0.0.1:50056"))
     ("grafana-proxy" . ("127.0.0.1:53000"))
     ("ggg-proxy" . ("127.0.0.1:50055"))
     ("prometheus-proxy" . ("127.0.0.1:59090"))
@@ -366,6 +367,10 @@ never does, or a render would overwrite the passwords."
      ((string=? domain (format #f "lucidplan.~a" primary)) "lucidplan-proxy")
      ((string=? domain (format #f "torikomi.~a" primary)) "torikomi-proxy")
      ((string=? domain (format #f "api.symbanta.~a" primary)) "symbanta-api-proxy")
+     ;; The dashboard is its own image now (`ghcr.io/jjba23/symbanta-dashboard',
+     ;; an nginx carrying the Vite bundle), so `symbanta.<primary>' is a proxy
+     ;; like the other applications instead of /srv/symbanta.<primary> on disk.
+     ((string=? domain (format #f "symbanta.~a" primary)) "symbanta-dashboard-proxy")
      ((string=? domain (format #f "grafana.~a" primary)) "grafana-proxy")
      ((string=? domain (format #f "prometheus.~a" primary)) "prometheus-proxy")
      ((string=? domain (format #f "prometheus-exporter.~a" primary))
@@ -430,14 +435,12 @@ are what such a host is saying it does not serve."
 
 (define (static-site-block domain)
   (let* ((primary (set:primary-domain))
-         (is-symbanta (string=? domain (format #f "symbanta.~a" primary)))
          (is-visus (string=? domain (format #f "visus-aeternus.~a" primary)))
          (is-wip (string=? domain (format #f "wip-site.~a" primary)))
          (is-main (string=? domain primary))
-         (root (cond (is-symbanta (format #f "/srv/symbanta.~a" primary))
-                     (is-visus "/srv/torikomi")
+         (root (cond (is-visus "/srv/torikomi")
                      (else (set:web-root))))
-         (name-in-root? (not (or is-symbanta is-visus)))
+         (name-in-root? (not is-visus))
          (extra (append
                  (if is-main
                      (cons (render-location
@@ -453,9 +456,10 @@ are what such a host is saying it does not serve."
      #:with-www? (with-www-for domain)
      #:with-listdir? is-visus
      #:with-no-store? is-wip
-     #:root-location (if is-symbanta
-                         "try_files $uri $uri/ /index.html;"
-                         "try_files $uri $uri/ =404;")
+     ;; The SPA fallback that `symbanta.<primary>' wants is the dashboard
+     ;; image's own (`packaging/container/nginx.conf'), which is why that vhost
+     ;; is a proxy now; a static site here has files or it has nothing.
+     #:root-location "try_files $uri $uri/ =404;"
      #:locations extra)))
 
 (define (proxy-site-block domain)
@@ -502,8 +506,6 @@ are what such a host is saying it does not serve."
                  (map (lambda (domain)
                         (cond
                          ((main-site? domain) (format #f "~a/~a" (set:web-root) domain))
-                         ((string=? domain (format #f "symbanta.~a" primary))
-                          (format #f "/srv/symbanta.~a" primary))
                          ((string=? domain (format #f "visus-aeternus.~a" primary))
                           "/srv/torikomi")
                          ((proxy-upstream-for domain) (set:web-root))

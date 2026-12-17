@@ -165,8 +165,16 @@
 ;; 2.5.0 release, so its server runs from an image like the other five and the
 ;; host needs no Guix for it - the Guix requirement was the build's, not the
 ;; server's.
+;; symbanta is two daemons from two images: `symbanta-api-daemon' is the Spring
+;; Boot API (`ghcr.io/jjba23/symbanta', a JRE and the jar) and
+;; `symbanta-dashboard-daemon' the browser bundle (`ghcr.io/jjba23/symbanta-dashboard',
+;; nginx serving `dist' on 127.0.0.1:50056).  Before the images the API ran
+;; `maak production-server' in its checkout - which meant `nix develop' and a
+;; Maven toolchain on the host to serve a jar - and the dashboard was a
+;; directory of static files nginx read from /srv.
 (containerized-apps '("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon"
-                       "torikomi-daemon" "pingwing-daemon" "ggg-daemon"))
+                       "torikomi-daemon" "pingwing-daemon" "ggg-daemon"
+                       "symbanta-api-daemon" "symbanta-dashboard-daemon"))
 
 ;; Daemons this host does not run at all.  Empty: every daemon has an image it
 ;; can run from.  The setting stays here because a host that cannot run one of

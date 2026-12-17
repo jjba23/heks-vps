@@ -364,23 +364,30 @@ and the root filesystem does not (it covers every path and proves nothing).
 
 * Application daemons and PostgreSQL
 
-Seven application daemons can run from the checkouts under
+Eight application daemons, from the checkouts under
 ~/etc/byggsteg/job-clone/<project>/trunk~:
 
 ~byggsteg-daemon~, ~torikomi-daemon~, ~lucidplan-daemon~,
-~symbanta-api-daemon~, ~wikimusic-daemon~, ~pingwing-daemon~,
-~ggg-daemon~.
+~symbanta-api-daemon~, ~symbanta-dashboard-daemon~, ~wikimusic-daemon~,
+~pingwing-daemon~, ~ggg-daemon~.
+
+~symbanta~ is two of them: the API (~symbanta-api-daemon~, Spring Boot in a
+JRE) and the browser bundle that reads it (~symbanta-dashboard-daemon~, an
+nginx carrying the Vite build).  Before the images the API ran ~maak
+production-server~ in its checkout - ~nix develop~ and a Maven toolchain on
+the host to serve a jar, which on a fresh host spent its time fetching a JDK
+and answering nothing on 8080 - and the dashboard was a directory of static
+files nginx read from ~/srv/symbanta.<primary-domain>~.
 
 A daemon named in ~containerized-apps~ runs in a Podman container instead of as
-~maak production-server~ in the checkout; the others (~symbanta-api-daemon~
-today) run the command directly, as the admin account and out of its home
-directory - the checkouts are that account's, and a daemon run as root had
-root-owned build output in an admin-owned tree and made git refuse the
-repository (~repository path ... is not owned by current user~).  By default
-the six containerized daemons are ~byggsteg-daemon~, ~wikimusic-daemon~,
-~lucidplan-daemon~, ~torikomi-daemon~, ~pingwing-daemon~ and ~ggg-daemon~;
-~ggg-daemon~ was the last one to get an image (2.5.0), and until it had one it
-was what ~disabled-app-daemons~ was for.
+~maak production-server~ in the checkout; a daemon that is not named there runs
+the command directly, as the admin account and out of its home directory - the
+checkouts are that account's, and a daemon run as root had root-owned build
+output in an admin-owned tree and made git refuse the repository (~repository
+path ... is not owned by current user~).  Every daemon has an image today, so
+~containerized-apps~ names all eight: ~byggsteg-daemon~, ~wikimusic-daemon~,
+~lucidplan-daemon~, ~torikomi-daemon~, ~pingwing-daemon~, ~ggg-daemon~,
+~symbanta-api-daemon~ and ~symbanta-dashboard-daemon~.
 
 A daemon named in ~disabled-app-daemons~ is not a service on this host at all:
 no ~/etc/sv~ directory, no enable link, nothing for ~restart-app-daemons~ to
@@ -396,7 +403,8 @@ release, so this server needs neither Guix nor the project's manifest to run
 it: each project's ~Containerfile~ is built by its container workflow on a push
 to trunk and published to GitHub Packages from a ~v*~ tag, so the reference is
 ~ghcr.io/jjba23/byggsteg~, ~ghcr.io/jjba23/wikimusic~, ~ghcr.io/jjba23/lucidplan~,
-~ghcr.io/jjba23/torikomi~, ~ghcr.io/jjba23/pingwing~ or ~ghcr.io/jjba23/ggg~
+~ghcr.io/jjba23/torikomi~, ~ghcr.io/jjba23/pingwing~, ~ghcr.io/jjba23/ggg~,
+~ghcr.io/jjba23/symbanta~ or ~ghcr.io/jjba23/symbanta-dashboard~
 (the ~:version~ tag of the release and ~:latest~).  A project that publishes
 nowhere has no entry in ~core:app-containers~ and its daemon keeps running from
 its checkout; a daemon whose image is not in the registry yet waits for it,
