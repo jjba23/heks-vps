@@ -70,6 +70,8 @@
             enable-monitoring?
             prometheus-retention
             prometheus-retention-size
+            monitoring-offload?
+            monitoring-offload-root
             enable-dev-toolchain?
             postgresql-data-directory
             postgresql-shared-buffers
@@ -293,6 +295,21 @@
 ;; and the size cap is the ceiling a busy host hits before the disk does.
 (define prometheus-retention (make-parameter "7d"))
 (define prometheus-retention-size (make-parameter "2GB"))
+
+;; Whether the monitoring stack's data is copied to the Storage Box on a
+;; schedule.  The retention above, Loki's and Tempo's is what keeps the VPS's
+;; own disk small, and it works by deleting: what a graph cannot show any more
+;; is gone unless a copy of it is somewhere else.  The offload job rsyncs each
+;; service's hot directory to the box without `--delete', so the box keeps
+;; what the retention here drops - the archive grows, the VPS does not.  A
+;; host that would rather not copy its logs off the machine sets this to #f
+;; and keeps only what the retention windows hold.
+(define monitoring-offload? (make-parameter #t))
+
+;; Where the copy lands on the box, under the account's home.  The same ssh
+;; alias the backup upload uses (`storage-ssh-alias'): one key, one account,
+;; one place on the box to look.
+(define monitoring-offload-root (make-parameter "heks-vps-monitoring"))
 
 ;; The development toolchain: gcc, rust and cargo, llvm, gradle, pandoc and the
 ;; build tools they drive.  It is what the application checkouts compile with,

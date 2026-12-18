@@ -146,6 +146,10 @@
        (format port "# TYPE heks_vps_backup_upload_last_success_timestamp_seconds gauge~%")
        (format port "heks_vps_backup_upload_last_success_timestamp_seconds ~a~%"
                (core:first-token-number (string-append gfs-marker-directory "/last-upload") 0))
+       (format port "# HELP heks_vps_monitoring_offload_last_success_timestamp_seconds When the monitoring data was last copied to the Storage Box (0 when it never has).~%")
+       (format port "# TYPE heks_vps_monitoring_offload_last_success_timestamp_seconds gauge~%")
+       (format port "heks_vps_monitoring_offload_last_success_timestamp_seconds ~a~%"
+               (core:first-token-number (string-append gfs-marker-directory "/monitoring-last-offload") 0))
        (core:write-file-atomic
         (string-append metrics-directory "/heks_vps_disk.prom")
         (get-output-string port)

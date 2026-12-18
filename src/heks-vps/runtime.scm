@@ -84,6 +84,8 @@
             prune-backups
             backup-upload
             backup-upload-argv
+            monitoring-offload-argv
+            monitoring-offload
             restart-services
             service-running?
             service-restart-argv
@@ -1512,13 +1514,34 @@ wikimusic-backup-123.tar.gz)."
                                (string=? (trim output) "ok"))
                     (error "sqlite quick_check failed" db (trim output))))))
             sqlite-dbs)
-           (let* ((tar-argv
+           ;; A name in INCLUDES that is not there is left out and said so: an
+           ;; `env.scm' a deployment never wrote is one its application runs
+           ;; without, and `tar' refuses a name that does not exist, which would
+           ;; cost the whole backup.
+           (let* ((included (filter (lambda (path)
+                                      (file-exists? (string-append pwd "/"
+                                                                   path)))
+                                    includes))
+                  (left-out (remove (lambda (path)
+                                      (member path included))
+                                    includes))
+                  (tar-argv
                    (append (list "tar" "-czf" work-archive)
-                           includes
+                           included
                            (if (null? sqlite-dbs)
                                '()
                                (append (list "-C" work) sqlite-dbs))))
                   (original-cwd (getcwd)))
+             (for-each (lambda (path)
+                         (format #t "backup: ~a has no ~a, left out~%"
+                                 name path))
+                       left-out)
+             ;; Nothing to tar is an error and not an empty archive: `tar'
+             ;; would refuse it with a sentence about refusing, and an archive
+             ;; with nothing in it is a backup that looks like one.
+             (when (and (null? included)
+                        (null? sqlite-dbs))
+               (error "backup: there is nothing to archive" name pwd))
              (dynamic-wind
                (lambda () (chdir pwd))
                (lambda ()
@@ -1698,6 +1721,72 @@ the long-term tree the GFS run owns is never touched by the upload."
        (format #t "backup-upload: mirrored ~a to ~a:~a~%"
                backup-root storage-ssh-alias storage-remote-root)
        0))))
+
+(define (monitoring-offload-argv source
+                                 storage-ssh-alias
+                                 remote-dir
+                                 excludes)
+  "Return the rsync argv that copies one hot directory SOURCE to REMOTE-DIR.
+
+There is no `--delete', for the same reason the backup upload has none: the
+box is where this data goes to outlive the retention that deletes it here.  A
+run that found the source emptied - a service started on a fresh disk, a
+directory recreated - would otherwise empty the box's copy as well, and the
+box's copy is the only one left once the retention window has passed."
+  (append (list "rsync" "-a" "--timeout=600"
+                "--partial-dir=.rsync-partial"
+                "--exclude" ".rsync-partial")
+          (append-map (lambda (pattern)
+                        (list "--exclude" pattern))
+                      excludes)
+          (list "-e"
+                "ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
+                (string-append (string-trim-right source #\/) "/")
+                (format #f "~a:~a/" storage-ssh-alias
+                        (string-trim-right remote-dir #\/)))))
+
+(define* (monitoring-offload #:key
+                             (log-file #f)
+                             (sources '())
+                             storage-ssh-alias
+                             storage-remote-root
+                             (marker-directory #f))
+  "Copy each monitoring data directory in SOURCES to the Storage Box.
+
+A directory that is not there is named and skipped: a host with monitoring off,
+or a service that has not written anything yet, has nothing to copy and that is
+not a failure.  A copy that fails stops the run, so a job that stopped working
+is a job whose log says so rather than a marker that lies."
+  (run-job
+   log-file
+   (lambda ()
+     (when marker-directory
+       (mkdir-p marker-directory))
+     (for-each
+      (lambda (entry)
+        (let ((name (car entry))
+              (directory (cadr entry))
+              (excludes (caddr entry)))
+          (if (not (directory? directory))
+              (format #t "monitoring-offload: ~a has no ~a, nothing to copy~%"
+                      name directory)
+              (let ((status (run-command
+                             (monitoring-offload-argv
+                              directory
+                              storage-ssh-alias
+                              (string-append storage-remote-root "/" name)
+                              excludes))))
+                (unless (zero? status)
+                  (error "monitoring offload failed" name status))
+                (format #t "monitoring-offload: copied ~a to ~a:~a/~a~%"
+                        directory storage-ssh-alias storage-remote-root name)))))
+      sources)
+     (when marker-directory
+       (write-file-atomic (string-append marker-directory
+                                         "/monitoring-last-offload")
+                          (format #f "~a\n" (current-epoch))
+                          #:mode #o644))
+     0)))
 
 (define (service-running? name)
   "Return #t when `sv status NAME' says the service is up.

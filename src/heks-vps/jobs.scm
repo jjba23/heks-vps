@@ -95,13 +95,20 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
    ;; its database and none of the files its users had uploaded.  The tar is
    ;; taken with the state directory as the working directory, so `upload' is
    ;; the path it reads.
+   ;;
+   ;; `env.scm' travels with the database: it is the deployment's own file, not
+   ;; the project's - the keys an instance seals its sessions with, and for
+   ;; pingwing the SMTP account its mail leaves through - and a restore that
+   ;; brought the database back without it brings back a different deployment.
+   ;; A project whose state directory has no `env.scm' (torikomi's is one on a
+   ;; fresh host) loses nothing: the backup job says it left the name out.
    ((string=? project "wikimusic")
     (list (core:app-state-directory "wikimusic")
-          "wikimusic-backup" '("upload") '("wikimusic.db")
+          "wikimusic-backup" '("upload" "env.scm") '("wikimusic.db")
           "0 */12 * * *" "15 * * * *" 6 45))
    ((string=? project "byggsteg")
     (list (core:app-state-directory "byggsteg")
-          "byggsteg-backup" '() '("byggsteg.db")
+          "byggsteg-backup" '("env.scm") '("byggsteg.db")
           "45 */12 * * *" "50 * * * *" 6 45))
    ((string=? project "static-sites")
     (let ((web-root (string-trim-right (set:web-root) #\/)))
@@ -110,16 +117,30 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
             "0 */12 * * *" "10 * * * *" 6 90)))
    ((string=? project "lucidplan")
     (list (core:app-state-directory "lucidplan")
-          "lucidplan-backup" '() '("lucidplan.db")
+          "lucidplan-backup" '("env.scm") '("lucidplan.db")
           "15 */12 * * *" "25 * * * *" 6 45))
    ((string=? project "torikomi")
     (list (core:app-state-directory "torikomi")
-          "torikomi-backup" '("sunk") '()
+          "torikomi-backup" '("sunk" "env.scm") '()
           "30 */12 * * *" "35 * * * *" 6 90))
    ((string=? project "pingwing")
     (list (core:app-state-directory "pingwing")
-          "pingwing-backup" '() '("pingwing.db")
+          "pingwing-backup" '("env.scm") '("pingwing.db")
           "45 */12 * * *" "55 * * * *" 6 45))
+   ;; The containerized projects with no SQLite database of their own: what
+   ;; they own is the deployment's file - `env.scm' - and it lives in their
+   ;; state directory like the others', not in the checkout the fallback below
+   ;; would archive.  A state directory with nothing in it is refused by
+   ;; `backup-project' with a sentence rather than a tar that writes an empty
+   ;; archive.
+   ((string=? project "symbanta")
+    (list (core:app-state-directory "symbanta")
+          "symbanta-backup" '("env.scm") '()
+          "20 */12 * * *" "18 * * * *" 6 45))
+   ((string=? project "ggg")
+    (list (core:app-state-directory "ggg")
+          "ggg-backup" '("env.scm") '()
+          "5 */12 * * *" "8 * * * *" 6 45))
    (else
     (list (join-path clone project "trunk")
           (format #f "~a-backup" project)
@@ -188,6 +209,22 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
                        (set:storage-ssh-alias)
                        (set:storage-remote-root)
                        (set:gfs-marker-directory))))
+
+(define (monitoring-offload-script)
+  "Return the job script that copies the monitoring data to the Storage Box."
+  (call-script 'runtime "monitoring-offload"
+               (format #f "#:log-file ~s~%  #:sources '~s~%  #:storage-ssh-alias ~s~%  #:storage-remote-root ~s~%  #:marker-directory ~s"
+                       (service-log-file 'monitoring-offload)
+                       (monitoring-offload-sources)
+                       (set:storage-ssh-alias)
+                       (set:monitoring-offload-root)
+                       (set:gfs-marker-directory))))
+
+;; Whether the plan carries the monitoring offload job: a host with the stack
+;; off has nothing to copy, and one that turned the copy off said so.
+(define (monitoring-offload-enabled?)
+  (and (set:enable-monitoring?)
+       (set:monitoring-offload?)))
 
 ;; The migration step of each containerized daemon whose image carries one,
 ;; as (DAEMON PROJECT) pairs.  A daemon in `disabled-app-daemons' is not
@@ -300,7 +337,12 @@ fills the admin account's rootless Podman storage for both."
                         #:mode #o755)
             (file-entry (job-script-path 'pull-app-images)
                         (pull-app-images-script)
-                        #:mode #o755))))
+                        #:mode #o755))
+           (if (monitoring-offload-enabled?)
+               (list (file-entry (job-script-path 'monitoring-offload)
+                                 (monitoring-offload-script)
+                                 #:mode #o755))
+               '())))
          (cron-lines
           (append
            (list (cron-header))
@@ -324,7 +366,14 @@ fills the admin account's rootless Podman storage for both."
             (cron-line "12 * * * *" "root"
                        (job-script-path 'pull-app-images))
             (cron-line "0 0 * * 1" "root"
-                       (job-script-path 'auto-upgrade))))))
+                       (job-script-path 'auto-upgrade)))
+           ;; Once a day, clear of the hours the backup jobs and the GFS run
+           ;; use: the copy is incremental, so a run that finds nothing new
+           ;; costs a directory listing on both ends.
+           (if (monitoring-offload-enabled?)
+               (list (cron-line "40 3 * * *" "root"
+                                (job-script-path 'monitoring-offload)))
+               '()))))
     (append
      job-scripts
      (list (directory-entry (backup-root) #:mode #o755)

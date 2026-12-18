@@ -9,7 +9,11 @@ PostgreSQL job uses ~sudo -u postgres /usr/bin/pg_dumpall -h /run/postgresql
 default of ~/tmp~) and encrypts the stream with ~openssl enc -aes-256-cbc~.
 Project jobs tar their sources and encrypt them the same way.  Every project
 in ~backup-projects~ gets a backup and prune script and a cron entry in
-~/etc/cron.d/heks-vps~.
+~/etc/cron.d/heks-vps~.  A containerized application's archive holds its state
+directory's database and ~env.scm~ (wikimusic's ~upload/~ and torikomi's
+~sunk/~ beside them); a name the state directory does not have - an ~env.scm~
+a deployment never wrote - is left out and named in the job's log rather than
+failing the backup.
 
 - ~/etc/heks-vps/jobs/backup-<project>.scm~ creates an archive and checksum.
 - ~/etc/heks-vps/jobs/prune-<project>.scm~ enforces the local retention.
@@ -211,8 +215,12 @@ enabled, the upstream images of Prometheus, Loki, Grafana, Tempo and Alloy
 storage.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
 (restarting every application daemon, after applying its image's migrations
 with ~migrate-app-daemons~), the backup and prune jobs, the radio
-health check every five minutes and the radio scan daily at 04:20, and
-~auto-upgrade.scm~ on Monday at 00:00.
+health check every five minutes and the radio scan daily at 04:20,
+~auto-upgrade.scm~ on Monday at 00:00 and, when monitoring is enabled and
+~monitoring-offload?~ says so, ~monitoring-offload.scm~ daily at 03:40: it
+copies the monitoring stack's hot directories to the Storage Box without
+~--delete~, so the data Prometheus's, Loki's and Tempo's retention deletes on
+the VPS is still on the box (see [[file:monitoring.org][monitoring]]).
 
 * Disk space
 
@@ -227,6 +235,12 @@ What keeps a small VPS from filling its disk:
   (~prometheus-retention~, ~prometheus-retention-size~), Loki keeps 168h and
   Tempo 72h, so the three agree on how far back a graph can look and none of
   them is a disk that fills on its own schedule.
+- *And an offload of that data to the box*: ~monitoring-offload.scm~ rsyncs
+  ~/var/lib/{prometheus,loki,tempo,grafana,alloy}~ to
+  ~heks-vps-monitoring/<service>~ on the Storage Box daily, without
+  ~--delete~, so the box holds what the retention windows above drop from the
+  VPS's disk.  Grafana's unpacked ~plugins~ are excluded.  The copy runs as
+  root, whose key the box accepts, over ~storage-ssh-alias~.
 - *A switch for the toolchain*: ~enable-dev-toolchain?~ installs gcc,
   rust/cargo, llvm, gradle (which brings a JDK), pandoc, ninja and pkg-config -
   about 1.5 GiB unpacked and nothing the running applications need.  A host

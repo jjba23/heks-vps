@@ -81,9 +81,10 @@ The stack collects:
 - Disk and backup metrics from ~heks_vps_disk.prom~: archive counts and bytes
   per project, newest archive timestamp, directory sizes (~heks_vps_dir_bytes~
   for ~/nix~, ~/gnu~, the clone root, the podman/container state and the
-  rest), GFS last-success stamp, archive backup counts and the backup-upload
-  stamp.  ~heks_vps_backup_verify.prom~ carries the verified timestamp per
-  project.
+  rest), GFS last-success stamp, archive backup counts, the backup-upload
+  stamp and the monitoring-offload stamp
+  (~heks_vps_monitoring_offload_last_success_timestamp_seconds~).
+  ~heks_vps_backup_verify.prom~ carries the verified timestamp per project.
 - XBPS metrics from ~heks_vps_xbps.prom~: cache bytes and cleanup timestamp.
 - PostgreSQL metrics from ~heks_vps_postgres.prom~: rows, bytes, oldest and
   expired rows of the symbanta events table and the retention run's deleted
@@ -108,6 +109,32 @@ Flat service logs at ~/var/log/heks-vps/*.log~ are rotated by
 ~/etc/logrotate.d/heks-vps~; Grafana logs at ~/var/log/grafana/*.log~ are in
 the same rotation file.  nginx and radio have their own logrotate files
 (~/etc/logrotate.d/heks-vps-nginx~ and ~/etc/logrotate.d/heks-vps-radio~).
+
+* Retention and the offload to the Storage Box
+
+Nothing in the stack keeps data for ever on the VPS - a time series database
+with no retention is a disk that fills on its own schedule - and each service
+is given the window its own way:
+
+| Service | Window | Where |
+|---------+--------+-------|
+| Prometheus | 7 days, 2GB ceiling | ~--storage.tsdb.retention.time~ / ~--storage.tsdb.retention.size~ in the run script, from ~prometheus-retention~ and ~prometheus-retention-size~ |
+| Loki | 168 hours | ~limits_config.retention_period~, enforced by the compactor (~retention_enabled~, ~delete_request_store: filesystem~) |
+| Tempo | 72 hours of trace blocks | ~compactor.block_retention~ |
+| Alloy | keeps no data of its own | it is the collector: its ~/var/lib/alloy~ holds positions and the remote-write WAL, and the windows above govern what it sends |
+| Grafana | ~/var/lib/grafana/grafana.db~ | annotations and alert state; dashboards and datasources are provisioned from ~/etc~, not stored |
+
+Retention works by deleting, so the ~monitoring-offload~ job
+(~/etc/heks-vps/jobs/monitoring-offload.scm~, daily at 03:40 as root, gated on
+~monitoring-offload?~) rsyncs each service's hot directory to the Storage Box
+under ~heks-vps-monitoring/<service>~ over the same ssh alias the backup
+upload uses.  It runs *without* ~--delete~, so the box keeps what the
+retention has since dropped here: the VPS stays inside the windows above and
+the history lives on the box.  Grafana's ~plugins~ directory - the image's
+plugin bundle unpacked into the data directory - is excluded; it is the image,
+not data.  The run writes ~/var/lib/heks-vps/gfs/monitoring-last-offload~,
+which the disk report turns into
+~heks_vps_monitoring_offload_last_success_timestamp_seconds~.
 
 * Alerts and dashboards
 

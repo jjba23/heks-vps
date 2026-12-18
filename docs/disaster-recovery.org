@@ -46,9 +46,6 @@ The archives are per project and hold what that project's deploy directory
 owns.  What they deliberately do *not* hold, and what that costs on a real
 loss:
 
-- *_env.scm_* - each Artanis application's ~/etc/<project>/env.scm~ (the keys
-  it seals sessions with) is not archived.  A restored host signs everybody
-  out and starts new keys; nothing else breaks.
 - *_the radio library_* - it lives on the box, not on the VPS, and is not
   backed up anywhere else.
 - *_the metrics_* - Prometheus, Loki, Tempo and Grafana are not archived:
@@ -57,6 +54,14 @@ loss:
 wikimusic's ~/etc/wikimusic/upload/~ used to be on this list - the job
 archived the database and none of the files users had uploaded - and is in
 the ~wikimusic~ archive since v3.24.1.
+
+Each application's ~/etc/<project>/env.scm~ was on it too, and is in the
+project's archive since v3.27.0: it is the deployment's own file - the keys an
+instance seals its sessions with, and for pingwing the SMTP account its mail
+leaves through - so a restore that brought the database back without it would
+bring back a deployment that signs everybody out and sends nothing.  A state
+directory that has no ~env.scm~ (torikomi's, on a fresh host) costs nothing:
+the job leaves the name out and says so in its log.
 
 * Getting in
 

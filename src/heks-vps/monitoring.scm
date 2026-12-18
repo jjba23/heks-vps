@@ -56,6 +56,7 @@
             grafana-datasources-text
             grafana-contact-points-text
             monitoring-logrotate-text
+            monitoring-offload-sources
             monitoring-service-scripts
             monitoring-entries))
 
@@ -86,6 +87,23 @@
     (if entry
         (cdr entry)
         (error "monitoring: no port is named for" name))))
+
+;; What the offload job copies to the Storage Box, as (NAME DIRECTORY
+;; EXCLUDES): the hot directories the containers write and the patterns that
+;; are scratch rather than data.  The retention each service is given is what
+;; keeps these small, and it works by deleting - so the copy is what still has
+;; last month's log line after Loki (168h), Prometheus (7d) and Tempo (72h)
+;; have dropped it.  Grafana's `plugins' is the image's plugin bundle unpacked
+;; into the data directory - hundreds of megabytes of the same files on every
+;; host - so it is left out: copying the box's own copy of the image is not
+;; archiving anything.
+(define (monitoring-offload-sources)
+  "Return the (NAME DIRECTORY EXCLUDES) triples the offload job copies."
+  '(("prometheus" "/var/lib/prometheus" ())
+    ("loki" "/var/lib/loki" ())
+    ("tempo" "/var/lib/tempo" ())
+    ("grafana" "/var/lib/grafana" ("/plugins"))
+    ("alloy" "/var/lib/alloy" ())))
 
 ;; The upstream images the stack runs, pinned to the releases this tree was
 ;; last exercised against.  Each is the project's own official image from

@@ -513,6 +513,81 @@
                                         "/heks_vps_backup_verify.prom"))
                         "heks_vps_backup_verified_timestamp_seconds{project=\"demo\"} ")
              #:name "The verification metric names the project"))
+          (lambda () (remove-directory-tree directory)))))
+    (test "A Backup Archives the Deployment's env.scm and Leaves Out What Is Not There"
+      (let* ((directory (make-temporary-directory "heks-vps-backup-includes"))
+             (state (string-append directory "/state"))
+             (dest (string-append directory "/backups"))
+             (password-file (string-append directory "/password"))
+             (plain (string-append directory "/plain.tar.gz"))
+             (output (open-output-string)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (core:mkdir-p state)
+            (core:write-file-atomic (string-append state "/env.scm")
+                                    "(define demo-secret \"s\")\n")
+            (core:write-file-atomic (string-append state "/demo.db")
+                                    "database\n")
+            (core:write-file-atomic password-file "test-secret\n")
+            (assert-equal #:expect 0
+              #:got (parameterize ((current-output-port output)
+                                   (current-error-port output))
+                      (rt:backup-project
+                       #:log-file #f
+                       #:pwd state
+                       #:dest-dir dest
+                       #:name "demo-backup"
+                       #:includes '("env.scm" "no-such-file.scm")
+                       #:sqlite-dbs '()
+                       #:password-file password-file))
+              #:name "The backup succeeds even though one include is missing")
+            (assert-true (contains? (get-output-string output)
+                                    "has no no-such-file.scm, left out")
+              #:name "and it says which name it left out")
+            (let* ((archive-name (car (sort (scandir
+                                             dest
+                                             (lambda (name)
+                                               (not (member name
+                                                            '("." "..")))))
+                                            string<?)))
+                   (archive (string-append dest "/" archive-name)))
+              (assert-equal #:expect 0
+                #:got (rt:run-command
+                       (list "openssl" "enc" "-d" "-aes-256-cbc" "-salt"
+                             "-pbkdf2" "-iter" "100000"
+                             "-in" archive "-out" plain
+                             "-pass" (string-append "file:" password-file)))
+                #:name "The archive decrypts with the deployment's password")
+              (let-values (((code listing)
+                            (rt:run-capture (list "tar" "-tzf" plain))))
+                (assert-equal #:expect 0 #:got code
+                  #:name "The decrypted archive lists")
+                (assert-true (if (string-contains listing "env.scm") #t #f)
+                  #:name "The deployment's env.scm is in the archive")
+                (assert-true (if (string-contains listing "no-such-file.scm")
+                                 #f #t)
+                  #:name "and the name that was not there is not")))
+            ;; A state directory with nothing in it is not an archive with
+            ;; nothing in it: the job fails and says why.
+            (let ((empty (string-append directory "/empty"))
+                  (nothing-output (open-output-string)))
+              (core:mkdir-p empty)
+              (assert-equal #:expect 1
+                #:got (parameterize ((current-output-port nothing-output)
+                                     (current-error-port nothing-output))
+                        (rt:backup-project
+                         #:log-file #f
+                         #:pwd empty
+                         #:dest-dir dest
+                         #:name "empty-backup"
+                         #:includes '("env.scm")
+                         #:sqlite-dbs '()
+                         #:password-file password-file))
+                #:name "A directory with nothing to archive fails the backup")
+              (assert-true (contains? (get-output-string nothing-output)
+                                      "nothing to archive")
+                #:name "and the failure names what was missing")))
           (lambda () (remove-directory-tree directory)))))))
 
 (define (secrets-gfs-suite)
@@ -2039,16 +2114,29 @@
          ("lucidplan" . "/etc/lucidplan")
          ("torikomi" . "/etc/torikomi")
          ("pingwing" . "/etc/pingwing")
-         ("ggg" . "/srv/clone/ggg/trunk")))
+         ("symbanta" . "/etc/symbanta")
+         ("ggg" . "/etc/ggg")
+         ;; A project that is in no container list keeps its state in its
+         ;; checkout, which is what the fallback archives.
+         ("custom-app" . "/srv/clone/custom-app/trunk")))
       (assert-equal #:expect '("wikimusic.db")
         #:got (cadddr (backup-project-spec "wikimusic" "/srv/clone"))
         #:name "and still backs up the database file itself")
-      (assert-equal #:expect '("upload")
+      (assert-equal #:expect '("upload" "env.scm")
         #:got (caddr (backup-project-spec "wikimusic" "/srv/clone"))
         #:name "wikimusic's backup archives the files its users uploaded, beside the database")
-      (assert-equal #:expect '("sunk")
+      (assert-equal #:expect '("sunk" "env.scm")
         #:got (caddr (backup-project-spec "torikomi" "/srv/clone"))
-        #:name "torikomi's backup archives the files it sunk from its state directory"))
+        #:name "torikomi's backup archives the files it sunk from its state directory")
+      (for-each
+       (lambda (project)
+         (assert-true (if (member "env.scm"
+                                  (caddr (backup-project-spec project
+                                                              "/srv/clone")))
+                          #t #f)
+           #:name (format #f "~a's env.scm is backed up with its state" project)))
+       '("wikimusic" "byggsteg" "lucidplan" "torikomi" "pingwing"
+         "symbanta" "ggg")))
     (test "The Image Job Pulls What the Daemons Run"
       (let* ((entries (jobs-entries))
              (script (read-entry "/etc/heks-vps/jobs/pull-app-images.scm" entries))
@@ -2266,6 +2354,61 @@
                                   (services-entries)))
                     "--storage.tsdb.retention.time=14d")
          #:name "and follows the setting")))
+    (test "The Monitoring Data Outlives Its Retention on the Storage Box"
+      (let* ((grafana-argv (rt:monitoring-offload-argv "/var/lib/grafana"
+                                                      "wolkenschlosslagerung"
+                                                      "heks-vps-monitoring/grafana"
+                                                      '("/plugins")))
+            (loki-argv (rt:monitoring-offload-argv "/var/lib/loki"
+                                                   "wolkenschlosslagerung"
+                                                   "heks-vps-monitoring/loki"
+                                                   '()))
+            (entries (jobs-entries))
+            (script (read-entry "/etc/heks-vps/jobs/monitoring-offload.scm"
+                                entries))
+            (cron (read-entry "/etc/cron.d/heks-vps" entries)))
+        (assert-equal #:expect #f #:got (member "--delete" grafana-argv)
+          #:name "The copy runs without --delete: the box keeps what the retention dropped")
+        (assert-true (if (member "/plugins" (cdr (member "--exclude"
+                                                         grafana-argv)))
+                         #t #f)
+          #:name "Grafana's unpacked plugin bundle is left out of the copy")
+        (assert-equal #:expect #f #:got (member "/plugins" loki-argv)
+          #:name "and the services that have none exclude nothing")
+        (assert-equal #:expect "/var/lib/loki/"
+          #:got (list-ref loki-argv (- (length loki-argv) 2))
+          #:name "the trailing slash keeps rsync from nesting the directory")
+        (assert-equal #:expect "wolkenschlosslagerung:heks-vps-monitoring/loki/"
+          #:got (list-ref loki-argv (- (length loki-argv) 1))
+          #:name "and each service lands under its own directory on the box")
+        (assert-true (contains? script "monitoring-offload")
+          #:name "The offload is a job of its own")
+        (assert-true (contains? script (format #f "~s" (set:storage-ssh-alias)))
+          #:name "It copies to the box over the alias the backups use")
+        (assert-true (contains? script (format #f "~s" (set:monitoring-offload-root)))
+          #:name "into the root the setting names")
+        (for-each
+         (lambda (service)
+           (assert-true (contains? script (format #f "/var/lib/~a" service))
+             #:name (format #f "~a's hot directory is copied" service)))
+         '("prometheus" "loki" "tempo" "grafana" "alloy"))
+        (assert-true
+         (contains? cron
+                    (string-append "40 3 * * * root "
+                                   "/etc/heks-vps/jobs/monitoring-offload.scm"))
+         #:name "It runs once a day from the heks-vps cron file")
+        (let ((off (parameterize ((set:monitoring-offload? #f))
+                     (jobs-entries))))
+          (assert-equal #:expect #f
+            #:got (find (lambda (entry)
+                          (string=? (entry-path entry)
+                                    "/etc/heks-vps/jobs/monitoring-offload.scm"))
+                        off)
+            #:name "Turning the offload off leaves its job out of the plan")
+          (assert-equal #:expect #f
+            #:got (contains? (read-entry "/etc/cron.d/heks-vps" off)
+                             "monitoring-offload.scm")
+            #:name "and its cron line with it"))))
     (test "The Monitoring Stack Runs in Rootless Podman Containers"
       (let ((scripts
              (map (lambda (name)
