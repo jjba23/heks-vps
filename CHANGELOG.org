@@ -4,6 +4,9 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.30.1 — 2026-12-18
+- *The monitoring offload creates its directory on the Storage Box.*  rsync creates the destination's last directory itself and no others, so a first run on a box that had never had ~heks-vps-monitoring~ answered ~mkdir "heks-vps-monitoring/prometheus" failed: No such file or directory~ and copied nothing - found by running the job on the host the day it shipped.  The argv carries ~--mkpath~ (rsync 3.2.3 and later; the VPS runs 3.5.2).  tests: the argv carries it.
+
 * v3.30.0 — 2026-12-18
 - *The unattended host follows releases, as soon as they are published.*  ~auto-upgrade.scm~ ran on Monday at 00:00, fast-forwarded ~heks-vps-branch~ and rebooted whether or not anything had changed - a release published on a Tuesday waited six days, and a week with no change was still a reboot.  It now runs every quarter of an hour and asks for the newest release: ~upgrade-checkout~ gained ~#:release-tags?~, which checks the checkout out at the newest ~vX.Y.Z~ tag the branch carries (~git tag --merged origin/<branch> --sort=-v:refname~) instead of the branch tip, so a host runs what was released rather than a commit somebody pushed.  The manual ~heks-vps upgrade~ keeps following the branch.  A run with nothing to do does nothing at all - no ~xbps-install -Suy~, no apply, no reboot - and the weekly half stays as ~package-interval-days~ (seven) since ~/var/lib/heks-vps/last-package-update~, so a month without a release still brings the packages.  tests: the adopted checkout moves to the newest tag and not the untagged head; a host at the newest release with fresh packages runs no command and writes no marker; eight days on, the packages, the apply and the reboot still run; the cron line is the quarter hour.  docs: ~docs/operations.org~, ~docs/deployment.org~, ~docs/disaster-recovery.org~, ~docs/configuration.org~ and the README.
 

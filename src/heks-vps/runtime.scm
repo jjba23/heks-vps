@@ -1732,8 +1732,13 @@ There is no `--delete', for the same reason the backup upload has none: the
 box is where this data goes to outlive the retention that deletes it here.  A
 run that found the source emptied - a service started on a fresh disk, a
 directory recreated - would otherwise empty the box's copy as well, and the
-box's copy is the only one left once the retention window has passed."
-  (append (list "rsync" "-a" "--timeout=600"
+box's copy is the only one left once the retention window has passed.
+
+`--mkpath' is what makes the first run work: rsync creates the destination's
+last directory itself and no others, so a box that has never had
+`heks-vps-monitoring' answered `mkdir ... failed: No such file or directory'
+and copied nothing at all."
+  (append (list "rsync" "-a" "--mkpath" "--timeout=600"
                 "--partial-dir=.rsync-partial"
                 "--exclude" ".rsync-partial")
           (append-map (lambda (pattern)

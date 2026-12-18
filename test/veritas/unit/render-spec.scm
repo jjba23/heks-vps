@@ -2409,6 +2409,8 @@
             (cron (read-entry "/etc/cron.d/heks-vps" entries)))
         (assert-equal #:expect #f #:got (member "--delete" grafana-argv)
           #:name "The copy runs without --delete: the box keeps what the retention dropped")
+        (assert-true (if (member "--mkpath" loki-argv) #t #f)
+          #:name "and with --mkpath, so a first run creates the box's root itself")
         (assert-true (if (member "/plugins" (cdr (member "--exclude"
                                                          grafana-argv)))
                          #t #f)
