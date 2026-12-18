@@ -26,6 +26,7 @@
             current-epoch
             mounted-points
             wait-for-mount
+            wait-for-resolver
             escape-label
             first-token-number
             string-replace-all
@@ -162,6 +163,37 @@ the whole box or of the database's own subdirectory."
   (let loop ((remaining seconds))
     (cond
      ((mount-covers? mount-point (mounted-points #:file file)) #t)
+     ((<= remaining 0) #f)
+     (else (sleeper 2) (loop (- remaining 2))))))
+
+(define (resolv-conf-resolver? line)
+  "Return #t when LINE of a resolv.conf names a nameserver address."
+  (let ((parts (string-tokenize line)))
+    (and (pair? parts)
+         (string=? (car parts) "nameserver")
+         (pair? (cdr parts)))))
+
+(define* (wait-for-resolver #:key
+                            (file "/etc/resolv.conf")
+                            (seconds 60)
+                            (sleeper sleep))
+  "Wait until FILE names a nameserver; return #t, or #f after SECONDS.
+
+Podman copies the host's /etc/resolv.conf into a container when the container
+starts, and runit starts this host's container services at boot, in parallel
+with dhcpcd - which writes /etc/resolv.conf when its lease arrives.  A
+container started before that keeps an empty resolv.conf for its whole life:
+every name asked for inside it fails with `Could not resolve host', which is
+how byggsteg's job on heks-vps could not reach github.com.
+
+A nameserver line with no address is not a resolver yet, and dhcpcd rewrites
+the file in place (`cat new > /etc/resolv.conf'), so a wait that asked only
+for the file to exist would be answered by a half-written one."
+  ;; shortcut: a nameserver that changes on a later lease is not seen by a
+  ;; container that is already running; restart the container services then.
+  (let loop ((remaining seconds))
+    (cond
+     ((any resolv-conf-resolver? (read-lines-safe file)) #t)
      ((<= remaining 0) #f)
      (else (sleeper 2) (loop (- remaining 2))))))
 

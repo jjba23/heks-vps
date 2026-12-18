@@ -844,6 +844,7 @@ A range that is missing or too small fails there with
   without it.  ~restart-services~ gives ~sv~ thirty seconds (~sv -w 30~) rather
   than its seven, which is short for a container that is still closing its
   database.
+- A container service waits for the host's resolver before it starts (~wait-for-resolver~ in ~(heks-vps core)~).  Podman copies the host's ~/etc/resolv.conf~ into the container as it starts, and runit starts these services at boot beside ~dhcpcd~, which writes that file when its lease arrives: every container started before that carries an empty ~/etc/resolv.conf~ for as long as it runs, and a name asked for inside it fails with ~Could not resolve host~.  Measured on heks-vps: after a reboot, every container but the one started minutes later had no ~nameserver~ line at all, and byggsteg's job could not fetch ~github.com~.  The wait reads a ~nameserver~ line with an address in it and gives up after the same minute the image wait uses, refusing to start the container rather than start one that resolves nothing.
 - Podman is run from the job's working directory, and it refuses to start in a
   directory the account cannot read: cron runs as root from ~/root~, so
   ~podman-as-user~ (and ~podman-prune~ and ~cache-clean~, which use ~sudo -u~)

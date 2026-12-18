@@ -912,6 +912,15 @@ times."
                       name image user wait-seconds)
               (sleep wait-seconds)
               (wait)))
+          ;; Podman copies the host's /etc/resolv.conf into the container as it
+          ;; starts, and this service is started at boot beside dhcpcd: started
+          ;; earlier, the container carries an empty resolv.conf and no name
+          ;; resolves inside it for as long as it runs.
+          (unless (wait-for-resolver #:seconds wait-seconds)
+            (format (current-error-port)
+                    "~a: no nameserver in /etc/resolv.conf after ~a seconds; not starting the container, where nothing could resolve a name~%"
+                    name wait-seconds)
+            (exit 1))
           (let* ((all-mounts
                   (delete-duplicates
                    (append (list directory state-directory)
@@ -1264,12 +1273,24 @@ rather than exiting into a runit restart every second."
           (catch #t (lambda () (chown state uid gid)) (lambda args #f))
           (write-container-env-file! env-file (env-list env)
                                      #:owner user #:group "users")
+          ;; The log is opened before the waits: what this service is waiting
+          ;; for is the line an operator opens it to read.
+          (redirect-to-log! log-file)
           (let wait ()
             (unless (zero? (podman-image-exists user image))
               (format #t "~a: waiting for the image ~a to be loaded into ~a's Podman storage; waiting ~a seconds - the pull-app-images job fetches it~%"
                       name image user wait-seconds)
               (sleep wait-seconds)
               (wait)))
+          ;; Podman copies the host's /etc/resolv.conf into the container as it
+          ;; starts, and this service is started at boot beside dhcpcd: started
+          ;; earlier, the container carries an empty resolv.conf and no name
+          ;; resolves inside it for as long as it runs.
+          (unless (wait-for-resolver #:seconds wait-seconds)
+            (format (current-error-port)
+                    "~a: no nameserver in /etc/resolv.conf after ~a seconds; not starting the container, where nothing could resolve a name~%"
+                    name wait-seconds)
+            (exit 1))
           (let* ((argv (append
                         (podman-run-options container-name
                                             #:userns? #t
