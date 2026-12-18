@@ -226,15 +226,20 @@ for every setting, the CLI reference and environment variables.
 
 * Testing
 
-The unit tests use Veritas.  With Guile and Veritas site files on the load
-path:
+The unit tests use Veritas, and the gate runs in the shell this repository
+pins - ~channels.scm~ and ~manifest.scm~ - through ~guix time-machine~:
 
 #+begin_src sh
-for spec in cve-security-spec render-spec install-spec root-paths-spec provision-spec; do
-  GUILE_AUTO_COMPILE=0 guile --no-auto-compile \
-    -L src -L test -L /usr/share/guile/site/3.0 \
-    -c "((@ (veritas unit $spec) spec))"
-done
+maak test          # the five suites, one Guile process each
+maak check         # suites, module loads, parse, both renders, version check
+#+end_src
+
+The same suite by hand, in the same shell:
+
+#+begin_src sh
+guix time-machine --channels=channels.scm -- shell -m manifest.scm -- \
+  guile --no-auto-compile -L src -L test \
+  -c "((@ (veritas unit render-spec) spec))"
 #+end_src
 
 The test suites cover the CVE parser/KEV matching and security textfile,

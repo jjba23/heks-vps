@@ -1,8 +1,11 @@
 #+TITLE: Testing and verification
 
 The project is pure Guile Scheme; every module loads with
-~guile --no-auto-compile -L src~.  The unit tests use Veritas from
-~/usr/share/guile/site/3.0~ on the development host.
+~guile --no-auto-compile -L src~.  The gate runs in the shell ~channels.scm~
+and ~manifest.scm~ pin, through ~guix time-machine --channels=channels.scm --
+shell -m manifest.scm~: the Guile that runs the suite and the Veritas that
+runs the specs are the releases the jointhefreeworld channel names, the same
+ones the builds use, and not whatever the machine has installed.
 
 * Running the unit tests
 
@@ -13,22 +16,25 @@ maak test
 maak check       # suites, module loads/parse, render smoke test, ISO include render, version-check
 #+end_src
 
-~maak test~ looks for Veritas in ~$VERITAS_SOURCE~ when it is set, then in
-~/tmp/veritas/src~, then in ~/usr/share/guile/site/3.0~, and runs each spec in
-its own Guile process.  To run a suite by hand:
+~maak test~ runs each spec in its own Guile process, in the pinned shell;
+~maak check~ adds the module loads, the parse of the tree's own Scheme, both
+renders and the version check, all in the same shell.  The tasks that act on
+a host - ~stage~, ~iso-build~, ~secrets~, ~audit~ - keep running the
+checkout's own launcher, because they run where no Guix is pinned.  To run a
+suite by hand, in the same shell the task uses:
 
 #+begin_src sh
-for spec in cve-security-spec render-spec install-spec root-paths-spec provision-spec; do
-  GUILE_AUTO_COMPILE=0 guile --no-auto-compile \
-    -L src -L test -L /usr/share/guile/site/3.0 \
-    -c "((@ (veritas unit $spec) spec))"
-done
+guix time-machine --channels=channels.scm -- shell -m manifest.scm -- \
+  guile --no-auto-compile -L src -L test \
+  -c "((@ (veritas unit render-spec) spec))"
 #+end_src
 
-Each run prints the Veritas report and exits 0 when all assertions pass.
-On CI Veritas is checked out at the pinned commit in
-~.github/workflows/ci.yml~ and passed with ~-L /tmp/veritas/src~ instead of
-~/usr/share/guile/site/3.0~.
+Each run prints the Veritas report and exits 0 when all assertions pass.  The
+manifest also pins the programs the specs shell out to - ~tar~, ~gzip~,
+~openssl~, ~git~, ~sqlite~ - so a spec exercises the tool the pin names.
+On CI (ubuntu-latest, no Guix) ~.github/workflows/ci.yml~ installs Guile from
+apt, checks Veritas out at the pinned commit in ~.github/workflows/ci.yml~ and
+passes it with ~-L /tmp/veritas/src~ instead of the pinned shell.
 
 * Continuous integration
 

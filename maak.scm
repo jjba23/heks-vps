@@ -9,10 +9,16 @@
 ;; them, or `maak TASK [ARGS]`.  Every task changes to the checkout root
 ;; before it runs, so `maak -C src render` works the same as `maak render`.
 ;;
-;; The tests use Veritas from /usr/share/guile/site/3.0 when it is
-;; installed there, or from $VERITAS_SOURCE (default /tmp/veritas/src) in
-;; another checkout.  Staging tasks create temporary fixture secrets when
-;; neither $HEKS_VPS_SECRETS nor all four files in /etc/secrets exist.
+;; The gate - the suites, the module loads, the parse of the tree's own
+;; Scheme and the renders - runs in the shell `channels.scm' and `manifest.scm'
+;; pin, through `guix time-machine --channels=channels.scm -- shell -m
+;; manifest.scm': the Guile and the Veritas that judge this tree are the
+;; releases the channel names, not whatever the machine has installed.  The
+;; tasks that act on a host - `stage', `iso-build', `secrets', `audit' - run
+;; the checkout's own launcher, because they run where no Guix is pinned.
+;;
+;; Staging tasks create temporary fixture secrets when neither
+;; $HEKS_VPS_SECRETS nor all four files in /etc/secrets exist.
 
 ;;; Code:
 
@@ -29,7 +35,8 @@
   #:use-module ((maak shell) #:select (capture which))
   #:use-module ((maak shell) #:select (home-dir require-command shell-quote
                                           with-directory write-file))
-  #:use-module ((maak dsl) #:select (mkdir-p with-load-path))
+  #:use-module ((maak dsl) #:select (mkdir-p with-load-path time-machine
+                                            time-machine-manifest-shell))
   #:export (default test check render stage iso-render iso-build secrets
             audit version version-check release fmt help backup-fetch))
 
@@ -561,30 +568,40 @@ instead of reading them as its own."
     (log-info "~a ~a matches prelude.scm and CHANGELOG.org."
               package-name version)))
 
-(define (veritas-source-directory)
-  (let ((candidates
-         (append (if (getenv "VERITAS_SOURCE")
-                     (list (getenv "VERITAS_SOURCE"))
-                     '())
-                 (list "/tmp/veritas/src" "/usr/share/guile/site/3.0"))))
-    (or (find (lambda (directory)
-                (file-exists? (string-append directory "/veritas/veritas.scm")))
-              candidates)
-        (task-error "Veritas was not found"
-                    #:hint "Install Veritas into /usr/share/guile/site/3.0 or set VERITAS_SOURCE to its src directory."))))
+;; Guile as this repository pins it: the interpreter is the one `channels.scm'
+;; and `manifest.scm' name, reached through `guix time-machine' so the pinned
+;; Guix is what resolves the pin.  `GUILE_AUTO_COMPILE=0' and
+;; `--no-auto-compile' keep a gate from writing .go files into the checkout it
+;; is judging.
+(define* (pinned-guile cmd-parts #:key (verbose? #f) (dev-null? #f))
+  "Run CMD-PARTS as `guile' in the shell channels.scm and manifest.scm pin.
+
+Each part is quoted for the shell because the runner joins them into one
+command line, and a `-c' expression carries parentheses the shell would
+otherwise read itself."
+  (time-machine-manifest-shell
+   (append (list "guile" "--no-auto-compile")
+           (map shell-quote cmd-parts))
+   #:env '("GUILE_AUTO_COMPILE=0")
+   #:verbose? verbose?
+   #:dev-null? dev-null?))
 
 (define (test)
-  "Run the Veritas unit suites in separate Guile processes."
-  (let ((veritas (veritas-source-directory))
-        (specs '("cve-security-spec" "render-spec" "install-spec"
+  "Run the Veritas unit suites in the pinned shell, one process each.
+
+Every spec is a Guile process of its own, so a suite that raises takes only
+itself down and the log says which one it was.  Veritas and Guile are the
+releases `channels.scm' pins: the suite that judges a change is the suite the
+build would run, not the one on the machine that happens to be typing."
+  (let ((specs '("cve-security-spec" "render-spec" "install-spec"
                  "root-paths-spec" "provision-spec")))
     (for-each
      (lambda (spec)
        (log-info "Running ~a" spec)
-       (run (list "env" "GUILE_AUTO_COMPILE=0" "guile" "--no-auto-compile"
-                  "-L" "src" "-L" "test" "-L" veritas
-                  "-L" "/usr/share/guile/site/3.0"
-                  "-c" (format #f "((@ (veritas unit ~a) spec))" spec))))
+       (pinned-guile (list "-L" "src" "-L" "test"
+                           "-c" (format #f "((@ (veritas unit ~a) spec))"
+                                        spec))
+                     #:verbose? #t))
      specs)))
 
 (define (source-module-names)
@@ -594,31 +611,40 @@ instead of reading them as its own."
                (sort (scandir "src/heks-vps") string<?))))
 
 (define (module-load-check)
-  "Load every module under src/heks-vps in a fresh Guile process."
-  (for-each
-   (lambda (module)
-     (log-info "Loading (heks-vps ~a)" module)
-     (run (list "env" "GUILE_AUTO_COMPILE=0" "guile" "--no-auto-compile"
-                "-L" "src" "-c"
-                (format #f "(use-modules (heks-vps ~a))" module))))
-   (source-module-names)))
+  "Load every module under src/heks-vps, in one pinned Guile process.
 
-(define (parse-repository-file path)
-  "Read PATH with Guile's reader to check its Scheme syntax."
-  (log-info "Parsing ~a" path)
-  (run (list "env" "GUILE_AUTO_COMPILE=0" "guile" "--no-auto-compile"
-             "-c"
-             (format #f "(call-with-input-file ~s (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))"
-                     path))))
+One process and not one per module: starting the pinned shell is the
+expensive part, and the log names each module before it is loaded, so a
+module that fails is still the one the log was last about."
+  (let ((modules (source-module-names)))
+    (log-info "Loading ~a modules" (length modules))
+    (pinned-guile
+     (list "-L" "src" "-c"
+           (string-concatenate
+            (map (lambda (module)
+                   (format #f "(use-modules (heks-vps ~a))~%" module))
+                 modules))))))
 
 (define (parse-repository-files)
-  (for-each parse-repository-file
-            '("config.scm" "maak.scm" "bin/heks-vps")))
+  "Read the repository's own Scheme files with Guile's reader, in one process.
+
+`config.scm' and `maak.scm' are read by the Guile the pin names, and the
+launcher is read too: a file that does not parse is a task that fails before
+it runs, and the reader is the one that would fail on it."
+  (let ((files '("config.scm" "maak.scm" "bin/heks-vps" "manifest.scm")))
+    (log-info "Parsing ~a" (string-join files ", "))
+    (pinned-guile
+     (list "-c"
+           (string-concatenate
+            (map (lambda (path)
+                   (format #f "(call-with-input-file ~s (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))~%"
+                           path))
+                 files))))))
 
 (define (render . args)
   "List the install plan or print one planned file.
 Arguments are passed to `bin/heks-vps render`."
-  (run (append (list "./bin/heks-vps" "render") args)))
+  (pinned-guile (append (list "-s" "bin/heks-vps" "render") args)))
 
 (define (stage . args)
   "Stage the install plan under /tmp/heks-vps-stage by default.
@@ -635,7 +661,7 @@ after-action, the Void repository and every public key file in
 `iso-ssh-key-files'.  A directory argument writes the tree there instead of
 under /tmp/heks-vps-iso; arguments after `--' are passed to
 `bin/heks-vps iso render'."
-  (run (append (list "./bin/heks-vps" "iso" "render") args)))
+  (pinned-guile (append (list "-s" "bin/heks-vps" "iso" "render") args)))
 
 (define (iso-build . args)
   "Build the unattended provisioning ISO (needs root).
@@ -660,33 +686,40 @@ for one build:
 
 (define (check)
   "Run the test suites, load every module, parse the repository Scheme files,
-a render smoke check, an ISO include render and the version check."
+a render smoke check, an ISO include render and the version check.
+
+The gate asks in the pinned shell, so what it proves is what the pin does: the
+suites and the renders run in the Guile, the Veritas and the libraries
+`channels.scm' names, whether or not the machine that runs the gate has them."
   (test)
   (module-load-check)
   (parse-repository-files)
-  (run (list "./bin/heks-vps" "render") #:dev-null? #t)
+  (pinned-guile (list "-s" "bin/heks-vps" "render") #:dev-null? #t)
   (let ((directory (format #f "/tmp/heks-vps-check-iso-~a" (getpid))))
     (dynamic-wind
       (lambda () #t)
       (lambda ()
-        (run (list "./bin/heks-vps" "iso" "render" directory)
-             #:dev-null? #t))
+        (pinned-guile (list "-s" "bin/heks-vps" "iso" "render" directory)
+                      #:dev-null? #t))
       (lambda () (remove-tree directory))))
   (version-check))
 
 (define (fmt)
-  "Format every Scheme file with `guix style -f`."
-  (let ((guix (which "guix")))
-    (unless guix
-      (task-error "guix is not installed"
-                  #:hint "Install GNU Guix to run `maak fmt`."))
-    (for-each
-     (lambda (file)
-       (log-info "Formatting ~a" file)
-       (run (list guix "style" "-f" file)))
-     (append (tree-files "src")
-             (tree-files "test")
-             (list "config.scm" "maak.scm")))))
+  "Format every Scheme file with `guix style -f`, from the pinned Guix.
+
+The formatter is the pin's: `guix style' writes the tree the way the Guix that
+`channels.scm' names would write it, so two machines formatting the same
+commit produce the same file."
+  (unless (which "guix")
+    (task-error "guix is not installed"
+                #:hint "Install GNU Guix to run `maak fmt`."))
+  (for-each
+   (lambda (file)
+     (log-info "Formatting ~a" file)
+     (time-machine (list "style" "-f" file)))
+   (append (tree-files "src")
+           (tree-files "test")
+           (list "config.scm" "maak.scm" "manifest.scm"))))
 
 (define (git-tag-exists? tag)
   (not (string-null?
