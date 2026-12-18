@@ -2004,6 +2004,28 @@ one of its directories looks like."
         (string-trim-both output)
         "unknown")))
 
+(define (newest-release-tag directory branch)
+  "Return the newest vX.Y.Z tag that is an ancestor of origin/BRANCH, or #f.
+
+Git sorts the tags as versions rather than as strings - `--sort=-v:refname` -
+so v0.10.0 comes after v0.9.0 and v3.30.0 after v3.29.0.  `--merged` is what
+makes a tag a *release* this branch carries: a tag on an unmerged branch is
+somebody else's release and not what this host should run."
+  (let-values (((status output)
+                (git-in directory "tag" "--list" "v*"
+                        "--merged" (string-append "origin/" branch)
+                        "--sort=-v:refname")))
+    (and (zero? status)
+         (let ((tags (string-tokenize output)))
+           (and (pair? tags) (car tags))))))
+
+(define (commit-of directory revision)
+  "Return the commit REVISION names in DIRECTORY, or #f."
+  (let-values (((status output)
+                (git-in directory "rev-parse" "--verify" "--quiet"
+                        (string-append revision "^{commit}"))))
+    (and (zero? status) (string-trim-both output))))
+
 ;; The sentence a snapshot that matches no commit is refused with.  Such a tree
 ;; was edited after it was copied - or the ISO was built from a checkout with
 ;; uncommitted changes - and adopting it would replace those files with the
@@ -2035,7 +2057,8 @@ root on every apply."
                            (repository #f)
                            (branch "main")
                            (commit-file "/etc/heks-vps/iso-commit")
-                           (search-depth 300))
+                           (search-depth 300)
+                           (release-tags? #f))
   "Bring DIRECTORY to the latest commit of REPOSITORY's BRANCH.
 
 Returns (values STATUS MESSAGE): 0 and what happened, or 1 and why not.
@@ -2047,7 +2070,13 @@ made from - the one the ISO recorded, or one whose tree is exactly what is on
 disk - and points the branch at it, which makes the update to the latest
 commit a fast-forward.  A tree that matches no commit, and a checkout whose
 local changes would be overwritten, are refused with the paths in the message
-rather than silently replaced."
+rather than silently replaced.
+
+With RELEASE-TAGS? the tree moves to the newest vX.Y.Z tag of the branch - the
+release - rather than to the branch's tip: a host runs what was released and
+not a commit somebody pushed.  That is what the unattended job asks for; the
+manual `heks-vps upgrade' keeps the branch, since a person typing it is asking
+what main says."
   (define (result status message) (values status message))
   (let* ((git-directory (string-append directory "/.git"))
          ;; A copy from the medium has no `.git` at all; one whose adoption was
@@ -2115,17 +2144,37 @@ rather than silently replaced."
               (if (not (car adopted))
                   (result 1 (cdr adopted))
                   (let ((before (checkout-revision directory)))
-                    (let-values (((merged _)
-                                  (git-in directory "merge" "--quiet"
-                                          "--ff-only" remote)))
-                      (if (not (zero? merged))
-                          (result 1 (format #f "cannot fast-forward ~a to ~a: the checkout has local changes or a diverged history (git -C ~a status says which)"
-                                            branch remote directory))
-                          (let ((after (checkout-revision directory)))
-                            (result 0
-                                    (if (string=? before after)
-                                        (format #f "already at ~a" after)
-                                        (format #f "~a -> ~a" before after)))))))))))))))
+                    (if release-tags?
+                        ;; The release, not the branch tip: the newest tag the
+                        ;; branch carries, checked out by its name so the
+                        ;; checkout says which release it runs.
+                        (let ((tag (newest-release-tag directory branch)))
+                          (if (not tag)
+                              (result 1 (format #f "no release tag (v*) is an ancestor of ~a in ~a"
+                                                remote directory))
+                              (if (equal? (commit-of directory "HEAD")
+                                          (commit-of directory tag))
+                                  (result 0 (format #f "already at ~a" tag))
+                                  (let-values (((checked-out _)
+                                                (git-in directory "checkout"
+                                                        "--quiet" "--detach"
+                                                        tag)))
+                                    (if (not (zero? checked-out))
+                                        (result 1 (format #f "cannot check out ~a: the checkout has local changes (git -C ~a status says which)"
+                                                          tag directory))
+                                        (result 0 (format #f "~a -> ~a"
+                                                          before tag)))))))
+                        (let-values (((merged _)
+                                      (git-in directory "merge" "--quiet"
+                                              "--ff-only" remote)))
+                          (if (not (zero? merged))
+                              (result 1 (format #f "cannot fast-forward ~a to ~a: the checkout has local changes or a diverged history (git -C ~a status says which)"
+                                                branch remote directory))
+                              (let ((after (checkout-revision directory)))
+                                (result 0
+                                        (if (string=? before after)
+                                            (format #f "already at ~a" after)
+                                            (format #f "~a -> ~a" before after))))))))))))))))
 
 (define* (auto-upgrade #:key
                        (log-file "/var/log/heks-vps/auto-upgrade.log")
@@ -2134,38 +2183,76 @@ rather than silently replaced."
                        (branch "main")
                        (commit-file "/etc/heks-vps/iso-commit")
                        (marker-file "/var/lib/heks-vps/last-upgrade")
+                       (package-marker-file "/var/lib/heks-vps/last-package-update")
+                       (package-interval-days 7)
+                       (release-tags? #t)
                        (command-runner run-command)
                        (now (current-epoch)))
+  "Bring the host to the newest release, when there is one, and to a reboot.
+
+The job the cron runs on the host.  It asks the checkout for the newest
+*vX.Y.Z* release of the branch (RELEASE-TAGS?), and when the tree moves it
+updates the packages, applies the new tree and reboots - a release is the
+whole of what an unattended host needs to pick up, and it is picked up as soon
+as it is published rather than on a weekday.
+
+A run with nothing to do does nothing: no package update, no apply, no
+reboot.  That is what makes the job cheap enough to ask often.  The weekly
+half stays: PACKAGE-INTERVAL-DAYS since the last package update and the
+packages are brought up to date even when no release happened, which is the
+only reason a host with no releases for a month still gets them."
   (run-job
    log-file
    (lambda ()
      (unless (directory? checkout-directory)
        (error "auto-upgrade: checkout directory does not exist" checkout-directory))
-     (let-values (((status message)
-                   (upgrade-checkout #:directory checkout-directory
-                                     #:repository repository
-                                     #:branch branch
-                                     #:commit-file commit-file)))
-       (if (zero? status)
-           (format #t "auto-upgrade: heks-vps ~a~%" message)
-           (format (current-error-port)
-                   "auto-upgrade: heks-vps not updated (~a), continuing with the installed tree~%"
-                   message)))
-     (let ((status (command-runner (list "xbps-install" "-Suy"))))
-       (unless (zero? status)
-         (error "auto-upgrade: xbps-install -Suy failed" status)))
-     (let ((launcher (string-append (string-trim-right checkout-directory #\/)
-                                    "/bin/heks-vps")))
-       (setenv "HEKS_VPS_ROOT" checkout-directory)
-       (let ((status (command-runner (list launcher "apply"))))
-         (unless (zero? status)
-           (error "auto-upgrade: heks-vps apply failed" status))))
-     (write-file-atomic marker-file
-                        (format #f "~a\n" now)
-                        #:mode #o644)
-     (format #t "auto-upgrade: upgraded and wrote ~a; rebooting~%" marker-file)
-     (command-runner (list "reboot"))
-     0)))
+     (let* ((before (checkout-revision checkout-directory))
+            (tree-changed? #f))
+       (let-values (((status message)
+                     (upgrade-checkout #:directory checkout-directory
+                                       #:repository repository
+                                       #:branch branch
+                                       #:commit-file commit-file
+                                       #:release-tags? release-tags?)))
+         (if (zero? status)
+             (begin
+               (set! tree-changed?
+                     (not (string=? before (checkout-revision checkout-directory))))
+               (format #t "auto-upgrade: heks-vps ~a~%" message))
+             (format (current-error-port)
+                     "auto-upgrade: heks-vps not updated (~a), continuing with the installed tree~%"
+                     message)))
+       (let* ((last-packages (first-token-number package-marker-file 0))
+              ;; Never updated is due, whatever the clock says: a marker that
+              ;; is absent reads as 0, and a host that has never run this job
+              ;; has never had its packages updated by it either.
+              (packages-due? (or (zero? last-packages)
+                                 (> (- now last-packages)
+                                    (* package-interval-days 86400)))))
+         (if (not (or tree-changed? packages-due?))
+             (begin
+               (format #t "auto-upgrade: nothing to do - the tree is the newest release and the packages were updated less than ~a days ago~%"
+                       package-interval-days)
+               0)
+             (begin
+               (let ((status (command-runner (list "xbps-install" "-Suy"))))
+                 (unless (zero? status)
+                   (error "auto-upgrade: xbps-install -Suy failed" status)))
+               (let ((launcher (string-append (string-trim-right checkout-directory #\/)
+                                              "/bin/heks-vps")))
+                 (setenv "HEKS_VPS_ROOT" checkout-directory)
+                 (let ((status (command-runner (list launcher "apply"))))
+                   (unless (zero? status)
+                     (error "auto-upgrade: heks-vps apply failed" status))))
+               (write-file-atomic marker-file
+                                  (format #f "~a\n" now)
+                                  #:mode #o644)
+               (write-file-atomic package-marker-file
+                                  (format #f "~a\n" now)
+                                  #:mode #o644)
+               (format #t "auto-upgrade: upgraded and wrote ~a; rebooting~%" marker-file)
+               (command-runner (list "reboot"))
+               0)))))))
 
 ;;; ====== Certbot and HTTPS ======
 

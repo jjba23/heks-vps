@@ -52,8 +52,10 @@ them and prints ~REPLACE-ME-*~ placeholders.
 On an installed server, ~sudo heks-vps upgrade~ fetches the latest heks-vps
 and applies it - the checkout an unattended install leaves behind is adopted
 into git history first, so the update is a fast-forward.  ~--no-apply~ fetches
-without applying.  The weekly ~auto-upgrade~ cron job does the same unattended,
-with a package update and a reboot.
+without applying.  The quarter-hourly ~auto-upgrade~ cron job follows the
+newest release tag instead and does nothing while the host is current: when a
+release moves the tree (or a week has passed since the last package update) it
+updates the packages, applies and reboots.
 
 ~render~ and ~stage~ load ~config.scm~ from the checkout root.  ~stage~ writes
 the complete machine under ~--root~ without touching the host.  Review the

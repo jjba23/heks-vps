@@ -365,7 +365,13 @@ fills the admin account's rootless Podman storage for both."
             ;; storage; the daemon is restarted with it the next hour.
             (cron-line "12 * * * *" "root"
                        (job-script-path 'pull-app-images))
-            (cron-line "0 0 * * 1" "root"
+            ;; Every quarter of an hour, and cheap when there is nothing to
+            ;; do: the job asks the checkout for the newest release and, when
+            ;; the tree is already it and the packages were updated within the
+            ;; week, exits without a package update, an apply or a reboot.  A
+            ;; release published to the forge is a host that has it within the
+            ;; quarter hour; a week without one still brings the packages.
+            (cron-line "*/15 * * * *" "root"
                        (job-script-path 'auto-upgrade)))
            ;; Once a day, clear of the hours the backup jobs and the GFS run
            ;; use: the copy is incremental, so a run that finds nothing new

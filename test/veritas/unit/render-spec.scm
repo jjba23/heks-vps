@@ -368,7 +368,11 @@
                                         (set:checkout-directory)))
           #:name "The cron job names the checkout directory")
         (assert-equal #:expect #f #:got (contains? script "#:admin-user")
-          #:name "The root job does not run an admin-owned checkout")))
+          #:name "The root job does not run an admin-owned checkout")
+        (assert-true
+         (contains? (read-entry "/etc/cron.d/heks-vps" (jobs-entries))
+                    "*/15 * * * * root /etc/heks-vps/jobs/auto-upgrade.scm")
+         #:name "The job asks every quarter of an hour for a new release")))
     (test "PostgreSQL Uses pg_dumpall in Scheme"
       (let ((script (caddr (assoc 'backup-postgres (backup-jobs)))))
         (assert-true (contains? script "dump-backup")

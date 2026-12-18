@@ -253,12 +253,15 @@ refusal also names the paths that differ from it, which is how a copy missing
 a whole tracked directory (`test' was left out of the medium's copy until
 v3.21.1) reads: `against <commit>: test/...'.
 
-~auto-upgrade.scm~ runs the same step from cron as root every Monday at 00:00
-(and ~xbps-install -Suy~ before it, and a reboot after), so an unattended
-machine follows the repository without anyone logging in.  Because the
-checkout is owned by root, the admin account cannot change the code the root
-cron job executes.  The wrapper installed at ~/usr/local/bin/heks-vps~ always
-runs the CLI from ~/etc/byggsteg/job-clone/heks-vps/trunk~.
+~auto-upgrade.scm~ runs from cron as root every quarter of an hour and follows
+the *releases*: it checks the checkout out at the newest ~vX.Y.Z~ tag of the
+branch, and only then - or when a week has passed since the last package
+update - runs ~xbps-install -Suy~, reapplies the plan and reboots.  A run with
+nothing new does nothing, so an unattended machine has a published release
+within the quarter hour without anyone logging in.  Because the checkout is
+owned by root, the admin account cannot change the code the root cron job
+executes.  The wrapper installed at ~/usr/local/bin/heks-vps~ always runs the
+CLI from ~/etc/byggsteg/job-clone/heks-vps/trunk~.
 
 To see what a newer tree would change before applying it, fetch it and read
 the log and the rendered plan first:

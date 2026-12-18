@@ -217,7 +217,8 @@ storage.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
 (restarting every application daemon, after applying its image's migrations
 with ~migrate-app-daemons~), the backup and prune jobs, the radio
 health check every five minutes and the radio scan daily at 04:20,
-~auto-upgrade.scm~ on Monday at 00:00 and, when monitoring is enabled and
+~auto-upgrade.scm~ every quarter of an hour (it asks for the newest release and
+does nothing while the host is current) and, when monitoring is enabled and
 ~monitoring-offload?~ says so, ~monitoring-offload.scm~ daily at 03:40: it
 copies the monitoring stack's hot directories to the Storage Box without
 ~--delete~, so the data Prometheus's, Loki's and Tempo's retention deletes on
@@ -738,11 +739,22 @@ are sized for a machine that carries this stack's services; each one is a
 setting in ~(heks-vps settings)~, so a VPS with more or less RAM changes the
 number rather than the rendered file.
 
-~auto-upgrade.scm~ runs from cron as root every Monday at 00:00: it
-fast-forwards the root-owned checkout to the latest commit, updates packages
-with ~xbps-install -Suy~, reapplies the plan, and reboots.  ~heks-vps~ itself
-runs from ~/etc/byggsteg/job-clone/heks-vps/trunk~ through the wrapper
-~/usr/local/bin/heks-vps~.
+~auto-upgrade.scm~ runs from cron as root every quarter of an hour and asks
+for the newest *release*: it fetches the tags and checks the root-owned
+checkout out at the newest ~vX.Y.Z~ tag the branch carries (~heks-vps-branch~
+is the branch the tags are read from).  A host runs what was released and not a
+commit somebody pushed; the manual ~heks-vps upgrade~ keeps the branch, since a
+person typing it is asking what ~main~ says.  When the tree does not move the
+job does nothing: no package update, no apply, no reboot - which is what makes
+asking every quarter of an hour cheap.  When the tree moves, or when
+~/var/lib/heks-vps/last-package-update~ is more than ~package-interval-days~
+(seven) old, it runs ~xbps-install -Suy~, reapplies the plan from the checkout
+and reboots: a release published to the forge is a host that has it within the
+quarter hour, and a month without a release still brings the packages weekly.
+The job writes ~/var/lib/heks-vps/last-upgrade~ and
+~/var/lib/heks-vps/last-package-update~ beside the marker the reboot reads.
+~heks-vps~ itself runs from ~/etc/byggsteg/job-clone/heks-vps/trunk~ through
+the wrapper ~/usr/local/bin/heks-vps~.
 
 The checkout is a fast-forward of the repository even after an unattended
 install from the ISO: the medium's copy has no git history, so the upgrade

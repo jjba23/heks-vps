@@ -549,6 +549,7 @@
                        #:log-file #f
                        #:checkout-directory checkout
                        #:marker-file marker
+                       #:package-marker-file (string-append directory "/last-packages")
                        #:now 4242
                        #:command-runner
                        (lambda (argv)
@@ -600,6 +601,7 @@
                        ;; the upgrade carries on with the installed tree.
                        #:repository (string-append directory "/no-such-repo.git")
                        #:marker-file marker
+                       #:package-marker-file (string-append directory "/last-packages")
                        #:now 77
                        #:command-runner
                        (lambda (argv)
@@ -641,6 +643,7 @@
                        #:log-file #f
                        #:checkout-directory checkout
                        #:marker-file marker
+                       #:package-marker-file (string-append directory "/last-packages")
                        #:command-runner
                        (lambda (argv)
                          (set! calls (cons argv calls))
@@ -681,6 +684,7 @@
                        #:log-file #f
                        #:checkout-directory checkout
                        #:marker-file marker
+                       #:package-marker-file (string-append directory "/last-packages")
                        #:command-runner
                        (lambda (argv)
                          (set! calls (cons argv calls))
@@ -702,7 +706,160 @@
             (if old-root
                 (setenv "HEKS_VPS_ROOT" old-root)
                 (unsetenv "HEKS_VPS_ROOT"))
-            (remove-directory-tree directory)))))))
+            (remove-directory-tree directory)))))
+    (test "Auto-Upgrade Follows the Newest Release Tag"
+      (let* ((base (make-temporary-directory "heks-vps-release-tag"))
+             (checkout (string-append base "/checkout"))
+             (commit-file (string-append base "/iso-commit"))
+             (upstream (upstream-with-commit! base "v1\n"))
+             (seed (cadr upstream))
+             (head (caddr upstream)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            ;; v0.1.0 is the first commit; v0.2.0 the second; the third is on
+            ;; main and is nobody's release.
+            (assert-equal #:expect 0 #:got (git! "-C" seed "tag" "v0.1.0")
+              #:name "The first release is tagged")
+            (core:write-file-atomic (string-append seed "/config.scm") "v2\n")
+            (git! "-C" seed "add" "--all")
+            (git-commit! seed "two")
+            (assert-equal #:expect 0 #:got (git! "-C" seed "tag" "v0.2.0")
+              #:name "The second release is tagged")
+            (core:write-file-atomic (string-append seed "/config.scm") "v3\n")
+            (git! "-C" seed "add" "--all")
+            (git-commit! seed "three")
+            (git! "-C" seed "push" "--quiet" "origin" "HEAD:main")
+            (git! "-C" seed "push" "--quiet" "--tags" "origin")
+            (snapshot! checkout "v1\n")
+            (core:write-file-atomic commit-file (string-append head "\n"))
+            (let-values (((status message)
+                          (rt:upgrade-checkout
+                           #:directory checkout
+                           #:repository (string-append base "/remote.git")
+                           #:commit-file commit-file
+                           #:release-tags? #t)))
+              (assert-equal #:expect 0 #:got status
+                #:name "The adopted checkout moves to the newest release")
+              (assert-true (contains? message "v0.2.0")
+                #:name "and the message names the release it took")
+              (assert-equal #:expect "v2\n"
+                #:got (file-text (string-append checkout "/config.scm"))
+                #:name "The tree is the release's and not the branch tip's")
+              (assert-equal #:expect "v0.2.0"
+                #:got (string-trim-both
+                       (let-values (((code output)
+                                     (rt:run-capture
+                                      (list "git" "-C" checkout "describe"
+                                            "--tags"))))
+                         (if (zero? code) output "failed")))
+                #:name "and the checkout says which release it runs")))
+          (lambda () (remove-directory-tree base)))))
+    (test "Auto-Upgrade Does Nothing When the Host Is Current"
+      (let* ((base (make-temporary-directory "heks-vps-upgrade-noop"))
+             (checkout (string-append base "/checkout"))
+             (marker (string-append base "/last-upgrade"))
+             (package-marker (string-append base "/last-packages"))
+             (commit-file (string-append base "/iso-commit"))
+             (calls '())
+             (upstream (upstream-with-commit! base "v1\n"))
+             (seed (cadr upstream))
+             (head (caddr upstream)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (git! "-C" seed "tag" "v0.1.0")
+            (git! "-C" seed "push" "--quiet" "--tags" "origin")
+            (snapshot! checkout "v1\n")
+            (core:write-file-atomic commit-file (string-append head "\n"))
+            ;; Adopted and at the newest release already: the host the job
+            ;; finds on the quarter hour after a release was applied.
+            (rt:upgrade-checkout
+             #:directory checkout
+             #:repository (string-append base "/remote.git")
+             #:commit-file commit-file
+             #:release-tags? #t)
+            (core:write-file-atomic package-marker "9999990000\n")
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:auto-upgrade
+                       #:log-file #f
+                       #:checkout-directory checkout
+                       #:repository (string-append base "/remote.git")
+                       #:commit-file commit-file
+                       #:marker-file marker
+                       #:package-marker-file package-marker
+                       #:now 10000000000
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         0)))))
+              (assert-equal #:expect 0 #:got status
+                #:name "A host that is current answers 0")
+              (assert-equal #:expect '() #:got (reverse calls)
+                #:name "No package update, apply or reboot runs")
+              (assert-true (contains? (get-output-string out) "nothing to do")
+                #:name "and the log says why it did nothing")
+              (assert-equal #:expect #f #:got (file-exists? marker)
+                #:name "No upgrade marker is written")))
+          (lambda () (remove-directory-tree base)))))
+    (test "Auto-Upgrade Still Updates the Packages When No Release Happened"
+      (let* ((base (make-temporary-directory "heks-vps-upgrade-weekly"))
+             (checkout (string-append base "/checkout"))
+             (marker (string-append base "/last-upgrade"))
+             (package-marker (string-append base "/last-packages"))
+             (commit-file (string-append base "/iso-commit"))
+             (calls '())
+             (upstream (upstream-with-commit! base "v1\n"))
+             (seed (cadr upstream))
+             (head (caddr upstream)))
+        (dynamic-wind
+          (lambda () #t)
+          (lambda ()
+            (git! "-C" seed "tag" "v0.1.0")
+            (git! "-C" seed "push" "--quiet" "--tags" "origin")
+            (snapshot! checkout "v1\n")
+            (core:write-file-atomic commit-file (string-append head "\n"))
+            (rt:upgrade-checkout
+             #:directory checkout
+             #:repository (string-append base "/remote.git")
+             #:commit-file commit-file
+             #:release-tags? #t)
+            ;; Eight days since the last package update with the tree already
+            ;; at the newest release: the weekly half still runs.
+            (core:write-file-atomic package-marker "1000000\n")
+            (let* ((out (open-output-string))
+                   (err (open-output-string))
+                   (status
+                    (parameterize ((current-output-port out)
+                                   (current-error-port err))
+                      (rt:auto-upgrade
+                       #:log-file #f
+                       #:checkout-directory checkout
+                       #:repository (string-append base "/remote.git")
+                       #:commit-file commit-file
+                       #:marker-file marker
+                       #:package-marker-file package-marker
+                       #:now (+ 1000000 (* 8 86400))
+                       #:command-runner
+                       (lambda (argv)
+                         (set! calls (cons argv calls))
+                         0)))))
+              (assert-equal #:expect 0 #:got status
+                #:name "The weekly package update runs and succeeds")
+              (assert-equal #:expect
+                (list (list "xbps-install" "-Suy")
+                      (list (string-append checkout "/bin/heks-vps") "apply")
+                      (list "reboot"))
+                #:got (reverse calls)
+                #:name "Packages, apply and reboot run in order")
+              (assert-equal #:expect (format #f "~a\n" (+ 1000000 (* 8 86400)))
+                #:got (file-text package-marker)
+                #:name "The package marker records the update")))
+          (lambda () (remove-directory-tree base)))))))
 
 (define (git! . arguments)
   "Run git with ARGUMENTS; return its exit status."

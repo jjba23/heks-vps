@@ -223,10 +223,13 @@ Static sites are the same with ~-C /srv~: the archive's paths are ~http/...~.
 
 * Scenario: a bad release on the VPS
 
-~auto-upgrade~ runs as root every Monday at 00:00 and does: ~git pull~ of
-~heks-vps-repository~ on ~heks-vps-branch~, ~xbps-install -Suy~, ~apply~,
-then a reboot.  When that - or a hand-run ~heks-vps upgrade~ - leaves the
-host worse than it was:
+~auto-upgrade~ runs as root every quarter of an hour: it fetches the tags of
+~heks-vps-repository~, checks the checkout out at the newest ~vX.Y.Z~ release
+of ~heks-vps-branch~, and when the tree moves - or a week has passed since the
+last package update - runs ~xbps-install -Suy~, ~apply~ and a reboot.  A run
+with nothing new writes a line to ~/var/log/heks-vps/auto-upgrade.log~ and
+stops.  When that - or a hand-run ~heks-vps upgrade~, which follows the branch
+- leaves the host worse than it was:
 
 #+begin_src sh
 cd /etc/byggsteg/job-clone/heks-vps/trunk
@@ -318,7 +321,7 @@ passphrase on the host, and the generational tree has something in it
 | Fetch a copy home | ~maak backup-fetch~ (or ~maak backup-fetch wikimusic postgres~) | ~~/Downloads/heks-vps-backups/~ |
 | Rotate a secret | write the new value into ~/etc/secrets/<name>~, ~heks-vps apply~ (or wait 15 minutes for ~secrets-apply~) | |
 | Add an admin password | ~sudo heks-vps htpasswd add <user>~ | nginx reads the file per request |
-| Upgrade | ~sudo heks-vps upgrade~ (~--no-apply~ fetches only) | the weekly job does the same, then reboots |
+| Upgrade | ~sudo heks-vps upgrade~ (~--no-apply~ fetches only; follows the branch) | the quarter-hourly job takes the newest release, then reboots |
 
 * When you are the operator on call
 
