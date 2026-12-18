@@ -1674,7 +1674,43 @@
           (assert-true (if (member "guix-daemon"
                                  (map car (service-run-scripts)))
                            #t #f)
-            #:name "The guix-daemon service is supervised"))
+            #:name "The guix-daemon service is supervised")
+          ;; The pinned channel list, where `guix pull' looks for it, for the
+          ;; two accounts that pull: root and the admin.
+          (let ((channels
+                 (filter (lambda (entry)
+                           (string-suffix? "/.config/guix/channels.scm"
+                                           (entry-path entry)))
+                         entries)))
+            (assert-equal #:expect 2 #:got (length channels)
+              #:name "The channel list is staged for root and the admin account")
+            (for-each
+             (lambda (entry)
+               (assert-equal #:expect (guix-channels-text)
+                 #:got (entry-content entry)
+                 #:name "and it is this repository's own pinned list")
+               (assert-true (contains? (entry-content entry)
+                                       "make-channel-introduction")
+                 #:name "with the introduction that authenticates it")
+               (assert-true (contains? (entry-content entry)
+                                       "83BC 6E1C 8726 B8C2 97F8  D16E 24F4 6738 CE11 4AF6")
+                 #:name "pinning the jointhefreeworld channel's key")
+               (assert-true (contains? (entry-content entry)
+                                       "jointhefreeworld")
+                 #:name "for the collection itself"))
+             channels)
+            (assert-equal #:expect (set:admin-user)
+              #:got (entry-owner (car (filter (lambda (entry)
+                                                (string-prefix? "/home/"
+                                                                (entry-path entry)))
+                                              channels)))
+              #:name "The admin account owns its copy")
+            (assert-equal #:expect "root"
+              #:got (entry-owner (car (filter (lambda (entry)
+                                                (string-prefix? "/root/"
+                                                                (entry-path entry)))
+                                              channels)))
+              #:name "and root owns the one `guix pull' as root reads")))
         (assert-true
          (any (lambda (entry)
                 (and (eq? (entry-kind entry) 'symlink)
@@ -2550,6 +2586,115 @@
        (contains? (grafana-ini-text)
                   "default_home_dashboard_path = /etc/heks-vps/grafana/dashboards/json/host-cpu-memory.json")
        #:name "and its home dashboard points at the rendered dashboards directory"))
+    (test "The Disk Guard Reclaims When / Is Over Its Threshold"
+      (let* ((entries (maintenance-entries))
+             (cron (entry-content
+                    (find (lambda (entry)
+                            (string=? (entry-path entry)
+                                      "/etc/cron.d/heks-vps-maintenance"))
+                          entries)))
+             (script (read-entry "/etc/heks-vps/jobs/disk-guard.scm" entries)))
+        (assert-true (contains? script "disk-guard")
+          #:name "The disk guard is a job of its own")
+        (assert-true (contains? script "#:threshold 85")
+          #:name "It acts at the threshold the settings name")
+        (assert-true (contains? script "#:target 75")
+          #:name "and reclaims back under the target")
+        (assert-true (contains? script "/var/log/heks-vps/disk-guard.log")
+          #:name "It logs where every other job does")
+        (assert-true (contains? cron "22 * * * * root /etc/heks-vps/jobs/disk-guard.scm")
+          #:name "and runs every hour from the maintenance cron")
+        (assert-true
+         (contains? (parameterize ((set:disk-guard-threshold 70)
+                                   (set:disk-guard-target 60))
+                      (read-entry "/etc/heks-vps/jobs/disk-guard.scm"
+                                  (maintenance-entries)))
+                    "#:threshold 70")
+         #:name "A host moves the threshold in its config.scm")
+        (let ((off (parameterize ((set:disk-guard? #f)) (maintenance-entries))))
+          (assert-equal #:expect #f
+            #:got (find (lambda (entry)
+                          (string=? (entry-path entry)
+                                    "/etc/heks-vps/jobs/disk-guard.scm"))
+                        off)
+            #:name "Turning the guard off leaves its job out of the plan")
+          (assert-equal #:expect #f
+            #:got (contains? (read-entry "/etc/cron.d/heks-vps-maintenance" off)
+                             "disk-guard.scm")
+            #:name "and its cron line with it"))
+        ;; `df -P -k` and `tune2fs -l`, read as numbers.
+        (assert-equal #:expect '(32 50176000000 "/dev/sda2")
+          #:got (core:df-usage "Filesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/sda2         76854704 23000000    49000000      32% /\n")
+          #:name "df's last line gives the use, the free bytes and the device")
+        (assert-equal #:expect #f #:got (core:df-usage "one line only\n")
+          #:name "and a df that printed no filesystem is not a reading")
+        (assert-equal #:expect '(1073741824 75161927680)
+          #:got (core:tune2fs-reserved-bytes "Block count:              18350080\nReserved block count:      262144\nBlock size:               4096\n")
+          #:name "tune2fs says how much of the filesystem is kept for root")
+        (assert-equal #:expect #f
+          #:got (core:tune2fs-reserved-bytes "Filesystem volume name:   <none>\n")
+          #:name "and a filesystem it says nothing about has no reserve")
+        ;; The steps, in the order they run, and what one of them does.
+        (let ((cache (make-temporary-directory "heks-vps-disk-guard")))
+          (assert-equal #:expect '("package-caches" "old-kernels" "podman-unused"
+                                   "store-gc" "rotated-logs" "tmp")
+            #:got (map car (mr:disk-guard-steps))
+            #:name "The caches go first, the stores before the logs and /tmp")
+          (dynamic-wind
+            (lambda () #t)
+            (lambda ()
+              (core:write-file-atomic (string-append cache "/an.xbps") "x\n")
+              ((cdr (assoc "package-caches"
+                           (mr:disk-guard-steps #:caches (list cache)))))
+              (assert-equal #:expect #f #:got (core:directory? cache)
+                #:name "The package-caches step removes the cache directory"))
+            (lambda () (remove-directory-tree cache))))
+        ;; The loop: it stops as soon as the use is back under the target.
+        (let* ((directory (make-temporary-directory "heks-vps-disk-guard-run"))
+               (metrics (string-append directory "/metrics"))
+               (states (list (list 90 100 #f)
+                             (list 84 300 #f)
+                             (list 70 500 #f)
+                             (list 10 900 #f)))
+               (ran '()))
+          (dynamic-wind
+            (lambda () #t)
+            (lambda ()
+              (let ((status
+                     (parameterize ((current-output-port (open-output-string))
+                                    (current-error-port (open-output-string)))
+                       (mr:disk-guard
+                        #:log-file #f
+                        #:threshold 85
+                        #:target 75
+                        #:metrics-directory metrics
+                        #:measure (lambda ()
+                                    (let ((state (car states)))
+                                      (set! states (cdr states))
+                                      state))
+                        #:steps (list (cons "first"
+                                            (lambda () (set! ran (cons "first" ran))))
+                                      (cons "second"
+                                            (lambda () (set! ran (cons "second" ran))))
+                                      (cons "third"
+                                            (lambda () (set! ran (cons "third" ran)))))))))
+                (assert-equal #:expect 0 #:got status
+                  #:name "The guard's run answers 0")
+                (assert-equal #:expect '("first" "second")
+                  #:got (reverse ran)
+                  #:name "It runs the steps in order and stops under the target")
+                (let ((content (core:read-file-safe
+                                (string-append metrics
+                                               "/heks_vps_disk_guard.prom"))))
+                  (assert-true (contains? content "heks_vps_disk_guard_triggered 1")
+                    #:name "The run says it had to act")
+                  (assert-true (contains? content "heks_vps_disk_guard_above_threshold 0")
+                    #:name "and that it is no longer above the threshold")
+                  (assert-true (contains? content "heks_vps_disk_used_percent{mountpoint=\"/\"} 70")
+                    #:name "with the use it left behind")
+                  (assert-true (contains? content "heks_vps_disk_guard_reclaimed_bytes 400")
+                    #:name "and the bytes it freed"))))
+            (lambda () (remove-directory-tree directory))))))
     (test "The Development Toolchain Is a Switch"
       (let ((with (system-packages))
             (without (parameterize ((set:enable-dev-toolchain? #f))

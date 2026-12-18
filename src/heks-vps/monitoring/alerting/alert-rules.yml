@@ -763,7 +763,7 @@ groups:
           severity: warning
         annotations:
           summary: "Root filesystem is more than 85% full"
-          description: "{{ $value }}% of / is in use. The scheduled cleanups (xbps-clean, podman-prune, cache-clean, tmp-clean) reclaim space on a schedule, so a steady climb means something is growing faster than they clean: check `sudo du -sh /var/cache/xbps /var/lib/* /heks-vps-backups` and the Disk hygiene section of the README."
+          description: "{{ $value }}% of / is in use. The scheduled cleanups (xbps-clean, podman-prune, cache-clean, tmp-clean) reclaim space on a schedule and disk-guard reclaims when the use crosses its own threshold, so a steady climb means something is growing faster than they clean: read /var/log/heks-vps/disk-guard.log and check `sudo du -sh /var/cache/heks-vps /var/cache/xbps /var/lib/* /heks-vps-backups /boot`, and the Disk space section of docs/operations.org."
 
       - uid: disk-space-critical
         title: Disk space critically low
@@ -874,6 +874,116 @@ groups:
         annotations:
           summary: "Free space is projected to run out within 24 hours"
           description: "Linear extrapolation of the last six hours of free space reaches zero within a day. A fill rate like that is a runaway log, a builder cache or a backup loop, not growth: look at `sudo du -sh /var/cache/xbps /var/lib/*` and the disk_* series on this dashboard."
+
+      - uid: disk-guard-blocked
+        title: The disk guard could not reclaim enough
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: 'heks_vps_disk_guard_above_threshold'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The disk guard ran and / is still over its threshold"
+          description: "disk-guard has run every step it has - the package caches, the kernels nothing boots, the images no container is running, both package stores, the rotated logs and /tmp - and / is still above `disk-guard-threshold`. What is left is data: read /var/log/heks-vps/disk-guard.log for what it freed, then `sudo du -xh / | sort -h | tail` for what grew. The reserved blocks ext4 keeps for root (heks_vps_disk_reserved_bytes) are what boot on, so this is the moment to free space by hand, not the moment the host stops booting."
+
+      - uid: disk-guard-stale
+        title: The disk guard has not run
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: "time() - heks_vps_disk_guard_last_run_timestamp_seconds"
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              range: false
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 7200
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: threshold
+        noDataState: Alerting
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The hourly disk guard has not run for two hours"
+          description: "disk-guard writes /var/lib/prometheus/node-exporter/heks_vps_disk_guard.prom every hour and is the one job that reclaims space when / is over its threshold. Its metric is missing or old, so nothing is watching the disk but the alerts on the use itself. Check /etc/cron.d/heks-vps-maintenance, run `sudo /etc/heks-vps/jobs/disk-guard.scm` by hand, and read /var/log/heks-vps/disk-guard.log."
 
       - uid: backup-stale
         title: Backup is stale

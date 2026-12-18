@@ -72,6 +72,9 @@
             prometheus-retention-size
             monitoring-offload?
             monitoring-offload-root
+            disk-guard?
+            disk-guard-threshold
+            disk-guard-target
             enable-dev-toolchain?
             postgresql-data-directory
             postgresql-shared-buffers
@@ -310,6 +313,24 @@
 ;; alias the backup upload uses (`storage-ssh-alias'): one key, one account,
 ;; one place on the box to look.
 (define monitoring-offload-root (make-parameter "heks-vps-monitoring"))
+
+;; The disk guard: what runs on / when the scheduled cleanups were not enough.
+;; The scheduled jobs keep the disk small - retention on the stores, a prune
+;; for the images and the caches, a GC for each package store - and this is the
+;; one that acts on the *state* of the filesystem rather than on a clock: an
+;; hourly read of `/`, and when it is over `disk-guard-threshold` (85%, the same
+;; figure the warning alert uses) the guard reclaims until it is back under
+;; `disk-guard-target`.  What it may delete is caches, unused images, rotated
+;; logs and files in /tmp - never data.
+;;
+;; A host with reserved blocks for root (ext4's default is 5%) still has that
+;; room when every other writer is told the disk is full, which is what keeps a
+;; full disk a bad day rather than an unbootable host; the guard reports the
+;; reserve it finds as `heks_vps_disk_reserved_bytes' so a filesystem with none
+;; is visible before it matters.  `#f' here leaves the cron line out.
+(define disk-guard? (make-parameter #t))
+(define disk-guard-threshold (make-parameter 85))
+(define disk-guard-target (make-parameter 75))
 
 ;; The development toolchain: gcc, rust and cargo, llvm, gradle, pandoc and the
 ;; build tools they drive.  It is what the application checkouts compile with,

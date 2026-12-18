@@ -35,6 +35,7 @@
             guix-install-script
             guix-archive-cache-path
             guix-profile-text
+            guix-channels-text
             stores-entries
             stores-commands))
 
@@ -142,6 +143,42 @@ part of installing Guix."
     "  export GUIX_LOCPATH\n"
     "fi\n")))
 
+;;; ====== The channel list ======
+;;;
+;;; `guix pull' reads ~/.config/guix/channels.scm when it is there and Guix's
+;;; own default when it is not.  What this repository pins is a channel list
+;;; that carries two channels - Guix at a commit, and the jointhefreeworld
+;;; collection at one - and, with each of them, the *introduction*: the first
+;;; signed commit and the OpenPGP key that signed it.
+;;;
+;;; The introduction is the whole of the trust.  Guix verifies the commit it
+;;; fetches against the authorizations of the commit before it, walking back to
+;;; the introduction, and verifies the introduction's signature against the
+;;; fingerprint in the channel list - so a channel list with no introduction is
+;;; one Guix can fetch but cannot authenticate, and one with an introduction is
+;;; a channel every commit of which is signed by a key the channel itself
+;;; authorizes.  The keyring branch of the collection names the key, which is
+;;; what makes `guix git authenticate' in a checkout of it verify the same
+;;; history offline.
+;;;
+;;; Rendered into the accounts' homes so that the host trusts the collection out
+;;; of the box: `guix pull' as root or as the admin pulls the pinned releases,
+;;; authenticated, without anybody having to remember the introduction or the
+;;; commit.  A host that would rather let its accounts pick their own channels
+;;; removes these two files; the trust does not come from them being written,
+;;; it comes from the introduction they carry.
+
+(define (repository-root)
+  "Return this checkout's root directory, which is where channels.scm lives."
+  (let ((source (or (current-filename)
+                    (string-append (or (getenv "HEKS_VPS_SOURCE") ".")
+                                   "/src/heks-vps/stores.scm"))))
+    (dirname (dirname (dirname source)))))
+
+(define (guix-channels-text)
+  "Return this repository's pinned channel list, as `guix pull' reads it."
+  (read-file (join-path (repository-root) "channels.scm")))
+
 ;;; ====== Plan entries ======
 
 (define (stores-entries)
@@ -161,12 +198,28 @@ part of installing Guix."
         (symlink-entry "/nix/var/nix/daemon-socket" "/var/nix/daemon-socket"))
        '())
    (if (set:enable-guix?)
-       (list
-        (directory-entry "/var/lib/heks-vps/guix" #:mode #o755)
-        (directory-entry guix-profile-directory #:mode #o755)
-        (file-entry (job-script-path 'install-guix)
-                    (guix-install-script)
-                    #:mode #o755))
+       (append
+        (list
+         (directory-entry "/var/lib/heks-vps/guix" #:mode #o755)
+         (directory-entry guix-profile-directory #:mode #o755)
+         (file-entry (job-script-path 'install-guix)
+                     (guix-install-script)
+                     #:mode #o755))
+        ;; The pinned, authenticated channel list, for the two accounts that
+        ;; run Guix here: root, whose daemon does the work, and the admin, who
+        ;; runs the builds.  `guix pull' finds it where Guix looks for it.
+        (let ((admin (set:admin-user)))
+          (list
+           (directory-entry "/root/.config" #:mode #o755)
+           (directory-entry "/root/.config/guix" #:mode #o755)
+           (file-entry "/root/.config/guix/channels.scm"
+                       (guix-channels-text)
+                       #:mode #o644)
+           (directory-entry (format #f "/home/~a/.config/guix" admin)
+                            #:mode #o755 #:owner admin #:group "users")
+           (file-entry (format #f "/home/~a/.config/guix/channels.scm" admin)
+                       (guix-channels-text)
+                       #:mode #o644 #:owner admin #:group "users"))))
        '())))
 
 (define (stores-commands)

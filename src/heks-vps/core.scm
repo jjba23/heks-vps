@@ -102,6 +102,10 @@
             default-backup-root
             default-metrics-directory
             default-gfs-marker-directory
+            default-disk-guard-mount
+            default-disk-guard-caches
+            df-usage
+            tune2fs-reserved-bytes
             disk-report-directories))
 
 ;;; ====== Text and file helpers ======
@@ -774,6 +778,75 @@ it knows the clone root."
 (define default-metrics-directory "/var/lib/prometheus/node-exporter")
 (define default-gfs-marker-directory "/var/lib/heks-vps/gfs")
 
+;; The filesystem the disk guard watches, and the caches it may delete when
+;; that filesystem is over its threshold.  One mount: everything this host
+;; writes is under `/`, and a VPS has no second volume to fill.  The caches are
+;; the two the machine rebuilds on demand - the offline repository and release
+;; archives a medium carried into /var/cache/heks-vps, which nothing reads
+;; after the install, and the XBPS package cache.
+(define default-disk-guard-mount "/")
+(define default-disk-guard-caches
+  '("/var/cache/heks-vps" "/var/cache/xbps"))
+
+(define (df-usage text)
+  "Return (USED-PERCENT FREE-BYTES DEVICE) from `df -P -k` output TEXT, or #f.
+
+The last line is the filesystem that was asked about.  `-P` is the portable
+form: one line per filesystem, the columns fixed.  The percentage is `df`'s own
+capacity figure, which counts the blocks a writer can reach rather than the
+blocks the filesystem was made with, and the free bytes are the available ones
+- the two numbers a guard acting before a disk is full compares against a
+threshold.  DEVICE is the filesystem's own name, which is how the reserved
+blocks are looked up."
+  (let* ((lines (filter (lambda (line)
+                          (not (string-null? (string-trim-both line))))
+                        (string-split text #\newline)))
+         (fields (and (pair? (cdr lines))
+                      (string-tokenize (string-trim-both (car (reverse lines)))))))
+    (if (not (and fields (>= (length fields) 5)))
+        #f
+        (let* ((tail (take-right fields 5))
+               (total (string->number (list-ref tail 0)))
+               (used (string->number (list-ref tail 1)))
+               (free (string->number (list-ref tail 2)))
+               (capacity (string->number (string-trim (list-ref tail 3) #\%)))
+               (device (car fields)))
+          (if (not (and total used free))
+              #f
+              (list (or capacity
+                        (let ((whole (+ used free)))
+                          (if (zero? whole)
+                              0
+                              (inexact->exact (round (* 100 (/ used whole)))))))
+                    (* free 1024)
+                    device))))))
+
+(define (tune2fs-field text label)
+  "Return the number on LABEL's line of `tune2fs -l` TEXT, or #f.
+
+`tune2fs -l` prints `Block count: 19660800` and `Reserved block count: 983040`:
+the label is the first words of the line, the number is the last token on it."
+  (let ((line (find (lambda (line)
+                      (string-prefix? label (string-trim-both line)))
+                    (string-split text #\newline))))
+    (and line
+         (let ((tokens (string-tokenize line)))
+           (and (pair? tokens)
+                (string->number (car (reverse tokens))))))))
+
+(define (tune2fs-reserved-bytes text)
+  "Return (RESERVED-BYTES FILESYSTEM-BYTES) from `tune2fs -l` TEXT, or #f.
+
+The reserved blocks are the room ext2/3/4 keeps for root: what a filesystem
+every other account finds full still has for the one account that can write a
+boot configuration, a service definition and a log.  A filesystem with none has
+no such room, and this is how a host learns that before the day it needs it."
+  (let ((blocks (tune2fs-field text "Block count"))
+        (reserved (tune2fs-field text "Reserved block count"))
+        (size (tune2fs-field text "Block size")))
+    (and blocks reserved size
+         (list (* reserved size) (* blocks size)))))
+
 (define (disk-report-directories backup-root)
   "Return the directories the hourly disk report measures.
 
@@ -781,13 +854,16 @@ The two package stores are in the list whether or not this host has them: a
 path that is not there is skipped, and a store that appears later is measured
 without a second edit.  A store that fills a disk is the one growth in this
 list that has no ceiling of its own - backups are retained, caches are cleaned,
-`/nix' and `/gnu' only grow until something collects them."
+`/nix' and `/gnu' only grow until something collects them.  `/boot' is here for
+a second reason: every kernel the package manager adds leaves an initramfs of
+two hundred megabytes beside the one before it, and none of that is collected
+by anything but `vkpurge'."
   (append '("/var/lib/prometheus" "/var/lib/loki" "/var/lib/tempo"
             "/var/lib/alloy" "/var/lib/grafana" "/var/log"
             "/etc/byggsteg/job-clone" "/root/.cache" "/root/.m2"
             "/home/joe/.cache" "/home/joe/.local/share/containers"
             "/var/lib/heks-vps/containers"
-            "/var/cache/xbps" "/nix" "/gnu")
+            "/var/cache/xbps" "/var/cache/heks-vps" "/boot" "/nix" "/gnu")
           (list backup-root)))
 
 ;;; core.scm ends here

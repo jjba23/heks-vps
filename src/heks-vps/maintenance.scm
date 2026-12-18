@@ -33,6 +33,7 @@
   #:use-module (heks-vps gfs)
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (disk-report-script
+            disk-guard-script
             xbps-clean-script
             nix-gc-script
             guix-gc-script
@@ -59,6 +60,16 @@
              (set:gfs-marker-directory)
              (set:metrics-directory)
              directories))))
+
+(define (disk-guard-script)
+  (maintenance-call
+   "disk-guard"
+   (format #f "#:log-file ~s~%  #:mount ~s~%  #:threshold ~a~%  #:target ~a~%  #:metrics-directory ~s"
+           (service-log-file 'disk-guard)
+           core:default-disk-guard-mount
+           (set:disk-guard-threshold)
+           (set:disk-guard-target)
+           (set:metrics-directory))))
 
 (define (xbps-clean-script)
   (maintenance-call
@@ -180,7 +191,8 @@
 
 ;; Each entry is (job-name schedule user script-procedure).
 (define (maintenance-jobs)
-  (list
+  (append
+   (list
    (list "disk-report" "7 * * * *" "root" disk-report-script)
    (list "xbps-clean" "0 3 * * 0" "root" xbps-clean-script)
    ;; Both store jobs run daily, not weekly, and collect the whole store: the
@@ -207,7 +219,15 @@
    (list "build-clone-prune" "20 5 * * 0" "root" build-clone-prune-script)
    (list "symbanta-events-retention" "20 3 * * *" "root"
          symbanta-events-retention-script)
-   (list "gfs-backup" "45 2 * * *" (set:backup-user) gfs-backup-script)))
+   (list "gfs-backup" "45 2 * * *" (set:backup-user) gfs-backup-script))
+   ;; The disk guard is the one maintenance job a setting can leave out: it
+   ;; deletes caches without being asked when `/` is over its threshold, and a
+   ;; host that would rather keep its caches than have them reclaimed turns it
+   ;; off.  It runs a quarter of an hour after the disk report that measures
+   ;; the same filesystem, and when the disk is comfortable it deletes nothing.
+   (if (set:disk-guard?)
+       (list (list "disk-guard" "22 * * * *" "root" disk-guard-script))
+       '())))
 
 (define (maintenance-entries)
   (let* ((jobs (maintenance-jobs))

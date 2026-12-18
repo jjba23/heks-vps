@@ -26,6 +26,8 @@
   #:use-module ((heks-vps runtime) #:prefix rt:)
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (disk-report
+            disk-guard
+            disk-guard-steps
             xbps-clean
             prune-old-files
             nix-gc
@@ -155,6 +157,190 @@
         (get-output-string port)
         #:mode #o644)
        0))))
+
+(define (disk-usage mount)
+  "Return (USED-PERCENT FREE-BYTES DEVICE) for MOUNT, or #f when `df` cannot say."
+  (let-values (((code output) (rt:run-capture (list "df" "-P" "-k" mount))))
+    (and (zero? code) (core:df-usage output))))
+
+(define (reserved-space device)
+  "Return (RESERVED-BYTES FILESYSTEM-BYTES) for DEVICE, or #f.
+
+Read from `tune2fs`: a filesystem that is not ext2/3/4, a `tune2fs` that is not
+installed and a device `df` did not name as a path are all #f rather than a
+failure - what this feeds is a metric, and a host without the tool is a host
+with nothing to say about the reserve, not a host with a broken job."
+  (let ((tune2fs (or (core:find-in-path "tune2fs")
+                     (and (core:file-executable? "/usr/sbin/tune2fs")
+                          "/usr/sbin/tune2fs"))))
+    (and tune2fs
+         (string? device)
+         (string-prefix? "/dev/" device)
+         (let-values (((code output) (rt:run-capture
+                                      (list tune2fs "-l" device))))
+           (and (zero? code) (core:tune2fs-reserved-bytes output))))))
+
+;; What the disk guard may delete when `/` is over its threshold, in the order
+;; it tries them.  Everything here is either a cache the machine rebuilds or a
+;; file nothing reads any more: the packages a medium carried, the images no
+;; container is running, the kernels nothing will boot again, the two package
+;; stores nothing is served from, the logs already rotated and the files in
+;; /tmp nobody has touched today.  None of it is data, which is what makes
+;; deleting it under pressure the right answer - the alternative is a
+;; filesystem that is full and a host that cannot write its own log.
+(define* (disk-guard-steps #:key
+                          (caches core:default-disk-guard-caches)
+                          (podman-users core:default-podman-users)
+                          (log-directories core:default-log-directories)
+                          (tmp-directories core:default-tmp-directories))
+  "Return the (NAME . THUNK) pairs the disk guard runs, in order."
+  (list
+   (cons "package-caches"
+         (lambda ()
+           (for-each (lambda (path)
+                       (when (core:directory? path)
+                         (format #t "disk-guard: removing ~a (~a bytes)~%"
+                                 path (core:tree-bytes path))
+                         (core:rm-rf path)))
+                     caches)))
+   ;; A kernel the host no longer runs is a vmlinuz and an initramfs of some
+   ;; two hundred megabytes in /boot, and Void's post-remove hook regenerates
+   ;; grub.cfg after `vkpurge' takes the files, so the menu loses the entry
+   ;; with the kernel.  `all' is every kernel but the running one.
+   (cons "old-kernels"
+         (lambda ()
+           (let ((vkpurge (or (core:find-in-path "vkpurge")
+                              (and (core:file-executable? "/usr/bin/vkpurge")
+                                   "/usr/bin/vkpurge"))))
+             (if (not vkpurge)
+                 (format #t "disk-guard: vkpurge is not installed, skipped~%")
+                 (let ((status (rt:run-command (list vkpurge "rm" "all"))))
+                   (unless (zero? status)
+                     (format #t "disk-guard: vkpurge reported exit ~a~%" status)))))))
+   (cons "podman-unused"
+         (lambda ()
+           (for-each (lambda (user)
+                       (podman-prune-user! user
+                                           (list "system" "prune"
+                                                 "--force" "--build")))
+                     podman-users)))
+   ;; The nightly store jobs, asked for early: a store that grew during the day
+   ;; is the biggest thing on this disk that nothing is serving from.
+   (cons "store-gc"
+         (lambda ()
+           (nix-gc #:log-file "/var/log/heks-vps/nix-gc.log")
+           (guix-gc #:log-file "/var/log/heks-vps/guix-gc.log")))
+   (cons "rotated-logs"
+         (lambda ()
+           (for-each (lambda (directory)
+                       (clean-logs-under! directory (core:current-epoch)))
+                     log-directories)))
+   (cons "tmp"
+         (lambda ()
+           (let ((cutoff (- (core:current-epoch) 86400)))
+             (for-each (lambda (directory)
+                         (clean-old-files-under! directory cutoff))
+                       tmp-directories))))))
+
+(define* (disk-guard #:key
+                     (log-file "/var/log/heks-vps/disk-guard.log")
+                     (mount core:default-disk-guard-mount)
+                     (threshold 85)
+                     (target 75)
+                     (metrics-directory core:default-metrics-directory)
+                     (measure #f)
+                     (steps #f))
+  "Reclaim space when MOUNT is over THRESHOLD, and write down what happened.
+
+The scheduled cleanups keep the disk small; this is the one that acts on the
+state of the filesystem rather than on a clock.  Every hour it reads MOUNT and,
+when the use is over THRESHOLD percent, runs the reclaim steps in order and
+stops as soon as the use is back under TARGET - so a host that is merely busy
+has nothing deleted from it, and a host that is filling gives up its caches
+before it gives up anything a person would miss.
+
+The metrics it writes are what an alert can be built on: the use and the free
+bytes after the run, whether the run had to act and how much it reclaimed, when
+it last ran, and the reserved blocks the filesystem keeps for root - the room
+left for the account that writes a boot configuration when every other writer
+has been told the disk is full."
+  (rt:run-job
+   log-file
+   (lambda ()
+     (let* ((measure* (or measure (lambda () (disk-usage mount))))
+            (steps* (or steps (disk-guard-steps)))
+            (start (measure*)))
+       (if (not start)
+           (begin (format (current-error-port)
+                          "disk-guard: cannot read ~a's usage~%" mount)
+                  1)
+           (let* ((percent (car start))
+                  (triggered (> percent threshold)))
+             (format #t "disk-guard: ~a at ~a% used, ~a bytes free; threshold ~a%, target ~a%~%"
+                     mount percent (cadr start) threshold target)
+             (let loop ((left (if triggered steps* '()))
+                        (now start)
+                        (reclaimed 0)
+                        (ran '()))
+               (if (or (null? left) (<= (car now) target))
+                   (let* ((reserve (reserved-space (caddr now)))
+                          (still-above (> (car now) threshold))
+                          (content
+                           (format #f "\
+# HELP heks_vps_disk_used_percent Percentage of the filesystem in use, as `df' reports it, after the disk guard ran.
+# TYPE heks_vps_disk_used_percent gauge
+heks_vps_disk_used_percent{mountpoint=\"~a\"} ~a
+# HELP heks_vps_disk_free_bytes Bytes available to a writer on the filesystem, after the disk guard ran.
+# TYPE heks_vps_disk_free_bytes gauge
+heks_vps_disk_free_bytes{mountpoint=\"~a\"} ~a
+# HELP heks_vps_disk_guard_triggered 1 when the disk guard found the filesystem over its threshold on its last run.
+# TYPE heks_vps_disk_guard_triggered gauge
+heks_vps_disk_guard_triggered ~a
+# HELP heks_vps_disk_guard_above_threshold 1 when the filesystem was still over the threshold after the guard had run every step.
+# TYPE heks_vps_disk_guard_above_threshold gauge
+heks_vps_disk_guard_above_threshold ~a
+# HELP heks_vps_disk_guard_reclaimed_bytes Bytes the disk guard freed on its last run.
+# TYPE heks_vps_disk_guard_reclaimed_bytes gauge
+heks_vps_disk_guard_reclaimed_bytes ~a
+# HELP heks_vps_disk_guard_last_run_timestamp_seconds When the disk guard last finished a run.
+# TYPE heks_vps_disk_guard_last_run_timestamp_seconds gauge
+heks_vps_disk_guard_last_run_timestamp_seconds ~a
+# HELP heks_vps_disk_reserved_bytes Bytes the filesystem keeps for root, which no other account may use (0 when it keeps none, or is not one tune2fs reads).
+# TYPE heks_vps_disk_reserved_bytes gauge
+heks_vps_disk_reserved_bytes ~a
+"
+                                   mount (car now)
+                                   mount (cadr now)
+                                   (if triggered 1 0)
+                                   (if still-above 1 0)
+                                   reclaimed
+                                   (core:current-epoch)
+                                   (if reserve (car reserve) 0))))
+                     (core:mkdir-p metrics-directory)
+                     (core:write-file-atomic
+                      (string-append metrics-directory
+                                     "/heks_vps_disk_guard.prom")
+                      content
+                      #:mode #o644)
+                     (format #t "disk-guard: finished at ~a% used, ~a bytes freed by ~a step~a~%"
+                             (car now) reclaimed (length ran)
+                             (if (= 1 (length ran)) "" "s"))
+                     0)
+                   (let* ((step (car left))
+                          (before (cadr now)))
+                     (format #t "disk-guard: running ~a~%" (car step))
+                     (catch #t
+                            (cdr step)
+                            (lambda (key . args)
+                              (format #t "disk-guard: ~a failed: ~a ~s~%"
+                                      (car step) key args)))
+                     (let ((after (or (measure*) now)))
+                       (format #t "disk-guard: ~a: ~a% used, ~a bytes free~%"
+                               (car step) (car after) (cadr after))
+                       (loop (cdr left)
+                             after
+                             (+ reclaimed (max 0 (- (cadr after) before)))
+                             (cons (car step) ran))))))))))))
 
 (define* (xbps-clean #:key
                      (log-file "/var/log/heks-vps/xbps-clean.log")
@@ -343,6 +529,42 @@ a failure."
                (format #t "fstrim reported an error (exit ~a)~%" status)))))
      0)))
 
+(define (podman-prune-user! user args)
+  "Run `podman ARGS` as USER in its own home, and answer whether it ran.
+
+An account that is not there is named and skipped; a podman that answers
+non-zero is reported rather than raised - an account with no session and no
+podman state is a state that will not prune, and neither the weekly prune nor
+the disk guard should be the place that finds that out the hard way."
+  (let ((account (catch #t (lambda () (getpwnam user)) (lambda args #f))))
+    (if (not account)
+        (begin (format #t "podman: user ~a does not exist, skipped~%" user) #f)
+        (let* ((uid (passwd:uid account))
+               (home (passwd:dir account))
+               (env-list (list (string-append "HOME=" home)
+                               (string-append "XDG_RUNTIME_DIR=/run/user/"
+                                              (number->string uid))
+                               "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")))
+          (format #t "== podman: ~a ================================================~%"
+                  user)
+          ;; `env -C HOME': this job runs from cron as root with `/root` as its
+          ;; working directory, and podman refuses to start where the account
+          ;; cannot read (`cannot chdir to /root`).
+          (let ((status (rt:run-command
+                         (append (list "sudo" "-u" user "env" "-C" home)
+                                 env-list
+                                 (list "podman" "system" "df")))))
+            (unless (zero? status)
+              (format #t "podman system df failed (exit ~a)~%" status)))
+          (let ((status (rt:run-command
+                         (append (list "sudo" "-u" user "env" "-C" home)
+                                 env-list
+                                 (cons "podman" args)))))
+            (unless (zero? status)
+              (format #t "podman prune skipped (no session or no podman state), exit ~a~%"
+                      status))
+            (zero? status))))))
+
 (define* (podman-prune #:key
                        (log-file "/var/log/heks-vps/podman-prune.log")
                        (users core:default-podman-users))
@@ -351,33 +573,10 @@ a failure."
    (lambda ()
      (for-each
       (lambda (user)
-        (let ((account (catch #t (lambda () (getpwnam user)) (lambda args #f))))
-          (if (not account)
-              (format #t "podman: user ~a does not exist, skipped~%" user)
-              (let* ((uid (passwd:uid account))
-                     (home (passwd:dir account))
-                     (env-list (list (string-append "HOME=" home)
-                                     (string-append "XDG_RUNTIME_DIR=/run/user/" (number->string uid))
-                                     "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")))
-                (format #t "== podman: ~a ================================================~%"
-                        user)
-                ;; `env -C HOME': this job runs from cron as root with `/root`
-                ;; as its working directory, and podman refuses to start where
-                ;; the account cannot read (`cannot chdir to /root`).
-                (let ((status (rt:run-command
-                               (append (list "sudo" "-u" user "env" "-C" home)
-                                       env-list
-                                       (list "podman" "system" "df")))))
-                  (unless (zero? status)
-                    (format #t "podman system df failed (exit ~a)~%" status)))
-                (let ((status (rt:run-command
-                               (append (list "sudo" "-u" user "env" "-C" home)
-                                       env-list
-                                       (list "podman" "system" "prune"
-                                             "--force" "--build"
-                                             "--filter" "until=168h")))))
-                  (unless (zero? status)
-                    (format #t "podman prune skipped (no session or no podman state), exit ~a~%" status)))))))
+        (podman-prune-user! user
+                            (list "system" "prune"
+                                  "--force" "--build"
+                                  "--filter" "until=168h")))
       users)
      (format #t "== done ======================================================~%")
      0)))
@@ -410,6 +609,26 @@ a failure."
       users)
      0)))
 
+(define (clean-old-files-under! directory cutoff)
+  "Delete the entries of DIRECTORY whose mtime is before CUTOFF.
+
+Sockets are left alone: a socket in /tmp is a program that is running, and
+removing the name of one breaks it.  The directory itself is never removed -
+only what is in it, and only one level of it."
+  (when (core:directory? directory)
+    (for-each
+     (lambda (name)
+       (unless (member name '("." ".." ".X11-unix" ".ICE-unix"
+                              ".XIM-unix" ".font-unix"))
+         (let* ((path (string-append directory "/" name))
+                (st (catch #t (lambda () (lstat path)) (lambda args #f))))
+           (when (and st
+                      (not (eq? (stat:type st) 'socket))
+                      (< (stat:mtime st) cutoff))
+             (format #t "removed ~a~%" path)
+             (core:rm-rf path)))))
+     (scandir directory))))
+
 (define* (tmp-clean #:key
                     (log-file "/var/log/heks-vps/tmp-clean.log")
                     (directories core:default-tmp-directories)
@@ -417,25 +636,14 @@ a failure."
   (rt:run-job
    log-file
    (lambda ()
-     (for-each
-      (lambda (directory)
-        (when (core:directory? directory)
-          (format #t "== ~a =======================================================~%"
-                  directory)
-          (let ((cutoff (- (core:current-epoch) (* days 86400))))
-            (for-each
-             (lambda (name)
-               (unless (member name '("." ".." ".X11-unix" ".ICE-unix"
-                                      ".XIM-unix" ".font-unix"))
-                 (let* ((path (string-append directory "/" name))
-                        (st (catch #t (lambda () (lstat path)) (lambda args #f))))
-                   (when (and st
-                              (not (eq? (stat:type st) 'socket))
-                              (< (stat:mtime st) cutoff))
-                     (format #t "removed ~a~%" path)
-                     (core:rm-rf path)))))
-             (scandir directory)))))
-      directories)
+     (let ((cutoff (- (core:current-epoch) (* days 86400))))
+       (for-each
+        (lambda (directory)
+          (when (core:directory? directory)
+            (format #t "== ~a =======================================================~%"
+                    directory)
+            (clean-old-files-under! directory cutoff)))
+        directories))
      0)))
 
 (define (clean-log-name? name)

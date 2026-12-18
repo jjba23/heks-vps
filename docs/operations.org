@@ -168,6 +168,7 @@ MPD too when MPD is down or was playing.  The library is read from
 | Job | Schedule | Script |
 |-----+----------+--------|
 | disk report | hourly at minute 7 | ~/etc/heks-vps/jobs/disk-report.scm~ |
+| disk guard | hourly at minute 22 | ~/etc/heks-vps/jobs/disk-guard.scm~ |
 | XBPS cache/orphan cleanup | Sunday 03:00 | ~/etc/heks-vps/jobs/xbps-clean.scm~ |
 | Nix GC (optional, skipped when nix is absent) | daily 03:30 | ~/etc/heks-vps/jobs/nix-gc.scm~ |
 | Guix GC (optional, skipped when guix is absent) | daily 03:40 | ~/etc/heks-vps/jobs/guix-gc.scm~ |
@@ -264,6 +265,17 @@ What keeps a small VPS from filling its disk:
 - *Compressed, rotated logs*: the logrotate files in ~/etc/logrotate.d/heks-vps*~
   rotate at 20MB, keep seven, compress and delay the compression by one file;
   ~log-clean~ removes what rotation left behind after seven days.
+- *The caches a medium carried*: ~/var/cache/heks-vps~ holds the offline XBPS
+  repository, the release archives and the application tarballs an install from
+  an ISO leaves behind - two to three gigabytes of it on a host installed that
+  way - and ~/var/cache/xbps~ holds the packages every upgrade downloaded.
+  Nothing reads either after the install; the disk report measures both and the
+  disk guard below reclaims them first.
+- *Kernels in ~/boot~*: every kernel the package manager adds leaves an
+  initramfs of about two hundred megabytes beside the one before it, and nothing
+  collects it until ~vkpurge~ does (~vkpurge rm all~ keeps the running kernel
+  and its entry, and Void's post-remove hook regenerates ~grub.cfg~ after it).
+  The disk guard runs that before it touches anything else of size.
 - *Locales*: ~glibc-locales~ generates one archive per enabled locale, so the
   ~locales~ list in ~config.scm~ is itself a size decision - trim it to the
   languages the applications are used in and ~configure-host~ reconfigures the
@@ -272,6 +284,44 @@ What keeps a small VPS from filling its disk:
 The hourly disk report measures every directory above that lives on the local
 disk (~heks_vps_dir_bytes~) so growth is visible in Grafana before it is a
 full disk.
+
+** What happens when all of that was not enough
+
+Each bound above is a schedule; the *disk guard* is the one thing that acts on
+the state of the filesystem.  ~/etc/heks-vps/jobs/disk-guard.scm~ runs hourly
+at minute 22 (~disk-guard?~, ~disk-guard-threshold~, ~disk-guard-target~), reads
+~df -P -k /~ and does nothing at all while the use is under its threshold
+(85%, the figure the warning alert uses).  Over it, it reclaims in this order
+and stops the moment the use is back under the target (75%):
+
+| Step | What it removes |
+|------+-----------------|
+| ~package-caches~ | ~/var/cache/heks-vps~ and ~/var/cache/xbps~, both rebuilt on demand |
+| ~old-kernels~ | every kernel ~vkpurge rm all~ will take but the running one (in ~/boot~) |
+| ~podman-unused~ | ~podman system prune --force --build~ in each container account, without the weekly job's seven-day filter |
+| ~store-gc~ | the ~nix-gc~ and ~guix-gc~ jobs, asked for early |
+| ~rotated-logs~ | the logs rotation already cut (~*.log.N~, ~*.gz~, ...) |
+| ~tmp~ | what is in ~/tmp~ and ~/var/tmp~ that is older than a day |
+
+None of it is data.  The run logs what it freed into
+~/var/log/heks-vps/disk-guard.log~ and publishes it:
+~heks_vps_disk_used_percent~, ~heks_vps_disk_free_bytes~,
+~heks_vps_disk_guard_triggered~, ~heks_vps_disk_guard_above_threshold~,
+~heks_vps_disk_guard_reclaimed_bytes~,
+~heks_vps_disk_guard_last_run_timestamp_seconds~ and
+~heks_vps_disk_reserved_bytes~.
+
+The last of those is the other half of the answer to "can this host still boot
+with a full disk": ext2/3/4 keeps a share of the filesystem for root (five
+percent by default, and the metric reports what this filesystem keeps), and
+that share is the room the account that writes a boot configuration, a service
+definition and a log writes in when every other account has been told the disk
+is full.  A filesystem with no reserve, or with it spent, is a host that stops
+booting rather than one that stops accepting writes - which is why
+~heks_vps_disk_reserved_bytes~ is reported at all, and why the
+~disk-guard-blocked~ rule is the one that matters: the guard has run every step
+it has and the use is still over the threshold, so what is left is data and
+freeing it is a person's decision.
 
 * Nix and Guix
 
@@ -296,7 +346,8 @@ directories its own install script creates.  This tree adds:
   (falling back to ~nix-store --gc~), then ~nix-store --optimise~ and a prune
   of build logs older than seven days.
 
-Guix (~enable-guix?~, off by default and off in this repository's ~config.scm~):
+Guix (~enable-guix?~, on in this repository's ~config.scm~, which is the host
+this tree is deployed to):
 Void's repository carries no guix, so ~install-guix.scm~ installs Guix's
 binary installation: ~guix-binary-<guix-version>.x86_64-linux.tar.xz~,
 unpacked into ~/gnu~ and ~/var/guix~, with the ~guixbuild~ group, the ten
@@ -349,6 +400,47 @@ logs under ~/var/log/guix~ older than seven days and says so in its log when
 Guix is not installed.  ~/nix/store~ and ~/gnu/store~ are checked by
 ~create-accounts.scm~ against ~root:nixbld~ and ~root:guixbuild~: a store
 whose group is wrong is a build that runs as root.
+
+** The channels this host trusts
+
+~channels.scm~ in this repository is the pinned channel list: Guix at a
+commit, and the *jointhefreeworld* collection at one, which is where maak,
+veritas, scriba, kracht, hygguile and the rest of the collection come from.
+The plan renders that list to ~/root/.config/guix/channels.scm~ and to the
+admin account's, which is where ~guix pull~ looks, so a host trusts the
+collection out of the box - there is no channel list to write by hand and no
+commit to remember:
+
+#+begin_src sh
+guix pull                                   # as root or as the admin: the pinned releases
+guix describe                               # the two channels, at the commits pinned here
+guix install maak sift mutastructura        # from the collection
+#+end_src
+
+What makes it *trusted* rather than merely fetched is the ~introduction~ each
+channel carries: the channel's first signed commit and the OpenPGP fingerprint
+of the key that signed it - for the collection,
+~b0ac3f05075d7959860fc9e1db5871acddea3986~ signed by
+~83BC 6E1C 8726 B8C2 97F8  D16E 24F4 6738 CE11 4AF6~.  Guix verifies every
+commit it fetches against the ~.guix-authorizations~ of the commit before it
+and walks back to that introduction, whose own signature it checks against
+the fingerprint in the list.  A channel list without an introduction is one
+Guix can fetch and cannot authenticate; with one, the history is verified.
+
+The same history can be verified by hand in a checkout of the channel, which
+is the check to run if a pin is ever doubted:
+
+#+begin_src sh
+git clone https://github.com/jjba23/guix-jointhefreeworld && cd guix-jointhefreeworld
+git fetch origin keyring:keyring
+guix git authenticate b0ac3f05075d7959860fc9e1db5871acddea3986 \
+     "83BC 6E1C 8726 B8C2 97F8  D16E 24F4 6738 CE11 4AF6"
+#+end_src
+
+The collection publishes sources, not substitutes, so its key is a commit
+signing key and not a substitute key: there is nothing to add to
+~/etc/guix/acl~, which holds the public substitute servers ~install-guix~
+authorises.
 
 * The collection's own tools
 

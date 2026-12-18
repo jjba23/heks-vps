@@ -85,6 +85,11 @@ The stack collects:
   stamp and the monitoring-offload stamp
   (~heks_vps_monitoring_offload_last_success_timestamp_seconds~).
   ~heks_vps_backup_verify.prom~ carries the verified timestamp per project.
+- Disk guard metrics from ~heks_vps_disk_guard.prom~: the use percent and the
+  free bytes after the guard's last run, whether it had to act, whether the
+  filesystem was still over the threshold after every step, the bytes it
+  reclaimed, when it last ran, and the reserved blocks the filesystem keeps
+  for root (~heks_vps_disk_reserved_bytes~).
 - XBPS metrics from ~heks_vps_xbps.prom~: cache bytes and cleanup timestamp.
 - PostgreSQL metrics from ~heks_vps_postgres.prom~: rows, bytes, oldest and
   expired rows of the symbanta events table and the retention run's deleted
