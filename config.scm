@@ -109,44 +109,11 @@
 ;; stack from the plan.
 (enable-monitoring? #t)
 
-;; Disk space.  The PostgreSQL cluster lives on the Storage Box, where the
-;; room is, over CIFS.
-;;
-;; The box's Samba share is named `backup' and it is not browsable: `smbclient
-;; -L //u600604.your-storagebox.de' answers IPC$ only and a tree connect on
-;; `u600604' answers NT_STATUS_BAD_NETWORK_NAME, which read as "there is no
-;; share" for as long as nobody tried the right name.  `//u600604.your-
-;; storagebox.de/backup' is the account's home and holds the same tree the
-;; SFTP chroot shows.  It is mounted on the cluster's own subdirectory
-;; (/etc/fstab, operator-owned like every network mount), owned by the postgres
-;; account, mode 0700:
-;;
-;;   //u600604.your-storagebox.de/backup/heks-vps/postgresql
-;;     /mnt/wolkenschlosslagerung/heks-vps/postgresql cifs
-;;     _netdev,credentials=/etc/cifs-credentials,uid=postgres,gid=postgres,
-;;     file_mode=0600,dir_mode=0700,iocharset=utf8,vers=3.0 0 0
-;;
-;; A mount of the database's own subdirectory rather than of the whole box,
-;; because the radio's music library is mounted beside it over sshfs and wants
-;; looser permissions than PostgreSQL accepts (it refuses a data directory
-;; that is group- or world-accessible).  `heks-vps-storage' runs `mount -a'
-;; and the postgresql run script waits for the mount before it touches the
-;; directory - it does not initialise a cluster on the local disk while the
-;; box is away.
-;;
-;; The backups and GFS go over the SSH alias; that needs nothing from the
-;; kernel.
-(postgresql-data-directory "/mnt/wolkenschlosslagerung/heks-vps/postgresql")
-;; PostgreSQL's size, in memory and in write-ahead log.  The cluster is on the
-;; box, so the log is sized for the database (fewer forced checkpoints) rather
-;; than for a small local disk; the memory figures are for a machine carrying
-;; this stack - lower them on a VPS with less RAM.
-(postgresql-shared-buffers "1GB")
-(postgresql-effective-cache-size "3GB")
-(postgresql-maintenance-work-mem "256MB")
-(postgresql-work-mem "16MB")
-(postgresql-max-wal-size "1GB")
-(postgresql-min-wal-size "256MB")
+;; Disk space.  There is no database server on this host: every application
+;; keeps its state in a SQLite file under /etc/<project> (symbanta's is
+;; /etc/symbanta/symbanta.db).  The Storage Box is only for the radio's music
+;; library and the off-site backups, which go over its SSH alias and need
+;; nothing from the kernel.  The metrics kept are bounded here.
 (prometheus-retention "7d")
 (prometheus-retention-size "2GB")
 (enable-dev-toolchain? #t)
@@ -241,7 +208,7 @@
 ;; Projects backed up locally and retained on the Storage Box with GFS.
 (backup-projects
  '("wikimusic" "static-sites" "lucidplan" "torikomi"
-   "byggsteg" "pingwing" "postgres"))
+   "byggsteg" "pingwing" "symbanta"))
 
 ;; How much the Storage Box deletes.  The hourly upload is add-only (it used
 ;; to run `rsync --delete', which let an emptied /heks-vps-backups take every

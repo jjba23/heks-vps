@@ -818,7 +818,7 @@ groups:
           severity: critical
         annotations:
           summary: "Root filesystem is more than 93% full"
-          description: "{{ $value }}% of / is in use. At this level a backup can fail half-way (a partially written archive is discarded, so nothing is corrupted, but the night's backup is lost) and PostgreSQL may refuse writes. Free space now: run `sudo /etc/heks-vps/jobs/xbps-clean.scm`, then check `df -h /`."
+          description: "{{ $value }}% of / is in use. At this level a backup can fail half-way (a partially written archive is discarded, so nothing is corrupted, but the night's backup is lost) and the application SQLite databases may refuse writes. Free space now: run `sudo /etc/heks-vps/jobs/xbps-clean.scm`, then check `df -h /`."
 
       - uid: disk-fill-forecast
         title: Disk will fill within a day
@@ -1109,7 +1109,7 @@ groups:
                 type: prometheus
                 uid: prometheus
               editorMode: code
-              expr: "max(heks_vps_postgres_events_expired)"
+              expr: "max(heks_vps_symbanta_events_expired)"
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -1148,7 +1148,7 @@ groups:
           severity: warning
         annotations:
           summary: "symbanta's events table still holds rows older than a month"
-          description: "prune-symbanta-events reports rows in app_db.public.events older than its window, which means the delete did not keep up: a batch that lost its `lock_timeout' race, a run that hit its batch cap with a backlog to work through (two million rows, so this clears itself over some days), or a job that stopped running at all. Check /etc/cron.d/heks-vps-maintenance and /var/log/heks-vps/symbanta-events-retention.log, which prints the batches it deletes, then run `sudo /etc/heks-vps/jobs/symbanta-events-retention.scm` by hand."
+          description: "symbanta-events-retention reports rows in /etc/symbanta/symbanta.db's events table older than its window, which means the delete did not keep up: a batch that lost its busy-timeout race, a run that hit its batch cap with a backlog to work through (two million rows, so this clears itself over some days), or a job that stopped running at all. Check /etc/cron.d/heks-vps-maintenance and /var/log/heks-vps/symbanta-events-retention.log, which prints the batches it deletes, then run `sudo /etc/heks-vps/jobs/symbanta-events-retention.scm` by hand."
 
       - uid: backup-verified-stale
         title: Backups have not been verified

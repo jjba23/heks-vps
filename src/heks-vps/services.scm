@@ -31,8 +31,6 @@
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (app-daemons
             package-services
-            postgresql-conf-text
-            postgresql-hba-text
             sshd-dropin-text
             runit-run-script
             service-run-scripts
@@ -109,91 +107,6 @@ that knows the account's uid."
   (call-script 'runtime procedure
                (format #f "#:log-file ~s" (service-log-file service))))
 
-;;; ====== PostgreSQL ======
-
-(define (postgresql-conf-text)
-  (format #f "listen_addresses = '127.0.0.1'
-port = 5432
-unix_socket_directories = '/run/postgresql'
-hba_file = '/etc/postgresql/pg_hba.conf'
-max_connections = 100
-shared_buffers = ~a
-effective_cache_size = ~a
-maintenance_work_mem = ~a
-work_mem = ~a
-wal_level = replica
-checkpoint_completion_target = 0.9
-# The write-ahead log lives on the Storage Box with the cluster, so it is
-# sized for PostgreSQL rather than for a small local disk: a gigabyte before a
-# checkpoint is forced and a quarter of that kept between them, with the
-# full-page images compressed.  Fewer checkpoints is less write amplification,
-# and the space is one the VPS is not paying for.
-max_wal_size = ~a
-min_wal_size = ~a
-wal_compression = on
-log_destination = 'stderr'
-logging_collector = off
-log_min_duration_statement = 1000
-log_line_prefix = '%m [%p] '
-timezone = '~a'
-password_encryption = scram-sha-256
-"
-          (set:postgresql-shared-buffers)
-          (set:postgresql-effective-cache-size)
-          (set:postgresql-maintenance-work-mem)
-          (set:postgresql-work-mem)
-          (set:postgresql-max-wal-size)
-          (set:postgresql-min-wal-size)
-          (set:timezone)))
-
-(define (postgresql-hba-text)
-  "local all all trust
-host all all 127.0.0.1/32 scram-sha-256
-host all all ::1/128 scram-sha-256
-")
-
-(define (on-storage-mount? directory)
-  "Return #t when DIRECTORY lives on the Storage Box mount."
-  (let ((mount (string-trim-right (set:storage-mount) #\/))
-        (path (string-trim-right directory #\/)))
-    (or (string=? path mount)
-        (string-prefix? (string-append mount "/") path))))
-
-(define (postgresql-data-entry)
-  "Return the plan entry for the cluster's directory, when it is local.
-
-On the Storage Box the directory belongs to the CIFS mount: its owner and mode
-come from the mount's options, `chmod' on it is refused, and a directory the
-filesystem will not take is a staging step that fails on a correct host."
-  (let ((data (set:postgresql-data-directory)))
-    (if (on-storage-mount? data)
-        '()
-        (list (directory-entry data #:mode #o700
-                               #:owner "postgres" #:group "postgres")))))
-
-(define (postgresql-run-script)
-  (let ((data (set:postgresql-data-directory)))
-    (call-script 'runtime "run-postgresql-service"
-                 (format #f "#:log-file ~s~%  #:data-directory ~s~%  #:conf-file ~s~a"
-                         (service-log-file 'postgresql)
-                         data
-                         core:postgresql-conf-file
-                         ;; When the cluster is on the Storage Box the run
-                         ;; script waits for the mount before it touches the
-                         ;; path: an unmounted path is an empty local directory
-                         ;; that `initdb' would happily fill.  The directory
-                         ;; itself is what it waits for, and the runtime reads
-                         ;; that as "this path or a directory above it is a
-                         ;; mount": the box can be mounted on the cluster's own
-                         ;; subdirectory - which is what this host does, since
-                         ;; the music library beside it wants looser permissions
-                         ;; than PostgreSQL accepts - or, on a host with one
-                         ;; mount, at the storage mount above it.
-                         (if (on-storage-mount? data)
-                             (format #f "~%  #:required-mount ~s"
-                                     (string-trim-right data #\/))
-                             "")))))
-
 ;;; ====== SSH ======
 
 (define (sshd-dropin-text)
@@ -260,7 +173,6 @@ ClientAliveCountMax 3
     (cons "nginx" (nginx-run-script))
     (cons "icecast" (icecast-run-script))
     (cons "mpd" (mpd-run-script))
-    (cons "postgresql" (postgresql-run-script))
     (cons "heks-vps-network" (network-run-script))
     (cons "heks-vps-storage" (storage-run-script))
     (cons "heks-vps-node-exporter" (node-exporter-run-script)))
@@ -333,24 +245,11 @@ ClientAliveCountMax 3
      service-entries
      package-links
      disabled-entries
-     ;; The cluster's directory is staged only when it is on the local disk;
-     ;; on the Storage Box the run script creates it after it has waited for
-     ;; the mount.
-     (postgresql-data-entry)
      (list
       (directory-entry "/etc/sv" #:mode #o755)
       (directory-entry "/etc/runit/runsvdir/default" #:mode #o755)
       (directory-entry (set:log-directory) #:mode #o2755
                        #:owner "root" #:group "alloy")
-      (directory-entry "/etc/postgresql" #:mode #o755)
-      (directory-entry "/var/lib/postgresql" #:mode #o755
-                       #:owner "postgres" #:group "postgres")
-      (file-entry core:postgresql-conf-file
-                  (postgresql-conf-text)
-                  #:mode #o640 #:owner "postgres" #:group "postgres")
-      (file-entry "/etc/postgresql/pg_hba.conf"
-                  (postgresql-hba-text)
-                  #:mode #o640 #:owner "postgres" #:group "postgres")
       (directory-entry core:sshd-dropin-dir #:mode #o755)
       (file-entry (join-path core:sshd-dropin-dir "heks-vps.conf")
                   (sshd-dropin-text)

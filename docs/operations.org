@@ -3,12 +3,11 @@
 * Backups and GFS retention
 
 Backups are encrypted archives under ~/heks-vps-backups/<project>/~ with
-sidecar checksums.  The passphrase is read from ~/root/.backup-password~; the
-PostgreSQL job uses ~sudo -u postgres /usr/bin/pg_dumpall -h /run/postgresql
---clean --if-exists~ (the cluster listens on that socket, not on libpq's
-default of ~/tmp~) and encrypts the stream with ~openssl enc -aes-256-cbc~.
-Project jobs tar their sources and encrypt them the same way.  Every project
-in ~backup-projects~ gets a backup and prune script and a cron entry in
+sidecar checksums.  The passphrase is read from ~/root/.backup-password~; each
+archive is encrypted with ~openssl enc -aes-256-cbc~.  A SQLite database is
+captured consistently with ~sqlite3 .backup~ and checked with ~PRAGMA
+quick_check~ before it is tarred with the rest of the state directory.  Every
+project in ~backup-projects~ gets a backup and prune script and a cron entry in
 ~/etc/cron.d/heks-vps~.  A containerized application's archive holds its state
 directory's database and ~env.scm~ (wikimusic's ~upload/~ and torikomi's
 ~sunk/~ beside them); a name the state directory does not have - an ~env.scm~
@@ -84,7 +83,7 @@ the local archive integrity.  The disk report emits archive counts, byte
 totals, newest timestamps and GFS age metrics to
 ~/var/lib/prometheus/node-exporter/heks_vps_disk.prom~.
 
-Restoring any of this - the host, the cluster, one project's state, the box
+Restoring any of this - the host, a database, one project's state, the box
 itself - is the subject of [[file:disaster-recovery.org][docs/disaster-recovery.org]],
 with the quarterly restore drill and the routine runbook.
 
@@ -93,7 +92,7 @@ checkout task:
 
 #+begin_src sh
 maak backup-fetch
-maak backup-fetch wikimusic postgres   # only those projects
+maak backup-fetch wikimusic symbanta   # only those projects
 #+end_src
 
 It reads the alias, the remote root and ~backup-projects~ from ~config.scm~,
@@ -210,7 +209,7 @@ on a host that does not carry the store.
 
 ~/etc/cron.d/heks-vps~ also runs ~pull-app-images.scm~ every hour at minute
 12: it pulls the images of the containerized daemons (see
-[[Application daemons and PostgreSQL][below]]) and, when monitoring is
+[[Application daemons and databases][below]]) and, when monitoring is
 enabled, the upstream images of Prometheus, Loki, Grafana, Tempo and Alloy
 (see [[file:monitoring.org][monitoring]]) into the admin account's Podman
 storage.  The same file runs ~restart-app-daemons.scm~ hourly at minute 0
@@ -228,11 +227,11 @@ the VPS is still on the box (see [[file:monitoring.org][monitoring]]).
 
 What keeps a small VPS from filling its disk:
 
-- *The database is on the Storage Box* (~postgresql-data-directory~, see
-  [[Application daemons and PostgreSQL][above]]): the cluster and its
-  write-ahead log are the data that grows with use, and the box is where the
-  room is.  The WAL there is a gigabyte with compressed full-page images - the
-  size PostgreSQL wants, because the room is not the VPS's.
+- *The databases are SQLite files* (see [[Application daemons and databases][above]]):
+  there is no database server and no cluster to size.  Each application keeps
+  its database under ~/etc/<project>~, where it stays small and is captured by
+  the backup job.  symbanta's events table is the one that grows with traffic,
+  and ~symbanta-events-retention~ deletes rows older than its window daily.
 - *Retention on the metric store*: Prometheus keeps seven days and at most 2GB
   (~prometheus-retention~, ~prometheus-retention-size~), Loki keeps 168h and
   Tempo 72h, so the three agree on how far back a graph can look and none of
@@ -468,54 +467,29 @@ machine that needs a second copy.
 
 * The Storage Box mount (heks-vps-storage)
 
-The radio's music library and, on a host that keeps the cluster on the box, the
-PostgreSQL data directory live on the Hetzner Storage Box under ~storage-mount~
-(~/mnt/wolkenschlosslagerung~).  The mount itself is the operator's - an entry
-in ~/etc/fstab~, CIFS or sshfs - but *something has to mount it*: Void's boot
-mounts with ~mount -a -O no_netdev~, so an entry that needs the network is left
-for whoever comes after, and nothing came.  mpd exited with ~Failed to access
-/mnt/wolkenschlosslagerung/music~ and PostgreSQL waited out its three minutes
-and refused to start, on every retry.
+The radio's music library lives on the Hetzner Storage Box under
+~storage-mount~ (~/mnt/wolkenschlosslagerung~) over sshfs, and the backups go
+over its SSH alias.  There is no database server to mount.  The mount itself is
+the operator's - an entry in ~/etc/fstab~ - but *something has to mount it*:
+Void's boot mounts with ~mount -a -O no_netdev~, so an entry that needs the
+network is left for whoever comes after, and nothing came.  mpd exited with
+~Failed to access /mnt/wolkenschlosslagerung/music~ on every start.
 
 The ~heks-vps-storage~ service (~(heks-vps runtime)'s ~run-storage-service~) is
 that whoever: it runs ~mount -a~ when it starts and again every five minutes,
 quietly unless the command failed.  ~mount -a~ mounts what is not mounted yet
 and leaves what is, so the same service puts a dropped network mount back.
 
-Two forms of fstab entry work, and this host uses both: sshfs for the music
-library and CIFS for the PostgreSQL cluster.
+The music library is sshfs:
+~wolkenschlosslagerung:music /mnt/wolkenschlosslagerung/music fuse.sshfs _netdev,allow_other,Port=23,IdentityFile=/root/.ssh/wolk_id,...~.
 
-- *CIFS*, for the database: ~//u600604.your-storagebox.de/backup/heks-vps/postgresql /mnt/wolkenschlosslagerung/heks-vps/postgresql cifs _netdev,credentials=/etc/cifs-credentials,uid=postgres,gid=postgres,file_mode=0600,dir_mode=0700,iocharset=utf8,vers=3.0 0 0~
-  - *the share is named ~backup~ and it is not browsable*.  ~smbclient -L
-  //u600604.your-storagebox.de~ answers ~IPC$~ only and a tree connect on the
-  account's own name answers ~NT_STATUS_BAD_NETWORK_NAME~, which reads as
-  "there is no share" and kept this host's cluster on the VPS disk for a while;
-  ~//u600604.your-storagebox.de/backup~ is the account's home and holds the
-  same tree the SFTP chroot shows (~heks-vps-backups~, ~music~, ~.ssh~).
-  ~smbclient //u600604.your-storagebox.de/backup -A /etc/cifs-credentials -c ls~
-  is what shows it without mounting anything.
-  - the cluster's directory has to be the postgres account's: that is the
-  mount's ~uid=postgres,gid=postgres~, and the account's CIFS password lives in
-  a mode-0600 credentials file.  ~file_mode=0600,dir_mode=0700~ is what makes
-  PostgreSQL accept the directory - it refuses one that is group- or
-  world-accessible.
-  - *the cluster's own subdirectory is mounted, not the whole box*, because the
-    music library beside it is mounted over sshfs and wants looser permissions
-    than PostgreSQL accepts.  ~mount.cifs~ needs the directory to exist on the
-    box (~mkdir heks-vps/postgresql~ through SFTP) and refuses with ~mount
-    error(2): No such file or directory~ when it does not.
-- *sshfs*, for the music library: ~wolkenschlosslagerung:music /mnt/wolkenschlosslagerung/music fuse.sshfs _netdev,allow_other,Port=23,IdentityFile=/root/.ssh/wolk_id,...~
-  - the path after the colon is *relative*: the box's SFTP is chrooted to the
+- the path after the colon is *relative*: the box's SFTP is chrooted to the
   home directory, so ~/music~ names a directory that is not there.  ~allow_other~
-  is what lets mpd (not root) read the mount.  PostgreSQL is not put on sshfs -
-  it wants POSIX locks and fsync - which is why the cluster is on CIFS.
+  is what lets mpd (not root) read the mount.
+- the backups go over the SSH alias (~storage-ssh-alias~), which needs nothing
+  from the kernel: no CIFS mount and no ~/etc/cifs-credentials~.
 
-The postgresql run script waits for the mount its directory lives on and reads
-"mounted" as that path or a directory above it being in ~/proc/mounts~: a mount
-of the cluster's own subdirectory and a mount of the whole box both satisfy it,
-and the root filesystem does not (it covers every path and proves nothing).
-
-* Application daemons and PostgreSQL
+* Application daemons and databases
 
 Eight application daemons, from the checkouts under
 ~/etc/byggsteg/job-clone/<project>/trunk~:
@@ -610,7 +584,9 @@ ownership of it.  What a job leaves there is what nginx serves next.
 deployment owns - the ~env.scm~ an instance seals its sessions with, the SQLite
 database, wikimusic's upload directory, torikomi's ~sunk/~ directory - is in
 ~/etc/<project>~: ~/etc/byggsteg~, ~/etc/wikimusic~, ~/etc/lucidplan~,
-~/etc/torikomi~, ~/etc/pingwing~.  It does not live in the checkout, which a
+~/etc/torikomi~, ~/etc/pingwing~, ~/etc/symbanta~ (mounted at ~/app/data~, where
+its image writes ~symbanta.db~) and ~/etc/ggg~.  It does not live in the
+checkout, which a
 ~git pull~, a freshly unpacked tarball or a replaced image may take with it,
 and it is where the images look anyway (wikimusic's links
 ~/etc/wikimusic/env.scm~, ~wikimusic.db~ and ~upload~ into ~/app~;
@@ -697,47 +673,18 @@ and group ~users~ (in a container the variables come from
 pinned release archive by ~/etc/heks-vps/jobs/install-tools.scm~ into
 ~/usr/local~.
 
-PostgreSQL uses ~/etc/postgresql/heks-vps.conf~, ~/etc/postgresql/pg_hba.conf~
-and the data directory ~postgresql-data-directory~ - ~/mnt/wolkenschlosslagerung/heks-vps/postgresql~
-by default, on the Storage Box - initialized on first start with
-~/usr/bin/initdb~ and started with ~/usr/bin/postgres~ by
-~/etc/sv/postgresql/run~.  Only the app database and loopback access are
-exposed; the firewall does not open 5432.
-
-The cluster is on the network mount because the database is the one thing on
-the server whose size the server does not decide.  What that asks of the
-mount:
-
-- The directory must be presented as owned by the ~postgres~ account.  On
-  CIFS that is the mount's ~uid=postgres,gid=postgres~, or a second mount of
-  the database's own subdirectory; PostgreSQL refuses a data directory that is
-  not its own, and the run script checks the same thing first and says which
-  directory and why in ~/var/log/heks-vps/postgresql.log~.
-- The mount has to be there before the service starts.  Runit starts services
-  after the ones they depend on and not after a mount, and an unmounted path is
-  an empty directory on the local disk that ~initdb~ would fill.  So the run
-  script waits up to three minutes for the mount and then refuses to start;
-  runsv retries, and nothing is initialised on the wrong filesystem.
-- The plan does not stage that directory when it is on the mount: its owner
-  and mode come from the mount's options and ~chmod~ on a CIFS file is
-  refused.  ~create-accounts~ still asks for ~postgres:postgres~ on it and
-  ignores the refusal.
-
-This is a deliberate trade: PostgreSQL on CIFS is slower than on a local disk
-and its fsync guarantees are the mount's, not the disk's.  A host that wants
-the cluster local sets ~postgresql-data-directory~ to a path under
-~/var/lib/postgresql~ and gets the directory staged, owned and mode 0700 as
-before.
-
-The write-ahead log lives on the box with the cluster and is sized for
-PostgreSQL rather than for a small local disk: ~max_wal_size = 1GB~,
-~min_wal_size = 256MB~ and ~wal_compression = on~.  A bigger log is fewer
-forced checkpoints and less write amplification, and it is space the VPS is not
-paying for.  The memory settings (~shared_buffers = 1GB~,
-~effective_cache_size = 3GB~, ~maintenance_work_mem = 256MB~, ~work_mem = 16MB~)
-are sized for a machine that carries this stack's services; each one is a
-setting in ~(heks-vps settings)~, so a VPS with more or less RAM changes the
-number rather than the rendered file.
+There is no database server.  Each containerized application keeps its SQLite
+database in its state directory under ~/etc/<project>~, which the image mounts
+where its entrypoint reads it.  symbanta's API is the one that is not an
+Artanis application: it takes ~SPRING_DATASOURCE_URL~ pointing at
+~/app/data/symbanta.db~ (the mount of ~/etc/symbanta~) with WAL mode, runs its
+Flyway migrations when the context starts, and keeps its events in the ~events~
+table there.  The databases are plain files: ~create-accounts~ gives each state
+directory to the admin account (its containers run as that account), the backup
+jobs snapshot each ~*.db~ with ~sqlite3 .backup~, and
+~symbanta-events-retention~ deletes symbanta's expired events with ~sqlite3~ and
+writes ~heks_vps_symbanta.prom~.  Nothing in the firewall opens a database port
+because nothing listens on one.
 
 ~auto-upgrade.scm~ runs from cron as root every quarter of an hour and asks
 for the newest *release*: it fetches the tags and checks the root-owned

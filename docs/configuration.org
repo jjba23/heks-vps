@@ -60,16 +60,9 @@ parameters.  It is loaded before every command, so ~render~, ~stage~, ~apply~,
 | ~disk-guard-threshold~ | ~85~ | The use percent at which ~disk-guard~ acts; the figure the ~disk-space-low~ alert uses, so the guard moves before the alert fires. |
 | ~disk-guard-target~ | ~75~ | The use percent ~disk-guard~ reclaims back down to, checking after each step and stopping as soon as it is there. |
 | ~enable-dev-toolchain?~ | ~#t~ | Install gcc, rust/cargo, llvm, gradle, pandoc, ninja and pkg-config - about 1.5 GiB.  ~#f~ keeps guile and the other utilities. |
-| ~postgresql-data-directory~ | ~<storage-mount>/heks-vps/postgresql~ | Where the PostgreSQL cluster lives.  On the Storage Box by default, over CIFS (the share is ~backup~ on the box, mounted on the cluster's own subdirectory); the run script waits for that mount - the path itself or a directory above it being in ~/proc/mounts~ - and refuses to start without it.  A host that wants the cluster local points this at a directory under ~/var/lib/postgresql~: it is staged owned by ~postgres~ mode 0700 and nothing waits for a mount. |
-| ~postgresql-shared-buffers~ | ~1GB~ | ~shared_buffers~: PostgreSQL's own cache. |
-| ~postgresql-effective-cache-size~ | ~3GB~ | ~effective_cache_size~: what the planner may assume is cached. |
-| ~postgresql-maintenance-work-mem~ | ~256MB~ | ~maintenance_work_mem~: per maintenance operation (autovacuum, index builds). |
-| ~postgresql-work-mem~ | ~16MB~ | ~work_mem~: per sort or hash node. |
-| ~postgresql-max-wal-size~ | ~1GB~ | ~max_wal_size~: how far the write-ahead log may grow before a checkpoint is forced. |
-| ~postgresql-min-wal-size~ | ~256MB~ | ~min_wal_size~: what the write-ahead log keeps between checkpoints. |
 | ~enable-nix?~ | ~#t~ | Install Void's ~nix~, render ~/etc/nix/nix.conf~ and enable ~nix-daemon~.  ~#f~ keeps the host XBPS-only. |
 | ~enable-guix?~ | ~#f~ | Fetch Guix's binary installation, run ~guix-daemon~ and export ~GUIX_LOCPATH~.  Off by default: Guix is not in Void's repository.  ~config.scm~ sets it to ~#t~ because byggsteg's jobs build with Guix (~guile-dokgen~'s manual is a ~guix time-machine~ shell); the store reaches that container through ~core:app-container-host-mounts~, and an ISO build with this on carries the archive on the medium. |
-| ~containerized-apps~ | ~'("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon" "torikomi-daemon" "pingwing-daemon" "ggg-daemon")~ | Daemons that run in a Podman container (~localhost/heks-vps-<project>:latest~, pulled every hour from the project's published self-contained image: ~ghcr.io/jjba23/byggsteg:latest~, ~ghcr.io/jjba23/wikimusic:latest~, ~ghcr.io/jjba23/lucidplan:latest~, ~ghcr.io/jjba23/torikomi:latest~, ~ghcr.io/jjba23/pingwing:latest~, ~ghcr.io/jjba23/ggg:latest~) instead of ~maak production-server~ in their checkout.  Each containerized application keeps its own state - ~env.scm~, its SQLite database, wikimusic's uploads, torikomi's ~sunk/~ - in ~/etc/<project>~, staged 0750 for the admin account and filled once by ~/etc/heks-vps/jobs/app-state.scm~.  Removing a name runs that daemon on the host again; a daemon whose image is not published yet waits for it and logs so once a minute.  Two images need more than the common container: ggg is started with ~--serve --host 127.0.0.1 --port 50055~ (~core:app-container-argv-tail~) because its image is its CLI, and byggsteg runs ~--privileged~ (~core:app-container-privileged~) because it builds in containers. |
+| ~containerized-apps~ | ~'("byggsteg-daemon" "wikimusic-daemon" "lucidplan-daemon" "torikomi-daemon" "pingwing-daemon" "ggg-daemon" "symbanta-api-daemon" "symbanta-dashboard-daemon")~ | Daemons that run in a Podman container (~localhost/heks-vps-<project>:latest~, pulled every hour from the project's published self-contained image: ~ghcr.io/jjba23/<project>:latest~) instead of ~maak production-server~ in their checkout.  Each containerized application keeps its own state - ~env.scm~, its SQLite database, wikimusic's uploads, torikomi's ~sunk/~ - in ~/etc/<project>~, staged 0750 for the admin account and filled once by ~/etc/heks-vps/jobs/app-state.scm~.  Removing a name runs that daemon on the host again; a daemon whose image is not published yet waits for it and logs so once a minute.  Two images need more than the common container: ggg is started with ~--serve --host 127.0.0.1 --port 50055~ (~core:app-container-argv-tail~) because its image is its CLI, and byggsteg runs ~--privileged~ (~core:app-container-privileged~) because it builds in containers. |
 | ~disabled-app-daemons~ | ~'()~ | Daemons this host does not run at all: no ~/etc/sv~ directory, no enable link, no restart and no log, and an apply removes the ones an earlier apply left behind.  For a daemon whose toolchain the host deliberately does not carry: ~config.scm~ named ~ggg-daemon~ here until ggg published a container image (the daemon's ~maak production-server~ ran ~guix time-machine~ on a host with ~enable-guix?~ at ~#f~).  The names are the daemon names (~ggg-daemon~), the same ones ~containerized-apps~ uses; a disabled daemon's vhost comes out of ~nginx-sites~ at the same time. |
 | ~podman-subuid-base~ | ~100000~ | First id of the subordinate UID/GID range rootless Podman maps containers into (~/etc/subuid~, ~/etc/subgid~).  Must be above the ids the host hands out (Void's ~login.defs~ stops at 60000); a value inside that space is refused when the plan is rendered. |
 | ~podman-subuid-count~ | ~65536~ | Ids each container account gets - one block per account, in ~(heks-vps containers)~'s order, so the ranges never overlap.  Podman maps the container's 16-bit id space in one range, so anything below 65536 is refused at render time. |
@@ -90,9 +83,9 @@ Nix and Guix are the two package stores a host may carry.  With both switches
 off the machine is XBPS-only: no store directory, no daemon and no ~/etc/nix~.
 Nix is on by default because Void packages it with its runit service and its
 ~nixbld~ accounts; Guix is off by default because having it means installing
-Guix's own binary installation and running a second daemon - this repository's
-~config.scm~ keeps it off, since its containerised daemon pulls a published
-image.  With ~enable-guix?~ on, ~iso build~ also carries
+Guix's own binary installation and running a second daemon, and this
+repository's ~config.scm~ turns it on only because byggsteg's jobs build with
+Guix.  With ~enable-guix?~ on, ~iso build~ also carries
 the Guix archive on the medium so the machine it installs gets the store
 without the network (see [[file:iso.org][ISO]]); ~guix-archive~ names a copy to
 carry instead of downloading one.  What each switch renders is in
@@ -111,8 +104,10 @@ fallback ~symbanta~ wants (~try_files $uri $uri/ /index.html~) is the
 dashboard image's own nginx config, not this host's.
 
 ~backup-projects~ defaults to ~wikimusic~, ~static-sites~, ~lucidplan~,
-~torikomi~, ~byggsteg~, ~pingwing~ and ~postgres~.  Each project gets
-backup/prune jobs, and the list drives the GFS retention run.
+~torikomi~, ~byggsteg~, ~pingwing~ and ~symbanta~.  Each project gets
+backup/prune jobs, and the list drives the GFS retention run.  There is no
+PostgreSQL project: the databases are SQLite files under ~/etc/<project>~,
+captured with ~sqlite3 .backup~.
 
 * Environment variables
 

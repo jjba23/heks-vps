@@ -10,16 +10,15 @@ system is built ([[file:deployment.org][deployment]], [[file:operations.org][ope
 | What | Where it lives | How it comes back |
 |------+----------------+-------------------|
 | The configuration and the plan | this repository, on GitHub and in the checkout at ~/etc/byggsteg/job-clone/heks-vps/trunk~ | ~git~, then ~heks-vps apply~ |
-| The PostgreSQL cluster | the Storage Box, ~//u600604.your-storagebox.de/backup/heks-vps/postgresql~ over CIFS at ~/mnt/wolkenschlosslagerung/heks-vps/postgresql~ | restore the newest dump, or re-copy the cluster directory |
-| Application state | ~/etc/<project>~ on the VPS (wikimusic's ~wikimusic.db~ and ~upload/~, byggsteg's ~byggsteg.db~, torikomi's ~sunk/~, ...) | the project's own archive on the Storage Box, or ~maak backup-fetch~ |
+| Application state | ~/etc/<project>~ on the VPS (every SQLite database, ~env.scm~, wikimusic's ~upload/~, torikomi's ~sunk/~, ...; symbanta's database is ~/etc/symbanta/symbanta.db~) | the project's own archive on the Storage Box, or ~maak backup-fetch~ |
 | Static sites and the mail/HTTP root | ~/srv/http~, ~/srv/torikomi~ | the ~static-sites~ archive |
 | Radio library | the Storage Box, ~music/~ (sshfs at ~/mnt/wolkenschlosslagerung/music~) | it never left the box |
 | Backups themselves | local ~/heks-vps-backups/<project>/~, the box's mirror ~heks-vps-backups/<project>/~, and the generational tree ~heks-vps-backups/archive/<project>/~ | they *are* the recovery material - see the drill below |
-| Operator secrets | the VPS only: ~/root/.backup-password~, ~/etc/cifs-credentials~, ~/root/.ssh/wolk_id~, ~/etc/secrets/~, ~/srv/.htpasswd~ | *nowhere*: see the next section |
+| Operator secrets | the VPS only: ~/root/.backup-password~, ~/root/.ssh/wolk_id~, ~/etc/secrets/~, ~/srv/.htpasswd~ | *nowhere*: see the next section |
 
 * What nothing can reconstruct
 
-These five are the ones a reinstall does not bring back and no archive holds.
+These four are the ones a reinstall does not bring back and no archive holds.
 Keep a copy in a password manager or an offline note, not only on the host:
 
 - ~/root/.backup-password~ - the passphrase of every archive.  Without it the
@@ -28,8 +27,6 @@ Keep a copy in a password manager or an offline note, not only on the host:
 - ~/root/.ssh/wolk_id~ (and ~/home/backer-upper/.ssh/wolk_id~) - the key the
   Storage Box accepts.  Its public half is in ~config.scm~'s
   ~iso-ssh-key-files~, so a medium restores *login*, not the *private* key.
-- ~/etc/cifs-credentials~ - the Storage Box account's CIFS password, which is
-  what mounts the cluster and holds no key.
 - ~/etc/secrets/~ - ~dockerhub-token~, ~grafana-smtp~ (operator-provided) and
   the radio passwords (~heks-vps secrets bootstrap~ generates new ones, which
   is fine: they are read from the same directory by every service).
@@ -98,75 +95,63 @@ by restoring what the medium cannot know.
    bootstrap~ and ~apply~, clones the checkouts and installs the SSH keys
    named in ~config.scm~'s ~iso-ssh-key-files~.
 2. *Put back the operator files* the medium cannot carry (see *What nothing
-   can reconstruct*): ~/root/.ssh/wolk_id~ and the two ~ssh/config~ aliases
+   can reconstruct*): ~/root/.ssh/wolk_id~ and the ~ssh/config~ aliases
    (~wolkenschlosslagerung~), ~/root/.backup-password~,
-   ~/etc/cifs-credentials~, ~/etc/secrets/dockerhub-token~ and
-   ~grafana-smtp~, and ~/srv/.htpasswd~ (or rebuild it with ~heks-vps
-   htpasswd add~).
-3. *Put back the network mounts* - they are the operator's, not the plan's.
-   The two entries are in [[file:operations.org][operations]]: sshfs for the
-   music library, CIFS for the cluster's own subdirectory
-   (~//u600604.your-storagebox.de/backup/heks-vps/postgresql~ - the share is
-   named ~backup~ and is not browsable).  ~heks-vps-storage~ runs ~mount -a~
-   at start and every five minutes; ~/var/log/heks-vps/storage.log~ says when
-   it fails.
-4. *Bring the cluster back before anything uses it.*  With the CIFS mount in
-   place there are two ways, in order of preference:
-   - *the cluster directory was untouched on the box* (this is the normal
-     case: the data never lived on the VPS): nothing to restore.  Start the
-     service - ~sv up postgresql~ - and check
-     ~sudo -u postgres psql -h /run/postgresql -c 'show data_directory'~.
-   - *the box's directory is gone or damaged*: restore the newest dump onto an
-     empty cluster, see *Scenario: the cluster is wrong*.
-5. *Application state*: ~/etc/<project>~ is on the VPS, so it is gone.  Fetch
+   ~/etc/secrets/dockerhub-token~ and ~grafana-smtp~, and ~/srv/.htpasswd~ (or
+   rebuild it with ~heks-vps htpasswd add~).
+3. *Put back the network mount* - it is the operator's, not the plan's.  The
+   entry is the sshfs mount of the music library in
+   [[file:operations.org][operations]].  ~heks-vps-storage~ runs ~mount -a~ at
+   start and every five minutes; ~/var/log/heks-vps/storage.log~ says when it
+   fails.
+4. *Application state*: ~/etc/<project>~ is on the VPS, so it is gone.  Fetch
    the newest archive of each project and unpack it (see *Scenario: an
-   application's state is lost*).  ~wikimusic~, ~byggsteg~, ~lucidplan~ and
-   ~pingwing~ hold their SQLite databases there; ~torikomi~ its ~sunk/~
-   directory.
-6. *Static sites*: unpack the ~static-sites~ archive into ~/srv~.
-7. *Certificates*: ~certbot~ re-requests what ~/etc/letsencrypt~ does not have
+   application's state is lost*).  Every application's SQLite database and
+   ~env.scm~ are there, and ~torikomi~'s ~sunk/~ directory too.
+5. *Static sites*: unpack the ~static-sites~ archive into ~/srv~.
+6. *Certificates*: ~certbot~ re-requests what ~/etc/letsencrypt~ does not have
    during ~apply~ (~certbot-auto-initial?~).  A fresh host issues new
    certificates; the old ones are not needed.
-8. *Images*: ~/etc/heks-vps/jobs/pull-app-images.scm~ runs hourly at minute
+7. *Images*: ~/etc/heks-vps/jobs/pull-app-images.scm~ runs hourly at minute
    12 and fills the admin account's Podman storage from GitHub Packages; the
    daemons wait for their image and say so in their log until it lands.  Run
    it by hand to skip the wait.
-9. *Verify*: the checks in *The restore drill* below, then the site list.
+8. *Verify*: the checks in *The restore drill* below, then the site list.
 
-* Scenario: the cluster is wrong (corrupt, or restored to the wrong point)
+* Scenario: symbanta's database is wrong (corrupt, or restored to the wrong point)
 
-The cluster lives on the box; the dumps live beside it, in
-~heks-vps-backups/postgres/~ (the mirror) and ~heks-vps-backups/archive/postgres/~
-(one per week and one per month, kept by GFS).
+symbanta's events live in ~/etc/symbanta/symbanta.db~, and the archives are in
+~heks-vps-backups/symbanta/~ (the mirror) and
+~heks-vps-backups/archive/symbanta/~ (kept by GFS).  Each archive is a
+~tar.gz~ of ~symbanta.db~ - a ~sqlite3 .backup~ snapshot that was
+~quick_check~ed before it was written - and ~env.scm~.
 
 #+begin_src sh
 # On the VPS, as root.  Pick the archive you want - newest first:
-ls -t /heks-vps-backups/postgres/ | head
-# Stop everything that writes, and the cluster:
-sv down postgresql symbanta-api-daemon byggsteg-daemon wikimusic-daemon \
-        lucidplan-daemon torikomi-daemon pingwing-daemon ggg-daemon
+ls -t /heks-vps-backups/symbanta/ | head
+# Stop the daemon that writes it:
+sv down symbanta-api-daemon
 # Decrypt (the passphrase is prompted; -iter 100000 is mandatory):
 openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
-  -in /heks-vps-backups/postgres/postgres-backup-<stamp>.sql.gz.enc \
-  -out /tmp/postgres-dump.sql.gz
-gzip -t /tmp/postgres-dump.sql.gz && echo "gzip ok"
-zcat /tmp/postgres-dump.sql.gz | head -3      # -- PostgreSQL database cluster dump
-# The job runs pg_dumpall --clean --if-exists: it is a *cluster* dump - roles,
-# databases and their contents - so it restores into the running cluster's
-# `postgres' database, not into app_db:
-zcat /tmp/postgres-dump.sql.gz | \
-  sudo -u postgres /usr/bin/psql -h /run/postgresql -U postgres -d postgres
-# Back up, and start what you stopped (the order matters: the API needs the DB):
-sv up postgresql && sleep 5 && sv up symbanta-api-daemon byggsteg-daemon \
-        wikimusic-daemon lucidplan-daemon torikomi-daemon pingwing-daemon ggg-daemon
-rm -f /tmp/postgres-dump.sql.gz
+  -in /heks-vps-backups/symbanta/symbanta-backup-<stamp>.tar.gz.enc \
+  -out /tmp/symbanta.tar.gz
+gzip -t /tmp/symbanta.tar.gz && tar tzf /tmp/symbanta.tar.gz
+# A database with a written -wal file must be closed before it is replaced:
+rm -f /etc/symbanta/symbanta.db-wal /etc/symbanta/symbanta.db-shm
+tar xzf /tmp/symbanta.tar.gz -C /etc/symbanta
+chown -R joe:users /etc/symbanta
+sqlite3 /etc/symbanta/symbanta.db 'PRAGMA integrity_check'
+sv up symbanta-api-daemon && rm -f /tmp/symbanta.tar.gz
 #+end_src
 
-~--clean --if-exists~ makes the dump drop what it is about to recreate, so a
-restore into the same cluster is repeatable.  A restore loses every event
-written after the dump was taken (at most twelve hours: the job runs at 00:30
-and 12:30) - check ~select max(timestamp) from events;~ against the dump's
-stamp (the epoch in the file name) afterwards.
+A restore loses every event written after the snapshot was taken (at most
+twelve hours: the job runs at 00:20 and 12:20).  Check afterwards -
+~created_at~ is microseconds since the epoch:
+
+#+begin_src sh
+sqlite3 /etc/symbanta/symbanta.db \
+  'select count(*), min(created_at), max(created_at) from events'
+#+end_src
 
 * Scenario: an application's state is lost
 
@@ -175,11 +160,13 @@ project's state directory as the working directory:
 
 | Project | What the archive holds |
 |---------+------------------------|
-| ~wikimusic~ | ~wikimusic.db~ (a ~sqlite3 .backup~ snapshot) and ~upload/~ |
-| ~byggsteg~ | ~byggsteg.db~ |
-| ~lucidplan~ | ~lucidplan.db~ |
-| ~pingwing~ | ~pingwing.db~ |
-| ~torikomi~ | ~sunk/~ |
+| ~wikimusic~ | ~wikimusic.db~ (a ~sqlite3 .backup~ snapshot), ~upload/~ and ~env.scm~ |
+| ~byggsteg~ | ~byggsteg.db~ and ~env.scm~ |
+| ~lucidplan~ | ~lucidplan.db~ and ~env.scm~ |
+| ~pingwing~ | ~pingwing.db~ and ~env.scm~ |
+| ~symbanta~ | ~symbanta.db~ and ~env.scm~ |
+| ~ggg~ | ~env.scm~ |
+| ~torikomi~ | ~sunk/~ and ~env.scm~ |
 | ~static-sites~ | ~http/~ (the web root) |
 
 #+begin_src sh
@@ -203,23 +190,19 @@ Static sites are the same with ~-C /srv~: the archive's paths are ~http/...~.
 * Scenario: the Storage Box is unreachable or lost
 
 - *Unreachable* (network, credentials, a changed share): the VPS keeps
-  working - the cluster is on the box, so PostgreSQL is the first casualty
-  when the CIFS mount drops; the run script refuses to start a cluster on the
-  local disk and says so in ~/var/log/heks-vps/postgresql.log~.  Check, in
-  order: ~sv status heks-vps-storage~, ~tail
-  /var/log/heks-vps/storage.log~, ~mount | grep wolkenschlosslagerung~,
-  ~smbclient //u600604.your-storagebox.de/backup -A /etc/cifs-credentials -c
-  ls~ (the share is named ~backup~ and ~smbclient -L~ lists only ~IPC$~),
-  ~sftp wolkenschlosslagerung~ for the SSH side, and ~/etc/fstab~.
+  working - every database is a local SQLite file - but the radio's music
+  library is on the box and the backups cannot upload.  Check, in order:
+  ~sv status heks-vps-storage~, ~tail /var/log/heks-vps/storage.log~,
+  ~mount | grep wolkenschlosslagerung~, ~sftp wolkenschlosslagerung~ for the
+  SSH side, and ~/etc/fstab~.
 - *Lost*: local ~/heks-vps-backups~ still holds the latest archives the prune
-  jobs keep (six per project by default) and the cluster directory was on the
-  box with it.  Point the settings at a new box
-  (~storage-mount~, ~storage-ssh-alias~, ~storage-remote-root~,
-  ~postgresql-data-directory~) and run ~heks-vps apply~; upload what is left
-  with ~/etc/heks-vps/jobs/backup-upload.scm~.  This is why the archive tree
-  in ~archive/<project>/~ matters: it is the only copy of anything older than
-  the mirror window (~gfs-mirror-keep-days~ - a month on this host, and
-  forever while it is ~#f~).
+  jobs keep (six per project by default).  Point the settings at a new box
+  (~storage-mount~, ~storage-ssh-alias~, ~storage-remote-root~) and run
+  ~heks-vps apply~; upload what is left with
+  ~/etc/heks-vps/jobs/backup-upload.scm~.  This is why the archive tree in
+  ~archive/<project>/~ matters: it is the only copy of anything older than the
+  mirror window (~gfs-mirror-keep-days~ - a month on this host, and forever
+  while it is ~#f~).
 
 * Scenario: a bad release on the VPS
 
@@ -277,28 +260,20 @@ cat /var/lib/prometheus/node-exporter/heks_vps_backup_verify.prom
 
 # 2. The box holds what the host holds - list both and compare the newest:
 ls -t /heks-vps-backups/*/ | head -20
-sftp wolkenschlosslagerung <<< "ls heks-vps-backups/postgres"
+sftp wolkenschlosslagerung <<< "ls heks-vps-backups"
 ls -lt heks-vps-backups/archive/*/ 2>/dev/null | head   # generational copies
 
-# 3. Decrypt the newest database dump and prove it is a dump (no restore):
+# 3. Decrypt the newest symbanta archive and prove the map is a database:
 openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
-  -in /heks-vps-backups/postgres/postgres-backup-<stamp>.sql.gz.enc \
-  -out /tmp/drill.sql.gz
-gzip -t /tmp/drill.sql.gz && zcat /tmp/drill.sql.gz | head -2
-rm -f /tmp/drill.sql.gz
-
-# 4. Decrypt one project archive and list it (no unpack):
-openssl enc -d -aes-256-cbc -salt -pbkdf2 -iter 100000 \
-  -in /heks-vps-backups/torikomi/torikomi-backup-<stamp>.tar.gz.enc \
+  -in /heks-vps-backups/symbanta/symbanta-backup-<stamp>.tar.gz.enc \
   -out /tmp/drill.tar.gz
-tar tzf /tmp/drill.tar.gz | head && rm -f /tmp/drill.tar.gz
+tar tzf /tmp/drill.tar.gz | head
 
-# 5. A real restore, into a scratch database, once a year:
-sudo -u postgres createdb drill_restore
-zcat /tmp/drill.sql.gz | sed 's/app_db/drill_restore/g' | \
-  sudo -u postgres psql -h /run/postgresql -U postgres -d drill_restore
-sudo -u postgres psql -h /run/postgresql -c 'select count(*) from events;' drill_restore
-sudo -u postgres dropdb drill_restore
+# 4. A real restore, into a scratch directory, once a year:
+mkdir /tmp/drill && tar xzf /tmp/drill.tar.gz -C /tmp/drill
+sqlite3 /tmp/drill/symbanta.db 'PRAGMA quick_check'
+sqlite3 /tmp/drill/symbanta.db 'select count(*) from events;'
+rm -rf /tmp/drill /tmp/drill.tar.gz
 #+end_src
 
 What the drill must answer, every time: the archive of *every* project in
@@ -311,14 +286,14 @@ passphrase on the host, and the generational tree has something in it
 | When | What | How |
 |------+------+-----|
 | Every day | backups ran, upload ran, GFS ran | ~ls -lt /var/log/heks-vps/backup-*.log~, ~tail /var/log/heks-vps/gfs-backup.log~, ~grep gfs_ /var/lib/prometheus/node-exporter/heks_vps_disk.prom~ |
-| Every day | the cluster is on the box | ~sudo -u postgres psql -h /run/postgresql -c 'show data_directory'~ |
+| Every day | symbanta's retention keeps up | ~grep symbanta /var/lib/prometheus/node-exporter/heks_vps_symbanta.prom~ |
 | Weekly | the certificate and service dashboards | Grafana, ~heks_vps_security.prom~, ~sv status /var/service/* | grep -v '^run:'~ |
 | Weekly | verify-backups ran | ~tail /var/log/heks-vps/verify-backups.log~ |
 | On a new site | add it to ~nginx-sites~, ~heks-vps apply~; a measured site is also a property in symbanta's ~application.yaml~ (the seeder creates what is missing at the API's next start) | |
 | On a new daemon | ~core:app-daemons~ + ~core:app-containers~ + ~containerized-apps~, then ~apply~ | |
 | A backup by hand | ~/etc/heks-vps/jobs/backup-<project>.scm~ as root | see [[file:operations.org][operations]] |
 | GFS by hand | ~sudo -u backer-upper /usr/local/bin/heks-vps gfs~ (dry run), then ~--apply~ | the header says whether it is allowed to delete |
-| Fetch a copy home | ~maak backup-fetch~ (or ~maak backup-fetch wikimusic postgres~) | ~~/Downloads/heks-vps-backups/~ |
+| Fetch a copy home | ~maak backup-fetch~ (or ~maak backup-fetch wikimusic symbanta~) | ~~/Downloads/heks-vps-backups/~ |
 | Rotate a secret | write the new value into ~/etc/secrets/<name>~, ~heks-vps apply~ (or wait 15 minutes for ~secrets-apply~) | |
 | Add an admin password | ~sudo heks-vps htpasswd add <user>~ | nginx reads the file per request |
 | Upgrade | ~sudo heks-vps upgrade~ (~--no-apply~ fetches only; follows the branch) | the quarter-hourly job takes the newest release, then reboots |
@@ -329,7 +304,7 @@ Have these ready before you need them: the Hetzner Robot login (Storage Box,
 VPS, reverse DNS), the registrar, the GitHub account (packages, releases), the
 backup passphrase, the Storage Box key, and this document.  The first three
 questions on any incident here are the same ones: *is the box reachable* (the
-cluster and the music live there), *is the host's tree the one you think it
+backups and the music live there), *is the host's tree the one you think it
 is* (~git -C /etc/byggsteg/job-clone/heks-vps/trunk log -1~), and *is what is
 broken the data or the thing in front of it* (~sv status~, ~nginx -t~,
 ~tail /var/log/heks-vps/<thing>.log~).

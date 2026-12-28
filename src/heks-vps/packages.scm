@@ -81,8 +81,6 @@
     "pastebinit"
     "patch"
     "podman"
-    "postgresql"
-    "postgresql-client"
     "procps-ng"
     "python3"
     "ripgrep"

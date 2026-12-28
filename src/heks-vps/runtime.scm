@@ -63,7 +63,6 @@
             run-nginx-service
             run-icecast-service
             run-mpd-service
-            run-postgresql-service
             run-network-service
             run-storage-service
             run-node-exporter-service
@@ -80,7 +79,6 @@
             make-logs-readable!
             reload-nginx
             backup-project
-            dump-backup
             prune-backups
             backup-upload
             backup-upload-argv
@@ -597,76 +595,6 @@ chpst.  This is the shared tail of every runit run script."
   (drop-exec "mpd:mpd"
              (list "/usr/bin/mpd" "--no-daemon" "/etc/mpd.conf")))
 
-(define (data-directory-usable? directory)
-  "Return #t when DIRECTORY exists and the postgres account owns it.
-
-PostgreSQL checks the same thing and refuses to start, with a message about
-`data directory ... has wrong ownership'; checking here says which directory
-and why in the service's own log instead."
-  (let ((account (catch #t (lambda () (getpwnam "postgres")) (lambda args #f)))
-        (info (catch #t (lambda () (stat directory)) (lambda args #f))))
-    (if (and account info)
-        (= (stat:uid info) (passwd:uid account))
-        #f)))
-
-(define* (run-postgresql-service #:key
-                                 (log-file "/var/log/heks-vps/postgresql.log")
-                                 (data-directory postgresql-data-directory)
-                                 (conf-file postgresql-conf-file)
-                                 (required-mount #f)
-                                 (mount-wait-seconds 180))
-  ;; A data directory on a network mount is only a data directory while the
-  ;; mount is there: unmounted, the same path is an empty directory on the
-  ;; local disk, `initdb' would make a cluster in it, and the mount would then
-  ;; cover that cluster for good.  So the service waits for the mount and
-  ;; refuses to start without it - runsv retries, and the log says which mount
-  ;; it is waiting for rather than a cluster appearing in the wrong place.
-  ;;
-  ;; The log is opened first: the whole point of the wait is the line it
-  ;; writes, and a redirect that happens after the wait is a message that goes
-  ;; to a runit service with no log service behind it - an operator looking at
-  ;; /var/log/heks-vps/postgresql.log found no file at all.
-  (redirect-to-log! log-file)
-  (when (and required-mount
-             (not (wait-for-mount required-mount
-                                  #:seconds mount-wait-seconds)))
-    (format (current-error-port)
-            "postgresql: ~a is not mounted after ~a seconds; not starting (and not creating a cluster on the local disk under ~a)~%"
-            required-mount mount-wait-seconds data-directory)
-    (exit 1))
-  (mkdir-p "/run/postgresql")
-  (mkdir-p data-directory)
-  (chown-recursive "/run/postgresql" "postgres" "postgres")
-  ;; Ownership and mode are set where the filesystem allows it and checked
-  ;; either way: on CIFS they are the mount's `uid=' and `file_mode=', chown
-  ;; and chmod are refused, and a cluster whose directory is not the postgres
-  ;; account's is one PostgreSQL refuses with a sentence of its own.
-  (catch #t
-    (lambda ()
-      (chown-recursive data-directory "postgres" "postgres")
-      (chmod data-directory #o700))
-    (lambda args #f))
-  (unless (data-directory-usable? data-directory)
-    (format (current-error-port)
-            "postgresql: ~a is not owned by the postgres account, and PostgreSQL refuses a data directory that is not its own.  On a CIFS mount that is the mount's uid= option: mount it with uid=postgres,gid=postgres, or mount the database's subdirectory on its own, or point postgresql-data-directory at a local path.~%"
-            data-directory)
-    (exit 1))
-  (redirect-to-log! log-file)
-  (unless (file-exists? (string-append data-directory "/PG_VERSION"))
-    (format #t "postgresql: initialising cluster in ~a~%" data-directory)
-    (let ((status (run-command
-                   (list "chpst" "-u" "postgres:postgres" "/usr/bin/initdb"
-                         "-D" data-directory
-                         "--encoding=UTF8" "--locale=C.UTF-8"
-                         "--auth-local=trust" "--auth-host=scram-sha-256"))))
-      (unless (zero? status)
-        (format (current-error-port)
-                "postgresql: initdb failed (exit ~a)~%" status)
-        (exit 1))))
-  (drop-exec "postgres:postgres"
-             (list "/usr/bin/postgres" "-D" data-directory
-                   "-c" (string-append "config_file=" conf-file))))
-
 (define* (run-network-service #:key
                               (log-file "/var/log/heks-vps/network.log")
                               (sysctl-conf network-sysctl-conf)
@@ -694,10 +622,9 @@ and why in the service's own log instead."
 
 Void's boot mounts with `mount -a -O no_netdev', so anything that needs the
 network - the Hetzner Storage Box, over CIFS or over sshfs - is left for
-whoever comes after.  Nothing came: the radio's music library and the
-PostgreSQL cluster both wait for a mount under /mnt that no service made, mpd
-exited with `Failed to access /mnt/wolkenschlosslagerung/music' and the
-database waited out its three minutes and refused to start, on every retry.
+whoever comes after.  Nothing came: the radio's music library waits for a mount
+under /mnt that no service made, and mpd exited with `Failed to access
+/mnt/wolkenschlosslagerung/music'.
 
 `mount -a' is what mounts what is not mounted yet and leaves what is alone, so
 it is also what puts a dropped network mount back: the check repeats every
@@ -1576,63 +1503,6 @@ wikimusic-backup-123.tar.gz)."
          (lambda ()
            (rm-rf work)))))))
 
-(define* (dump-backup #:key
-                      (log-file #f)
-                      dest-dir
-                      name
-                      command-argv
-                      suffix
-                      (password-file #f))
-  "Run COMMAND-ARGV, gzip its output, encrypt and store it."
-  (run-job
-   log-file
-   (lambda ()
-     (mkdir-p dest-dir)
-     (let* ((now (current-epoch))
-            (archive-name (format #f "~a-~a.~a" name now suffix))
-            (work (format #f "/tmp/heks-vps-backup-~a-~a" (getpid) now))
-            (raw (string-append work "/dump.raw"))
-            (compressed (string-append work "/" archive-name))
-            (password (archive-password-file password-file)))
-       (mkdir-p work #o700)
-       (dynamic-wind
-         (lambda () #t)
-         (lambda ()
-           (let* ((port (apply open-pipe* OPEN_READ command-argv))
-                  (out (open-output-file raw)))
-             (let loop ()
-               (let ((chunk (get-string-n port 65536)))
-                 (unless (eof-object? chunk)
-                   (display chunk out)
-                   (loop))))
-             (close-port out)
-             (let ((status (wait->exit (close-pipe port))))
-               (unless (zero? status)
-                 (error "backup dump command failed" command-argv status))))
-           (let ((size (stat:size (stat raw))))
-             (when (zero? size)
-               (error "backup dump was empty" name)))
-           (let ((saved (dup 1))
-                 (out-fd (open-fdes compressed
-                                    (logior O_WRONLY O_CREAT O_TRUNC) #o600)))
-             (dynamic-wind
-               (lambda ()
-                 (dup2 out-fd 1)
-                 (close-fdes out-fd))
-               (lambda ()
-                 (let ((status (run-command (list "gzip" "-9" "-c" raw))))
-                   (unless (zero? status)
-                     (error "gzip failed" name status))))
-               (lambda ()
-                 (force-output (current-output-port))
-                 (dup2 saved 1)
-                 (close-fdes saved))))
-           (encrypt-and-store! compressed dest-dir archive-name password)
-           (format #t "backup: stored ~a/~a.enc~%" dest-dir archive-name)
-           0)
-         (lambda ()
-           (rm-rf work)))))))
-
 (define (delete-archive-file directory name)
   (let ((archive (string-append directory "/" name))
         (sidecar (string-append directory "/" name ".sha256")))
@@ -1825,17 +1695,10 @@ false, which is what a machine that has not booted yet looks like."
     (and (zero? status)
          (string-prefix? "run:" (trim output)))))
 
-;; The services whose TERM is not a *stop*, with the signal that is.
-;;
-;; PostgreSQL reads SIGTERM as a smart shutdown: it stops accepting
-;; connections and then waits for every client to disconnect.  The application
-;; containers hold pooled connections, so `sv restart postgresql' - which is
-;; what the apply's `restart-all' runs - left the database refusing
-;; connections until the pools gave up: minutes, while `sv -w 30' was already
-;; reporting a failed restart.  SIGINT is PostgreSQL's fast shutdown: the
-;; backends are rolled back and terminated, and the postmaster exits in
-;; seconds.
-(define service-fast-shutdown '("postgresql"))
+;; The services whose TERM is not a *stop*, with the signal that is.  Empty
+;; now: every service on this host stops on TERM.  The mechanism stays for a
+;; future daemon that reads TERM as something else.
+(define service-fast-shutdown '())
 
 (define* (service-restart-argv name #:key (running? #f))
   "Return the `sv' argv that restarts the service NAME.
@@ -2845,15 +2708,11 @@ had to build, rather than substitute, said on heks-vps."
 (define* (account-ownership-specs backup-user runner-user
                                   clone-root checkout-directory
                                   gfs-marker-directory
-                                  #:optional (postgresql-data-directory #f)
-                                  (admin-user "joe")
+                                  #:optional (admin-user "joe")
                                   (web-root "/srv/http"))
   "Return the ownership specs applied by create-accounts.
 Each spec is (OP PATH OWNER GROUP MODE); OP is chown-tree, chown-dir,
-chown-file or chmod.  POSTGRESQL-DATA-DIRECTORY, when given, is the cluster's
-own directory: on the Storage Box the chown is refused by the mount and is
-ignored, on the local disk it is what gives the cluster to the postgres
-account and mode 0700.
+chown-file or chmod.
 
 The monitoring stack's directories are ADMIN-USER's: its services run in
 rootless Podman containers as that account, so the data they write has to be
@@ -2868,9 +2727,7 @@ which needs no ownership of it."
   (append
    (map (lambda (entry)
           (list 'chown-tree (car entry) (cadr entry) (caddr entry) #f))
-        '(("/run/postgresql" "postgres" "postgres")
-          ("/run/mpd" "mpd" "mpd")
-          ("/var/lib/postgresql" "postgres" "postgres")
+        '(("/run/mpd" "mpd" "mpd")
           ("/var/lib/mpd" "mpd" "mpd")
           ("/var/lib/icecast" "icecast" "icecast")
           ("/var/log/icecast" "icecast" "icecast")))
@@ -2904,9 +2761,7 @@ which needs no ownership of it."
           (list 'chown-file (car config) (cadr config) (caddr config)
                 (cadddr config)))
         '(("/etc/mpd.conf" "mpd" "mpd" #o640)
-          ("/etc/icecast.xml" "icecast" "icecast" #o640)
-          ("/etc/postgresql/heks-vps.conf" "postgres" "postgres" #o640)
-          ("/etc/postgresql/pg_hba.conf" "postgres" "postgres" #o640)))
+          ("/etc/icecast.xml" "icecast" "icecast" #o640)))
    (list (list 'chown-file "/etc/grafana/grafana.ini"
                admin-user "users" #o640))
    (list (list 'chown-file "/var/log/heks-vps/backup-upload.log"
@@ -2921,11 +2776,7 @@ which needs no ownership of it."
    ;; files on every apply - and a host without the store has no such directory,
    ;; which the spec's application skips.
    (list (list 'chown-dir "/nix/store" "root" "nixbld" #o1775)
-         (list 'chown-dir "/gnu/store" "root" "guixbuild" #o1775))
-   (if postgresql-data-directory
-       (list (list 'chown-tree postgresql-data-directory
-                   "postgres" "postgres" #o700))
-       '())))
+         (list 'chown-dir "/gnu/store" "root" "guixbuild" #o1775))))
 
 (define (apply-account-ownership-spec spec)
   "Apply one ownership spec to the host, ignoring missing paths and errors."
@@ -3073,7 +2924,6 @@ the world is the whole of their permission check.  The content comes from
                           (clone-root "/etc/byggsteg/job-clone")
                           (checkout-directory #f)
                           (gfs-marker-directory "/var/lib/heks-vps/gfs")
-                          (postgresql-data-directory #f)
                           (web-root "/srv/http")
                           (subid-text #f))
   "Create service groups and accounts, login accounts and directory
@@ -3091,14 +2941,13 @@ Podman used depended on the order `newuidmap' reads them in."
    log-file
    (lambda ()
      (for-each ensure-group
-               '("users" "cgroup" "postgres" "mpd" "icecast" "_node_exporter"))
+               '("users" "cgroup" "mpd" "icecast" "_node_exporter"))
      ;; The monitoring stack runs in the admin account's rootless Podman
      ;; containers, so it needs no system accounts of its own; node_exporter
      ;; stays Void's package and keeps its _node_exporter user.
      (for-each (lambda (entry)
                  (ensure-system-user (car entry) (cadr entry) (caddr entry)))
-               '(("postgres" "postgres" "/var/lib/postgresql")
-                 ("mpd" "mpd" "/var/lib/mpd")
+               '(("mpd" "mpd" "/var/lib/mpd")
                  ("icecast" "icecast" "/var/lib/icecast")
                  ("_node_exporter" "_node_exporter" "/var/lib/node_exporter")))
      (ensure-login-user admin-user "/bin/bash" (string-append "/home/" admin-user))
@@ -3114,7 +2963,7 @@ Podman used depended on the order `newuidmap' reads them in."
                    (lambda args #f)))
                (list admin-user runner-user))
      (for-each (lambda (directory) (mkdir-p directory))
-               '("/run/postgresql" "/run/mpd" "/run/nginx"))
+               '("/run/mpd" "/run/nginx"))
      (for-each (lambda (name)
                  (mkdir-p (string-append "/home/" name "/.ssh") #o700))
                (list backup-user runner-user))
@@ -3122,7 +2971,6 @@ Podman used depended on the order `newuidmap' reads them in."
                (account-ownership-specs backup-user runner-user
                                         clone-root checkout-directory
                                         gfs-marker-directory
-                                        postgresql-data-directory
                                         admin-user
                                         web-root))
      (format #t "create-accounts: accounts and directory ownership are in place~%")

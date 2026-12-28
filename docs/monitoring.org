@@ -91,9 +91,10 @@ The stack collects:
   reclaimed, when it last ran, and the reserved blocks the filesystem keeps
   for root (~heks_vps_disk_reserved_bytes~).
 - XBPS metrics from ~heks_vps_xbps.prom~: cache bytes and cleanup timestamp.
-- PostgreSQL metrics from ~heks_vps_postgres.prom~: rows, bytes, oldest and
-  expired rows of the symbanta events table and the retention run's deleted
-  rows and timestamp.
+- symbanta metrics from ~heks_vps_symbanta.prom~: rows, database bytes, oldest
+  and expired rows of the events table, and the retention run's deleted rows
+  and timestamp.  The retention job reads ~/etc/symbanta/symbanta.db~ with
+  ~sqlite3~.
 - Security metrics from ~heks_vps_security.prom~: CVE feed health, KEV
   match count, per-CVE/package matches and weak sshd setting counts.
 

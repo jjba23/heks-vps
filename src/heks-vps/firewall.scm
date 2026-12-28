@@ -7,8 +7,7 @@
 ;;
 ;; The host firewall and kernel hardening.  SSH 2323, HTTP 80,
 ;; HTTPS 443 (tcp and QUIC/udp), MPD 6600 and Icecast 6690 are the only
-;; opened ports.  PostgreSQL and application upstreams stay loopback-only
-;; through nginx.
+;; opened ports.  Application upstreams stay loopback-only through nginx.
 
 ;;; Code:
 

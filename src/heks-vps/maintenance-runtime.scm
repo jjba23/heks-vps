@@ -795,34 +795,65 @@ only what is in it, and only one level of it."
                      (max 0 (- before after))))
            0)))))
 
+(define (retention-unit-seconds unit)
+  "Return the number of seconds in one UNIT of a retention window."
+  (let ((unit (string-downcase unit)))
+    (cond ((member unit '("sec" "secs" "second" "seconds" "s")) 1)
+          ((member unit '("min" "mins" "minute" "minutes" "m")) 60)
+          ((member unit '("hour" "hours" "h")) 3600)
+          ((member unit '("day" "days" "d")) 86400)
+          ((member unit '("week" "weeks" "w")) 604800)
+          ((member unit '("month" "months")) 2592000)
+          ((member unit '("year" "years" "y")) 31536000)
+          (else (error "symbanta retention: unknown unit" unit)))))
+
+(define (retention-seconds retention)
+  "Return the retention window RETENTION (like \"1 month\") in seconds."
+  (let ((tokens (string-tokenize (string-downcase (or retention "")))))
+    (if (< (length tokens) 2)
+        (error "symbanta retention: cannot read a window" retention)
+        (* (or (string->number (car tokens)) 1)
+           (retention-unit-seconds (cadr tokens))))))
+
+(define* (retention-cutoff-micros retention #:optional (now (core:current-epoch)))
+  "Return the microsecond instant before which events are older than RETENTION.
+
+symbanta's SQLite schema stores instants as microseconds since the epoch
+(`SymbantaSqliteDialect' binds them that way), so a cutoff is arithmetic on
+that integer rather than a database date function."
+  (- (* now 1000000) (* (retention-seconds retention) 1000000)))
+
 (define (symbanta-scalar query sql)
   (let-values (((code output) (query sql)))
     (if (zero? code) (core:trim output) "0")))
 
-(define (finish-symbanta-metrics! query table retention deleted batches metrics-directory)
+(define (finish-symbanta-metrics! query table retention deleted batches metrics-directory cutoff)
   (format #t "symbanta events: ~a row(s) older than ~a deleted in ~a batch(es)~%"
           deleted retention batches)
   (when (> deleted 0)
     (let-values (((code output)
-                  (query (format #f "VACUUM (ANALYZE) ~a;" table))))
+                  (query "VACUUM;")))
       (unless (zero? code)
         (error "VACUUM failed" code output))))
   (let* ((rows (symbanta-scalar query (format #f "SELECT count(*) FROM ~a;" table)))
-         (oldest (symbanta-scalar
-                  query
-                  (format #f "SELECT coalesce(extract(epoch from min(created_at))::bigint, 0) FROM ~a;"
-                          table)))
+         (oldest-micros (or (string->number
+                             (symbanta-scalar
+                              query
+                              (format #f "SELECT coalesce(min(created_at), 0) FROM ~a;"
+                                      table)))
+                            0))
+         (oldest (quotient oldest-micros 1000000))
          (bytes (symbanta-scalar
                  query
-                 (format #f "SELECT pg_total_relation_size('~a');" table)))
+                 "SELECT (SELECT * FROM pragma_page_count()) * (SELECT * FROM pragma_page_size());"))
          (expired (symbanta-scalar
                    query
-                   (format #f "SELECT count(*) FROM ~a WHERE created_at < now() - interval '~a';"
-                           table retention))))
+                   (format #f "SELECT count(*) FROM ~a WHERE created_at < ~a;"
+                           table cutoff))))
     (core:mkdir-p metrics-directory)
     (core:write-file-atomic
-     (string-append metrics-directory "/heks_vps_postgres.prom")
-     (format #f "# HELP heks_vps_postgres_events_rows Rows in the symbanta events table.~%# TYPE heks_vps_postgres_events_rows gauge~%heks_vps_postgres_events_rows ~a~%# HELP heks_vps_postgres_events_bytes Heap and index bytes of the events table.~%# TYPE heks_vps_postgres_events_bytes gauge~%heks_vps_postgres_events_bytes ~a~%# HELP heks_vps_postgres_events_oldest_timestamp_seconds Creation time of the oldest event kept (0 when the table is empty).~%# TYPE heks_vps_postgres_events_oldest_timestamp_seconds gauge~%heks_vps_postgres_events_oldest_timestamp_seconds ~a~%# HELP heks_vps_postgres_events_expired Rows still older than the retention window; 0 means the window holds.~%# TYPE heks_vps_postgres_events_expired gauge~%heks_vps_postgres_events_expired ~a~%# HELP heks_vps_postgres_retention_deleted_rows Rows the last retention run deleted.~%# TYPE heks_vps_postgres_retention_deleted_rows gauge~%heks_vps_postgres_retention_deleted_rows ~a~%# HELP heks_vps_postgres_retention_timestamp_seconds When the retention job last finished.~%# TYPE heks_vps_postgres_retention_timestamp_seconds gauge~%heks_vps_postgres_retention_timestamp_seconds ~a~%"
+     (string-append metrics-directory "/heks_vps_symbanta.prom")
+     (format #f "# HELP heks_vps_symbanta_events_rows Rows in the symbanta events table.~%# TYPE heks_vps_symbanta_events_rows gauge~%heks_vps_symbanta_events_rows ~a~%# HELP heks_vps_symbanta_events_bytes Bytes the symbanta SQLite database occupies.~%# TYPE heks_vps_symbanta_events_bytes gauge~%heks_vps_symbanta_events_bytes ~a~%# HELP heks_vps_symbanta_events_oldest_timestamp_seconds Creation time of the oldest event kept (0 when the table is empty).~%# TYPE heks_vps_symbanta_events_oldest_timestamp_seconds gauge~%heks_vps_symbanta_events_oldest_timestamp_seconds ~a~%# HELP heks_vps_symbanta_events_expired Rows still older than the retention window; 0 means the window holds.~%# TYPE heks_vps_symbanta_events_expired gauge~%heks_vps_symbanta_events_expired ~a~%# HELP heks_vps_symbanta_retention_deleted_rows Rows the last retention run deleted.~%# TYPE heks_vps_symbanta_retention_deleted_rows gauge~%heks_vps_symbanta_retention_deleted_rows ~a~%# HELP heks_vps_symbanta_retention_timestamp_seconds When the retention job last finished.~%# TYPE heks_vps_symbanta_retention_timestamp_seconds gauge~%heks_vps_symbanta_retention_timestamp_seconds ~a~%"
              rows bytes oldest expired deleted (core:current-epoch))
      #:mode #o644)
     0))
@@ -839,31 +870,38 @@ only what is in it, and only one level of it."
    log-file
    (lambda ()
      (define (query sql)
+       ;; sqlite3 creates a missing database file, so the guard below keeps a
+       ;; host without one from leaving a stray empty file; `.timeout' is the
+       ;; dot-command (not the PRAGMA, which echoes its value into the output)
+       ;; so a running daemon's writer can take its turn mid-batch.
        (rt:run-capture
-        ;; `-h /run/postgresql`: the cluster's socket is there (see
-        ;; `unix_socket_directories` in the rendered postgresql.conf), and
-        ;; libpq looks in /tmp by default.
-        (list "sudo" "-u" "postgres" "psql" "-q" "-tA" "-h" "/run/postgresql"
-              "-v" "ON_ERROR_STOP=1" "-d" database "-c" sql)))
-     (let loop ((batches 0) (deleted 0))
-       (if (>= batches max-batches)
-           (finish-symbanta-metrics! query table retention deleted batches metrics-directory)
-           (let-values
-               (((code output)
-                 (query
-                  (format #f "SET lock_timeout = '5s'; WITH doomed AS (DELETE FROM ~a WHERE id IN (SELECT id FROM ~a WHERE created_at < now() - interval '~a' LIMIT ~a) RETURNING 1) SELECT count(*) FROM doomed;"
-                          table table retention batch-size))))
-             (unless (zero? code)
-               (error "symbanta retention delete failed" code output))
-             (let ((n (or (string->number (core:trim output)) 0)))
-               (when (> n 0)
-                 (format #t "deleted ~a row(s), ~a so far~%"
-                         n (+ deleted n)))
-               (if (< n batch-size)
-                   (finish-symbanta-metrics! query table retention
-                                             (+ deleted n) (+ batches 1)
-                                             metrics-directory)
-                   (loop (+ batches 1) (+ deleted n))))))))))
+        (list "sqlite3" "-cmd" ".timeout 5000" database sql)))
+     (if (not (file-exists? database))
+         (begin
+           (format #t "symbanta retention: ~a is not there yet; nothing to do~%"
+                   database)
+           0)
+         (let ((cutoff (retention-cutoff-micros retention)))
+           (let loop ((batches 0) (deleted 0))
+             (if (>= batches max-batches)
+                 (finish-symbanta-metrics! query table retention deleted batches
+                                           metrics-directory cutoff)
+                 (let-values
+                     (((code output)
+                       (query
+                        (format #f "DELETE FROM ~a WHERE id IN (SELECT id FROM ~a WHERE created_at < ~a LIMIT ~a); SELECT changes();"
+                                table table cutoff batch-size))))
+                   (unless (zero? code)
+                     (error "symbanta retention delete failed" code output))
+                   (let ((n (or (string->number (core:trim output)) 0)))
+                     (when (> n 0)
+                       (format #t "deleted ~a row(s), ~a so far~%"
+                               n (+ deleted n)))
+                     (if (< n batch-size)
+                         (finish-symbanta-metrics! query table retention
+                                                   (+ deleted n) (+ batches 1)
+                                                   metrics-directory cutoff)
+                         (loop (+ batches 1) (+ deleted n))))))))))))
 
 (define* (verify-backups #:key
                          (log-file "/var/log/heks-vps/verify-backups.log")

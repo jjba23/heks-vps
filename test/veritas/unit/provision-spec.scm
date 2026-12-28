@@ -668,31 +668,15 @@ BODY is extra shell text run after the argv is recorded."
                   #:name "and a service it does restart is not on that list")
                 (assert-true (contains? sv-calls "sv -w 30 restart nginx")
                   #:name "the services after them are restarted as usual"))
-              ;; PostgreSQL reads TERM as a *smart* shutdown: it stops
-              ;; accepting connections and waits for every client to go away.
-              ;; The containers hold pooled connections, so `sv restart
-              ;; postgresql' during an apply left the database refusing
-              ;; connections for minutes.  A running cluster is sent SIGINT
-              ;; instead - PostgreSQL's fast shutdown - and everything else
-              ;; keeps the restart it had.
-              (core:write-file-atomic log "")
-              (write-stub! bin "sv"
-                           "if [ \"$1\" = status ]; then echo \"run: $2: (pid 1) 0s\"; fi\n")
-              (let ((status (with-live-environment
-                              bin log
-                              (lambda ()
-                                (rt:restart-services
-                                 #:log-file (string-append base "/restart3.log")
-                                 #:services '("postgresql" "nginx"))))))
-                (assert-equal #:expect 0 #:got status
-                  #:name "A pass over a running cluster still answers 0")
-                (assert-true (contains? (read-text log) "sv -w 30 int postgresql")
-                  #:name "postgresql is stopped with SIGINT: its TERM waits for every pooled client")
-                (assert-true (contains? (read-text log) "sv -w 30 restart nginx")
-                  #:name "and every other service is restarted with TERM as before")
-                (assert-equal #:expect '("sv" "-w" "30" "restart" "postgresql")
-                  #:got (rt:service-restart-argv "postgresql" #:running? #f)
-                  #:name "A stopped cluster is started, not signalled"))))
+              ;; With the database on SQLite no service reads TERM as anything
+              ;; but a stop, so every restart - running or not - goes through
+              ;; `sv -w 30 restart'.
+              (assert-equal #:expect '("sv" "-w" "30" "restart" "nginx")
+                #:got (rt:service-restart-argv "nginx" #:running? #t)
+                #:name "A running service is restarted with TERM")
+              (assert-equal #:expect '("sv" "-w" "30" "restart" "nginx")
+                #:got (rt:service-restart-argv "nginx" #:running? #f)
+                #:name "and a stopped service is started the same way")))
           (lambda () (remove-directory-tree base)))))
     (test "A Daemon Is Migrated Before It Is Restarted"
       ;; The schema a release's image expects is applied with that image before

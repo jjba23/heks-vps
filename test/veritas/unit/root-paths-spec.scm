@@ -179,7 +179,6 @@
           (assert-equal #:expect
             (sorted-specs
              (list
-              (list 'chown-tree "/run/postgresql" "postgres" "postgres" #f)
               (list 'chown-tree "/run/mpd" "mpd" "mpd" #f)
               (list 'chown-tree "/var/lib/prometheus" "joe" "users" #f)
               (list 'chown-tree "/var/lib/loki" "joe" "users" #f)
@@ -191,7 +190,6 @@
               ;; site it built into it (`cp -r public/* /srv/http/<domain>/`),
               ;; so it is the admin account's, mode untouched for nginx.
               (list 'chown-tree "/srv/http" "joe" "users" #f)
-              (list 'chown-tree "/var/lib/postgresql" "postgres" "postgres" #f)
               (list 'chown-tree "/var/lib/mpd" "mpd" "mpd" #f)
               (list 'chown-tree "/var/lib/icecast" "icecast" "icecast" #f)
               (list 'chown-tree "/var/log/icecast" "icecast" "icecast" #f)
@@ -209,10 +207,6 @@
               (list 'chown-file "/etc/icecast.xml" "icecast" "icecast" #o640)
               (list 'chown-file "/etc/grafana/grafana.ini"
                     "joe" "users" #o640)
-              (list 'chown-file "/etc/postgresql/heks-vps.conf"
-                    "postgres" "postgres" #o640)
-              (list 'chown-file "/etc/postgresql/pg_hba.conf"
-                    "postgres" "postgres" #o640)
               (list 'chown-file "/var/log/heks-vps/backup-upload.log"
                     "backer-upper" "users" #o664)
               (list 'chown-file "/var/log/heks-vps/gfs-backup.log"
@@ -2459,18 +2453,18 @@ prefix - is then tested over a local file: URL, with no network."
                 #:name "The mounted path is found once it appears")
               (assert-equal #:expect #t
                 #:got (core:wait-for-mount
-                       "/mnt/wolkenschlosslagerung/heks-vps/postgresql"
+                       "/mnt/wolkenschlosslagerung/music"
                        #:file mounts #:seconds 4)
                 #:name "So is a path under a mount")
               (core:write-file-atomic
                mounts
                (string-append "/dev/vda1 / ext4 rw 0 0\n"
-                              "//box/share/heks-vps/postgresql /mnt/wolkenschlosslagerung/heks-vps/postgresql cifs rw 0 0\n"))
+                              "wolkenschlosslagerung:music /mnt/wolkenschlosslagerung/music fuse.sshfs rw 0 0\n"))
               (assert-equal #:expect #t
                 #:got (core:wait-for-mount
-                       "/mnt/wolkenschlosslagerung/heks-vps/postgresql"
+                       "/mnt/wolkenschlosslagerung/music"
                        #:file mounts #:seconds 4)
-                #:name "A mount of the database's own subdirectory counts too")
+                #:name "A mount of the subdirectory itself counts too")
               (assert-equal #:expect #f
                 #:got (core:wait-for-mount "/mnt/wolkenschlosslagerung"
                                            #:file mounts #:seconds 2

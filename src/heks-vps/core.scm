@@ -55,8 +55,6 @@
             localtime-path
             locale-conf-path
             libc-locales-path
-            postgresql-data-directory
-            postgresql-conf-file
             network-sysctl-conf
             network-ipv4-rules
             network-ipv6-rules
@@ -127,10 +125,9 @@
 (define (mount-covers? path mount-points)
   "Return #t when one of MOUNT-POINTS is PATH or a directory above it.
 
-A path is on a mounted filesystem when the mount is at the path itself - the
-database's own subdirectory mounted on its own - or at a directory above it:
-the Storage Box's Samba share can be mounted at
-`/mnt/wolkenschlosslagerung/heks-vps/postgresql' or the whole box at
+A path is on a mounted filesystem when the mount is at the path itself - a
+subdirectory mounted on its own - or at a directory above it: the Storage Box's
+share can be mounted at `/mnt/wolkenschlosslagerung/music' or the whole box at
 `/mnt/wolkenschlosslagerung', and which one an operator wrote into /etc/fstab
 is not the service's to know.
 
@@ -493,8 +490,6 @@ en_US.utf8 becomes en_US.UTF-8; a name without a codeset gets .UTF-8."
 (define locale-conf-path "/etc/locale.conf")
 (define libc-locales-path "/etc/default/libc-locales")
 
-(define postgresql-data-directory "/var/lib/postgresql/heks-vps")
-(define postgresql-conf-file "/etc/postgresql/heks-vps.conf")
 (define network-sysctl-conf "/etc/sysctl.d/99-heks-vps.conf")
 (define network-ipv4-rules "/etc/iptables/iptables.rules")
 (define network-ipv6-rules "/etc/iptables/ip6tables.rules")
@@ -651,6 +646,9 @@ the toolchain they need is not on it."
 ;; from this list is one whose state stays in its checkout.
 (define app-container-state-mounts
   '(("byggsteg" ("/etc/byggsteg" . "/etc/byggsteg"))
+    ;; The API keeps its SQLite database in /etc/symbanta and mounts it at
+    ;; /app/data, the working directory its image was written for.
+    ("symbanta" ("/etc/symbanta" . "/app/data"))
     ("wikimusic" ("/etc/wikimusic" . "/etc/wikimusic"))
     ("lucidplan" ("/etc/lucidplan" . "/etc/lucidplan"))
     ("torikomi" ("/etc/torikomi" . "/etc/torikomi"))
@@ -686,13 +684,10 @@ it knows the clone root."
 ;; inside the image.  The image's PATH is Alpine's, and a job that runs `guix
 ;; time-machine' or `nix develop' needs these first.
 (define app-container-environments
-  '(;; The API reads its datasource from the environment Spring Boot names.
-  ;; `127.0.0.1' and not `localhost': the container shares the host's network
-  ;; namespace, so that is the cluster PostgreSQL listens on, and the IPv4
-  ;; literal cannot resolve to ::1 first on a host that listens on 127.0.0.1
-  ;; only.  User and password are the image's own defaults
-  ;; (`postgres'/`postgres_password', the pair the cluster has).
-  ("symbanta" "SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/app_db"
+  '(;; The API runs on SQLite: its file is the whole deployment, mounted from
+  ;; /etc/symbanta at /app/data.  WAL keeps concurrent writers happy; the
+  ;; busy timeout lets the event writer and the dashboard reader take turns.
+  ("symbanta" "SPRING_DATASOURCE_URL=jdbc:sqlite:/app/data/symbanta.db?journal_mode=WAL&busy_timeout=10000&foreign_keys=true"
    ;; Spring Boot binds 0.0.0.0 unless told otherwise; the container shares
    ;; the host's network namespace, so that would be a listener the firewall
    ;; is the only thing keeping shut.  `server.address' puts it on loopback
@@ -766,8 +761,8 @@ it knows the clone root."
 ;; What a containerized project's image is given to apply its SQL migrations.
 ;; The Artanis images ship `/app/serve migrate', which runs the image's own
 ;; mutastructura with `--out-of-order'.  An image that migrates itself on
-;; start (pingwing) or keeps no SQLite database (torikomi, symbanta, ggg) has
-;; no entry here.
+;; start (pingwing, and symbanta via Flyway) or keeps no SQLite database
+;; (torikomi, ggg) has no entry here.
 (define app-container-migrations
   '(("byggsteg" "migrate")
     ("wikimusic" "migrate")
@@ -800,8 +795,8 @@ it knows the clone root."
 (define default-log-directories '("/var/log"))
 (define default-clean-days 7)
 (define default-clone-keep-tags 2)
-(define default-symbanta-database "app_db")
-(define default-symbanta-table "public.events")
+(define default-symbanta-database "/etc/symbanta/symbanta.db")
+(define default-symbanta-table "events")
 (define default-symbanta-retention "1 month")
 (define default-symbanta-batch-size 5000)
 (define default-symbanta-max-batches 400)

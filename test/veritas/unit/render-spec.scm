@@ -9,7 +9,7 @@
 ;; functionality that must survive the port to Void Linux: the nginx
 ;; security and radio settings, the firewall without Minecraft, the
 ;; backups and prune jobs without Minecraft, the radio streams, the
-;; PostgreSQL backup, the XBPS maintenance and the secrets contract.
+;; symbanta SQLite backup, the XBPS maintenance and the secrets contract.
 
 ;;; Code:
 
@@ -329,8 +329,8 @@
           #:name "No backup job is named minecraft")
         (assert-true (if (memq 'backup-wikimusic names) #t #f)
           #:name "WikiMusic is backed up")
-        (assert-true (if (memq 'backup-postgres names) #t #f)
-          #:name "PostgreSQL is backed up")
+        (assert-true (if (memq 'backup-symbanta names) #t #f)
+          #:name "symbanta is backed up")
         (assert-true (if (memq 'backup-torikomi names) #t #f)
           #:name "Torikomi is backed up")))
     (test "Backup Jobs Follow backup-projects"
@@ -343,7 +343,7 @@
             #:got names
             #:name "Only the configured projects get backup and prune jobs")
           (assert-equal #:expect #f
-            #:got (if (memq 'backup-postgres names) #t #f)
+            #:got (if (memq 'backup-symbanta names) #t #f)
             #:name "Unconfigured projects get no jobs")
           (assert-true (contains? script "/custom-app/trunk")
             #:name "An unknown project backs up its checkout")
@@ -373,20 +373,16 @@
          (contains? (read-entry "/etc/cron.d/heks-vps" (jobs-entries))
                     "*/15 * * * * root /etc/heks-vps/jobs/auto-upgrade.scm")
          #:name "The job asks every quarter of an hour for a new release")))
-    (test "PostgreSQL Uses pg_dumpall in Scheme"
-      (let ((script (caddr (assoc 'backup-postgres (backup-jobs)))))
-        (assert-true (contains? script "dump-backup")
-          #:name "The Scheme runtime dump job is called")
-        (assert-true (contains? script "/usr/bin/pg_dumpall")
-          #:name "pg_dumpall is the dump command")
-        (assert-true (contains? script "--clean")
-          #:name "The dump is clean and restorable")
-        ;; The cluster's socket is /run/postgresql (the rendered
-        ;; postgresql.conf's unix_socket_directories) and libpq looks in /tmp:
-        ;; the job failed with `connection to server on socket
-        ;; "/tmp/.s.PGSQL.5432" failed' until the host was named.
-        (assert-true (contains? script "\"-h\" \"/run/postgresql\"")
-          #:name "and it names the socket the cluster listens on")
+    (test "symbanta's Database Is Backed Up From Its State Directory"
+      (let ((script (caddr (assoc 'backup-symbanta (backup-jobs)))))
+        (assert-true (contains? script "backup-project")
+          #:name "The Scheme runtime archive job is called")
+        (assert-true (contains? script "\"symbanta.db\"")
+          #:name "The SQLite database is snapshotted with `.backup'")
+        (assert-true (contains? script "\"/etc/symbanta\"")
+          #:name "from the state directory the image mounts")
+        (assert-equal #:expect #f #:got (contains? script "pg_dumpall")
+          #:name "No PostgreSQL dump: the database is a SQLite file")
         (assert-equal #:expect #f #:got (contains? script "#!/bin/sh")
           #:name "The job is not a shell script")))
     (test "The Cron Files Are Produced"
@@ -2162,6 +2158,9 @@
       (assert-equal #:expect '("wikimusic.db")
         #:got (cadddr (backup-project-spec "wikimusic" "/srv/clone"))
         #:name "and still backs up the database file itself")
+      (assert-equal #:expect '("symbanta.db")
+        #:got (cadddr (backup-project-spec "symbanta" "/srv/clone"))
+        #:name "symbanta's SQLite database is backed up, not a PostgreSQL dump")
       (assert-equal #:expect '("upload" "env.scm")
         #:got (caddr (backup-project-spec "wikimusic" "/srv/clone"))
         #:name "wikimusic's backup archives the files its users uploaded, beside the database")
@@ -2316,71 +2315,6 @@
 (define (disk-space-suite)
   (suite "Disk space"
     #:concurrent? #f #:shuffle? #f
-    (test "PostgreSQL Keeps Its Cluster on the Storage Box"
-      (let ((script (read-entry "/etc/sv/postgresql/run" (services-entries)))
-            (paths (map entry-path (services-entries))))
-        (assert-true
-         (contains? script
-                    (string-append "#:data-directory \""
-                                   (set:storage-mount) "/heks-vps/postgresql\""))
-         #:name "The cluster is on the Storage Box by default")
-        (assert-true
-         (contains? script
-                    (string-append "#:required-mount \""
-                                   (set:storage-mount)
-                                   "/heks-vps/postgresql\""))
-         #:name "The run script waits for the mount its directory lives on")
-        (assert-equal #:expect #f
-          #:got (if (member (string-append (set:storage-mount)
-                                           "/heks-vps/postgresql")
-                            paths)
-                    #t #f)
-          #:name "The mounted directory is not staged by the plan")
-        (assert-true (if (member "/var/lib/postgresql" paths) #t #f)
-          #:name "The local parent directory still is")
-        (parameterize ((set:postgresql-data-directory
-                        "/var/lib/postgresql/heks-vps"))
-          (let ((local-script
-                 (read-entry "/etc/sv/postgresql/run" (services-entries)))
-                (entry (find (lambda (entry)
-                               (string=? (entry-path entry)
-                                         "/var/lib/postgresql/heks-vps"))
-                             (services-entries))))
-            (assert-true
-             (contains? local-script
-                        "#:data-directory \"/var/lib/postgresql/heks-vps\"")
-             #:name "A local cluster directory is passed to the service")
-            (assert-equal #:expect #f
-              #:got (contains? local-script "required-mount")
-              #:name "A local cluster waits for no mount")
-            (assert-true (and entry #t)
-              #:name "A local cluster directory is staged")
-            (assert-equal #:expect #o700
-              #:got (and entry (entry-mode entry))
-              #:name "with the mode PostgreSQL wants")))))
-    (test "PostgreSQL Is Sized From the Settings"
-      (let ((conf (postgresql-conf-text)))
-        (assert-true (contains? conf "shared_buffers = 1GB")
-          #:name "The shared buffers are a gigabyte")
-        (assert-true (contains? conf "effective_cache_size = 3GB")
-          #:name "The planner assumes three gigabytes of cache")
-        (assert-true (contains? conf "maintenance_work_mem = 256MB")
-          #:name "Maintenance gets 256MB")
-        (assert-true (contains? conf "work_mem = 16MB")
-          #:name "Each sort gets 16MB")
-        (assert-true (contains? conf "max_wal_size = 1GB")
-          #:name "The write-ahead log may grow to a gigabyte")
-        (assert-true (contains? conf "min_wal_size = 256MB")
-          #:name "and keeps 256MB between checkpoints")
-        (assert-true (contains? conf "wal_compression = on")
-          #:name "and compresses full-page images")
-        (let ((resized (parameterize ((set:postgresql-shared-buffers "2GB")
-                                     (set:postgresql-max-wal-size "4GB"))
-                         (postgresql-conf-text))))
-          (assert-true (contains? resized "shared_buffers = 2GB")
-            #:name "A host resizes the buffers in its config.scm")
-          (assert-true (contains? resized "max_wal_size = 4GB")
-            #:name "and the log with them"))))
     (test "Prometheus Keeps Seven Days of Metrics"
       (let ((script (read-entry "/etc/sv/prometheus/run"
                                 (services-entries))))
@@ -2717,7 +2651,7 @@
          (lambda (name)
            (assert-true (if (member name without) #t #f)
              #:name (format #f "~a stays without the toolchain" name)))
-         '("guile" "just" "github-cli" "nginx" "postgresql"))))
+         '("guile" "just" "github-cli" "nginx" "sqlite"))))
     (test "The Freed Blocks Are Discarded Weekly"
       (let ((cron (entry-content
                    (find (lambda (entry)

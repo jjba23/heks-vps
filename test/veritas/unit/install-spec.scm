@@ -134,7 +134,7 @@ reads a file back as ASCII - the test says which encoding it means."
                   (assert-true (staged-plan-ok? root)
                     #:name "The core configuration files are present")))
               (test "Every Service Has a Run Script and an Enable Link"
-                (let ((services '("nginx" "icecast" "mpd" "postgresql"
+                (let ((services '("nginx" "icecast" "mpd"
                                   "heks-vps-network" "heks-vps-storage"
                                   "heks-vps-node-exporter"
                                   "byggsteg-daemon" "torikomi-daemon"

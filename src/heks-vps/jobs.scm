@@ -7,7 +7,7 @@
 ;;
 ;; Backup, mirror, restart and upgrade jobs, scheduled with cronie.  The
 ;; archive is built in three safe steps by `(heks-vps runtime)': a
-;; consistent capture (SQLite `.backup' snapshot or pg_dumpall), an
+;; consistent capture (a SQLite `.backup' snapshot of each database), an
 ;; encrypted `.part' file renamed to `.enc' only after openssl succeeds,
 ;; and a sha256 sidecar.  Pruning deletes only regular archives and their
 ;; sidecars.  Every generated job is a Guile Scheme script that calls the
@@ -28,7 +28,6 @@
   #:use-module ((heks-vps core) #:prefix core:)
   #:export (backup-root
             make-backups-script
-            make-dump-backups-script
             clean-backups-script
             backup-project-spec
             backup-jobs
@@ -56,18 +55,6 @@
                (format #f "#:log-file ~s~%  #:pwd ~s~%  #:dest-dir ~s~%  #:name ~s~%  #:includes '~s~%  #:sqlite-dbs '~s"
                        (or log-file "/var/log/heks-vps/backup.log")
                        pwd dest-dir name includes sqlite-dbs)))
-
-(define* (make-dump-backups-script #:key
-                                   (log-file #f)
-                                   dest-dir
-                                   name
-                                   command-argv
-                                   suffix)
-  "Return a Guile Scheme script that stores a database dump as a backup."
-  (call-script 'runtime "dump-backup"
-               (format #f "#:log-file ~s~%  #:dest-dir ~s~%  #:name ~s~%  #:command-argv '~s~%  #:suffix ~s"
-                       (or log-file "/var/log/heks-vps/backup.log")
-                       dest-dir name command-argv suffix)))
 
 (define* (clean-backups-script #:key
                                (log-file #f)
@@ -127,16 +114,19 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
     (list (core:app-state-directory "pingwing")
           "pingwing-backup" '("env.scm") '("pingwing.db")
           "45 */12 * * *" "55 * * * *" 6 45))
-   ;; The containerized projects with no SQLite database of their own: what
-   ;; they own is the deployment's file - `env.scm' - and it lives in their
-   ;; state directory like the others', not in the checkout the fallback below
-   ;; would archive.  A state directory with nothing in it is refused by
-   ;; `backup-project' with a sentence rather than a tar that writes an empty
-   ;; archive.
+   ;; symbanta keeps its analytics in a SQLite database under /etc/symbanta,
+   ;; the file its image writes through the /app/data mount.  The backup takes
+   ;; a `.backup' snapshot of it, like the Artanis applications' databases,
+   ;; beside the deployment's env.scm.
    ((string=? project "symbanta")
     (list (core:app-state-directory "symbanta")
-          "symbanta-backup" '("env.scm") '()
+          "symbanta-backup" '("env.scm") '("symbanta.db")
           "20 */12 * * *" "18 * * * *" 6 45))
+   ;; ggg keeps no database of its own: what it owns is the deployment's
+   ;; `env.scm', which lives in its state directory rather than the checkout
+   ;; the fallback below would archive.  A state directory with nothing in it
+   ;; is refused by `backup-project' with a sentence rather than a tar that
+   ;; writes an empty archive.
    ((string=? project "ggg")
     (list (core:app-state-directory "ggg")
           "ggg-backup" '("env.scm") '()
@@ -158,47 +148,27 @@ BACKUP-CRON PRUNE-CRON KEEP DAYS).  Unknown projects back up their checkout."
        (let ((job-name (string->symbol (format #f "backup-~a" project)))
              (prune-name (string->symbol (format #f "prune-~a" project)))
              (dest (format #f "~a/~a" root project)))
-         (if (string=? project "postgres")
-             (list
-              (list job-name "30 */12 * * *"
-                    (make-dump-backups-script
-                     #:log-file (service-log-file job-name)
-                     #:dest-dir dest
-                     #:name "postgres-backup"
-                     ;; `-h /run/postgresql`: the cluster listens on that socket
-                     ;; (`unix_socket_directories` in the rendered
-                     ;; postgresql.conf) and libpq looks in /tmp, so the dump
-                     ;; failed with `connection to server on socket
-                     ;; "/tmp/.s.PGSQL.5432" failed'.
-                     #:command-argv '("sudo" "-u" "postgres"
-                                      "/usr/bin/pg_dumpall" "-h" "/run/postgresql"
-                                      "--clean" "--if-exists")
-                     #:suffix "sql.gz"))
-              (list prune-name "40 * * * *"
-                    (clean-backups-script
-                     #:log-file (service-log-file prune-name)
-                     #:pwd dest #:keep-amount 6 #:keep-days 45)))
-             (let* ((spec (backup-project-spec project clone))
-                    (pwd (car spec))
-                    (archive-name (cadr spec))
-                    (includes (caddr spec))
-                    (sqlite-dbs (cadddr spec))
-                    (backup-cron (list-ref spec 4))
-                    (prune-cron (list-ref spec 5))
-                    (keep (list-ref spec 6))
-                    (days (list-ref spec 7)))
-               (list
-                (list job-name backup-cron
-                      (make-backups-script
-                       #:log-file (service-log-file job-name)
-                       #:pwd pwd #:dest-dir dest
-                       #:name archive-name #:includes includes
-                       #:sqlite-dbs sqlite-dbs))
-                (list prune-name prune-cron
-                      (clean-backups-script
-                       #:log-file (service-log-file prune-name)
-                       #:pwd dest #:keep-amount keep
-                       #:keep-days days)))))))
+         (let* ((spec (backup-project-spec project clone))
+                (pwd (car spec))
+                (archive-name (cadr spec))
+                (includes (caddr spec))
+                (sqlite-dbs (cadddr spec))
+                (backup-cron (list-ref spec 4))
+                (prune-cron (list-ref spec 5))
+                (keep (list-ref spec 6))
+                (days (list-ref spec 7)))
+           (list
+            (list job-name backup-cron
+                  (make-backups-script
+                   #:log-file (service-log-file job-name)
+                   #:pwd pwd #:dest-dir dest
+                   #:name archive-name #:includes includes
+                   #:sqlite-dbs sqlite-dbs))
+            (list prune-name prune-cron
+                  (clean-backups-script
+                   #:log-file (service-log-file prune-name)
+                   #:pwd dest #:keep-amount keep
+                   #:keep-days days))))))
      projects)))
 
 (define (backup-upload-script)

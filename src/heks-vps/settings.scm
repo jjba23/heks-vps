@@ -76,13 +76,6 @@
             disk-guard-threshold
             disk-guard-target
             enable-dev-toolchain?
-            postgresql-data-directory
-            postgresql-shared-buffers
-            postgresql-effective-cache-size
-            postgresql-maintenance-work-mem
-            postgresql-work-mem
-            postgresql-max-wal-size
-            postgresql-min-wal-size
             containerized-apps
             disabled-app-daemons
             podman-subuid-base
@@ -253,32 +246,10 @@
   (make-parameter "/var/lib/heks-vps/radio"))
 (define storage-mount (make-parameter "/mnt/wolkenschlosslagerung"))
 
-;; Where PostgreSQL keeps its cluster.  On the Storage Box by default: the
-;; database is the one thing on this host whose size the server does not set,
-;; and the box is where the room is.  The CIFS mount has to present the
-;; directory as owned by the postgres account - PostgreSQL refuses a data
-;; directory that is not its own - which is the mount's
-;; `uid=postgres,gid=postgres' or a second mount of the database's
-;; subdirectory; the run script waits for the mount, says so in the log when
-;; it is not there, and never initialises a cluster on the local disk while
-;; the mount is missing.  Point this at a local path to keep the cluster on
-;; the VPS's own disk instead.
-(define postgresql-data-directory
-  (make-parameter (string-append (storage-mount) "/heks-vps/postgresql")))
-
-;; How much room PostgreSQL is given.  The cluster is on the Storage Box, which
-;; has the space a VPS's own disk does not, so the write-ahead log can be the
-;; size PostgreSQL wants rather than the smallest that fits - a bigger WAL is
-;; fewer forced checkpoints and less write amplification.  The memory figures
-;; are the host's to know: they are sized for a machine that carries this
-;; stack's services, and a VPS with more or less RAM than that changes them
-;; here rather than in a rendered file.
-(define postgresql-shared-buffers (make-parameter "1GB"))
-(define postgresql-effective-cache-size (make-parameter "3GB"))
-(define postgresql-maintenance-work-mem (make-parameter "256MB"))
-(define postgresql-work-mem (make-parameter "16MB"))
-(define postgresql-max-wal-size (make-parameter "1GB"))
-(define postgresql-min-wal-size (make-parameter "256MB"))
+;; The Storage Box holds the radio's music library and the off-site backups.
+;; There is no database server on this host: every application keeps its state
+;; in a SQLite file under /etc/<project>, so the box needs nothing from the
+;; kernel beyond the backups' SSH alias and the music mount.
 (define storage-ssh-alias (make-parameter "wolkenschlosslagerung"))
 (define storage-remote-root (make-parameter "heks-vps-backups"))
 (define web-root (make-parameter "/srv/http"))
@@ -468,7 +439,7 @@
 (define backup-projects
   (make-parameter
    '("wikimusic" "static-sites" "lucidplan" "torikomi"
-     "byggsteg" "pingwing" "postgres")))
+     "byggsteg" "pingwing" "symbanta")))
 
 ;; How much the Storage Box deletes.
 ;;
