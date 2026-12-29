@@ -8,21 +8,7 @@
 [[https://img.shields.io/badge/Guile-3.0-ffd54f.svg]]
 [[https://img.shields.io/badge/Void%20Linux-runit-6aa84f.svg]]
 
-#+begin_quote
-*Your whole server, written down.*  One ~config.scm~ in git describes a Void
-Linux web server - nginx with HTTP/3, certificates, the applications in
-rootless containers, the radio, the backups, the monitoring stack and the
-unattended ISO that installs it all - and one command writes it to the host.
-Written in Guile Scheme, no database server, no YAML archaeology.
-#+end_quote
-
 [[file:docs/img/demo.gif]]
-
-*It really is that plain*: three commands, real output from this checkout -
-~render~ prints the plan, ~render FILE~ prints one rendered file, ~stage~
-writes the whole machine under a directory without touching the host.
-(Redraw it yourself with ~maak demo-gif~; the script that draws it is
-[[file:docs/img/make-demo.scm][docs/img/make-demo.scm]].)
 
 * What is heks-vps?
 
