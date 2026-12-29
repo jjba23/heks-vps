@@ -42,6 +42,17 @@
 (define (read-text path)
   (call-with-input-file path get-string-all))
 
+(define (stub-account)
+  "Return the name of the account these tests run as.
+
+`podman-as-user' looks its account up with `getpwnam' and answers `#f' - no
+argv at all - for a name the machine does not have.  A test that says \"joe\"
+passes wherever joe exists and fails on a CI runner that has no such account,
+for a reason that has nothing to do with what it is checking: the commands
+under test are the stub `chpst' and `podman', not the account."
+  (let ((entry (catch #t (lambda () (getpwuid (getuid))) (lambda args #f))))
+    (if entry (passwd:name entry) "root")))
+
 (define (write-stub! bin name body)
   "Write an executable stub command NAME into BIN that logs its argv.
 BODY is extra shell text run after the argv is recorded."
@@ -700,7 +711,7 @@ BODY is extra shell text run after the argv is recorded."
                                 #:log-file (string-append base "/restart.log")
                                 #:daemons '("wikimusic-daemon")
                                 #:migrations '(("wikimusic-daemon" "wikimusic"))
-                                #:user "joe"))))
+                                #:user (stub-account)))))
                    (calls (read-text log)))
               (assert-equal #:expect 0 #:got status
                 #:name "the migrate-then-restart job succeeds")
@@ -734,7 +745,7 @@ BODY is extra shell text run after the argv is recorded."
                                 #:log-file (string-append base "/restart-fail.log")
                                 #:daemons '("wikimusic-daemon")
                                 #:migrations '(("wikimusic-daemon" "wikimusic"))
-                                #:user "joe"))))
+                                #:user (stub-account)))))
                    (fail-calls (read-text log)))
               (assert-equal #:expect 1 #:got failed
                 #:name "a failed migration is reported by the job")
@@ -753,7 +764,7 @@ BODY is extra shell text run after the argv is recorded."
                                  #:log-file (string-append base "/restart-wait.log")
                                  #:daemons '("wikimusic-daemon")
                                  #:migrations '(("wikimusic-daemon" "wikimusic"))
-                                 #:user "joe"))))
+                                 #:user (stub-account)))))
                    (wait-calls (read-text log)))
               (assert-equal #:expect 0 #:got waiting
                 #:name "a host whose image is not pulled yet still restarts")
@@ -808,7 +819,11 @@ BODY is extra shell text run after the argv is recorded."
           (lambda ()
             (core:write-file-atomic
              script
-             (scheme-script "(display \"first\\n\")~%(sleep 4)~%(display \"last\\n\")~%"
+             ;; One form a line, and the second one sleeps: the first line has
+             ;; to be read back while the script is still running, not when
+             ;; it exits - so the body is a real script that takes its time,
+             ;; not one that stops at an unbound `~%'.
+             (scheme-script "(display \"first\\n\")\n(sleep 4)\n(display \"last\\n\")\n"
                             #:lib base)
              #:mode #o755)
             (let* ((port (open-pipe* OPEN_READ script))

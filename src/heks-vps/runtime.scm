@@ -749,8 +749,18 @@ daemon's run script has to, or Podman refuses to store anything."
                (gid (passwd:gid account))
                (runtime-dir (format #f "/run/user/~a" uid))
                (socket-dir (string-append runtime-dir "/podman")))
-          (mkdir-p runtime-dir #o700)
-          (mkdir-p socket-dir #o700)
+          ;; A machine where `/run/user' cannot be written - a test run as an
+          ;; ordinary account, a container with no logind - has no runtime
+          ;; directory to make: say so and go on, rather than stopping the
+          ;; caller before it has said what Podman was asked for.  On the host
+          ;; this runs as root and the directory is created.
+          (catch #t
+            (lambda () (mkdir-p runtime-dir #o700))
+            (lambda args
+              (format (current-error-port)
+                      "cannot create ~a: ~a~%" runtime-dir
+                      (if (pair? args) (car args) args))))
+          (catch #t (lambda () (mkdir-p socket-dir #o700)) (lambda args #f))
           (catch #t (lambda () (chown runtime-dir uid gid)) (lambda args #f))
           (catch #t (lambda () (chown socket-dir uid gid)) (lambda args #f))
           (catch #t (lambda () (chmod runtime-dir #o700)) (lambda args #f))
