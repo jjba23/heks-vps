@@ -4,6 +4,12 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.34.4 — 2026-12-29
+- *A container's HOME is its own, so nix can write its cache inside a job.*  symbanta's byggsteg job failed in the fetcher with ~creating directory "/home/joe/.cache/nix/fetcher-locks": Permission denied~, after the warning that ~$HOME ('/tmp')~ was not owned by it.  ~run-app-daemon-container~ mounts the host's ~/etc/passwd~ - so a ~getpwuid~ on the container's uid answers the account it runs as - and Podman takes ~HOME~ from that entry (~/home/joe~, which the Alpine image does not have) or leaves it at ~/tmp~, a tmpfs owned by root; Nix refuses a ~HOME~ it does not own and falls back to the passwd one anyway, and the image has neither.
+  - ~container-home-directory~ and ~container-home-args~ in ~(heks-vps runtime)~ hand the container the ~home~ of its own state directory (~/var/lib/heks-vps/containers/<name>/home~) as ~HOME~.  The runtime already creates it and chowns it to the account the container runs as, and the state directory it lives in is mounted at the same path inside the container, so the cache survives a replaced container and ~nix develop~, ~guix time-machine~ and anything else that wants a writable ~$HOME~ have one.
+  - Measured on heks-vps inside the running byggsteg container: with ~HOME=/tmp~, ~nix flake metadata --offline .~ in symbanta's checkout answers the permission error; with the container's own home it answers the flake's inputs.
+  - tests: the container home and the arguments that set it, and byggsteg's run script still naming the state directory that home is in and ~--privileged?~.  docs: the byggsteg section of ~docs/operations.org~.
+
 * v3.34.3 — 2026-12-29
 - *CI counts shell snippets, not shell scripts.*  The staging step asserted that no ~.sh~ file exists in the staged or rendered tree, and failed on ~/etc/bash/bashrc.d/heks-vps.sh~ - the bash configuration a login shell sources, which is named ~.sh~ and is not a program (no shebang, no executable bit).  The step now asserts that no ~.sh~ file in either tree is executable, and the shebang check beside it still proves that every generated program is Guile.  The check had been failing behind the unit specs, so no run had reached it since v3.30.
 
