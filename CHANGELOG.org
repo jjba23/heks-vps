@@ -4,6 +4,11 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.34.1 — 2026-12-29
+- *The tests run as the account the machine has, and CI is green again.*  The build has been red since v3.30.1 on five assertions of "A Daemon Is Migrated Before It Is Restarted": ~restart-app-daemons~ was handed ~#:user "joe"~, and ~podman-as-user~ looks its account up with ~getpwnam~ - on a GitHub runner there is no ~joe~, so it answered ~#f~, no argv was built and the job exited 1.  The stubs under test are ~chpst~ and ~podman~, not the account, so the tests name the account they run as.
+  - ~podman-user-dirs~ called ~mkdir-p /run/user/<uid>~ unguarded, while it already caught the ~chown~ and ~chmod~ that follow: a caller that cannot create the directory - a test as an ordinary account - now gets the reason on stderr and a ~#f~, not an exception before the run script has said what Podman was asked for.
+  - The buffering test's script body read ~(display "first\n")~%(sleep 4)~%~: ~%~ is not a form, so the script stopped at an unbound variable and the sleep never happened - the assertion that the first line arrives before the script finishes passed on a script that had already failed.  It is three forms now.
+
 * v3.34.0 — 2026-12-29
 - *The README is a landing page now, and the reference moved into ~docs/~.*  A reader opening it saw a feature table twelve rows long before anything said what the project was for.  It now opens with what heks-vps is in one sentence, a demo of the three commands that need no root, who it is for, the features as bullets, a quick start and a table of every document - and closes with how to contribute.
   - A demo GIF sits under the title: a terminal typing ~render~, ~render FILE~ and ~stage~ and printing what this checkout answered.  It is drawn by ~docs/img/make-demo.scm~ - a Guile script whose session is data, a list of the command and the lines it printed - with ImageMagick's pango coder for the frames and ~gifsicle~ for the optimisation.  ~maak demo-gif~ runs it; the parse check and CI read the script like the launcher.
