@@ -25,6 +25,7 @@
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps plan)
+  #:use-module (heks-vps config)
   #:use-module (heks-vps jobs)
   #:export (podman-users
             podman-user-ranges
@@ -86,32 +87,40 @@ settings rather than being written into a rendered file by hand."
          (iota (length users)))))
 
 (define (podman-registries-conf-text)
-  "unqualified-search-registries = [\"docker.io\", \"quay.io\", \"ghcr.io\", \"registry.gitlab.com\"]
-short-name-mode = \"enforcing\"
-")
+  "Return /etc/containers/registries.conf."
+  (ini-text
+   (setting "unqualified-search-registries"
+            "[\"docker.io\", \"quay.io\", \"ghcr.io\", \"registry.gitlab.com\"]")
+   (setting "short-name-mode" "\"enforcing\"")))
 
 (define (podman-storage-conf-text)
-  "[storage]
-driver = \"overlay\"
-[storage.options.overlay]
-mount_program = \"/usr/bin/fuse-overlayfs\"
-mountopt = \"nodev\"
-")
+  "Return /etc/containers/storage.conf: overlay in userspace, over fuse.
+
+Void has no root-owned overlay for a rootless account, so the storage driver
+is fuse-overlayfs and `nodev' keeps a device node a container writes out of
+being one."
+  (ini-text
+   (section "storage"
+            (setting "driver" "\"overlay\""))
+   (section "storage.options.overlay"
+            (setting "mount_program" "\"/usr/bin/fuse-overlayfs\"")
+            (setting "mountopt" "\"nodev\""))))
 
 (define (podman-policy-json-text)
   "{\"default\": [{\"type\": \"insecureAcceptAnything\"}]}\n")
 
 (define (podman-containers-conf-text)
-  "[containers]
-default_rootless_network_cmd = \"pasta\"
-
-[engine]
-# Void Linux has no systemd user manager to ask for a cgroup: the
-# cgroupfs manager creates the container's cgroup directly, as the user,
-# under the per-service cgroup that the API runit script hands over.
-cgroup_manager = \"cgroupfs\"
-events_logger = \"file\"
-")
+  "Return /etc/containers/containers.conf."
+  (ini-text
+   (section "containers"
+            (setting "default_rootless_network_cmd" "\"pasta\""))
+   (blank)
+   (section "engine"
+            (comment "Void Linux has no systemd user manager to ask for a cgroup: the")
+            (comment "cgroupfs manager creates the container's cgroup directly, as the user,")
+            (comment "under the per-service cgroup that the API runit script hands over.")
+            (setting "cgroup_manager" "\"cgroupfs\"")
+            (setting "events_logger" "\"file\""))))
 
 (define (podman-api-run-script user)
   (scheme-script
@@ -178,7 +187,9 @@ events_logger = \"file\"
                (secrets-apply-script)
                #:mode #o755)
    (file-entry "/etc/cron.d/heks-vps-secrets"
-               "SHELL=/bin/sh\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nMAILTO=\"\"\n*/15 * * * * root /etc/heks-vps/jobs/secrets-apply.scm\n"
+               (string-append (cron-header)
+                              (cron-line "*/15 * * * *" "root"
+                                         "/etc/heks-vps/jobs/secrets-apply.scm"))
                #:mode #o640)))
 
 ;;; containers.scm ends here

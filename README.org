@@ -181,6 +181,7 @@ The implementation is split into small modules under ~src/heks-vps/~:
 | ~settings.scm~ | SRFI-39 parameters for host, paths, domains, users and feature switches. |
 | ~plan.scm~     | Plan entry types, staging under a root, applying and running commands. |
 | ~prelude.scm~  | Shared text, path, Guile-script and atomic-write helpers. |
+| ~config.scm~   | Configuration files as data: node constructors (~directive~, ~block~, ~setting~, ~section~) and the emitters (~nginx-text~, ~block-text~, ~ini-text~) that own the punctuation and the indentation. |
 | ~core.scm~     | Installed shared helpers: file operations, host file text and paths, application daemon data, service paths and maintenance defaults. |
 | ~runtime.scm~  | Installed runtime for runit scripts, jobs, services and host actions; re-exports the shared file helpers. |
 | ~maintenance-runtime.scm~ | Installed runtime for disk reports and maintenance jobs, built on ~core.scm~ and ~runtime.scm~. |
@@ -189,7 +190,7 @@ The implementation is split into small modules under ~src/heks-vps/~:
 | ~provision.scm~ | Live ISO unattended disk install, bootstrap and bootloader setup. |
 | ~iso.scm~      | ISO include-tree renderer and ~void-mklive~ build command. |
 | ~grub.scm~     | The boot theme (theme.txt, the matrix picture and ~/etc/default/grub~) the medium and the machine it installs draw. |
-| ~nginx.scm~    | Complete nginx text renderer, static roots, upstreams and certificates. |
+| ~nginx.scm~    | The nginx configuration as a tree of ~(heks-vps config)~ nodes - servers, upstreams, locations - plus static roots and certificates. |
 | ~certbot.scm~  | Certificate list, initial request and activation jobs, renewal hook and cron entry. |
 | ~firewall.scm~ | iptables v4/v6 rules and sysctl hardening. |
 | ~packages.scm~ | Void package lists (server, console and development tools) and the collection tool specs read from ~packaging/void~. |

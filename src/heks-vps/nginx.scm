@@ -11,7 +11,12 @@
 ;; and request limits, and proxy headers that keep Host, client IP and
 ;; WebSocket upgrades intact.
 ;;
-;; The renderer is pure text: `nginx-conf-text` returns `/etc/nginx/nginx.conf`
+;; The configuration is a tree of `(heks-vps config)' nodes - a server is a
+;; `block' of `directive's - and `nginx-text' prints it.  Nothing here writes
+;; a semicolon, a brace or a line of spaces: a setting is a directive, a
+;; group of settings is a block, and the indentation follows the nesting.
+;;
+;; The renderer is pure: `nginx-conf-text` returns `/etc/nginx/nginx.conf`
 ;; and `nginx-static-roots` lists the directories that must exist.  No
 ;; site or daemon is touched here.
 
@@ -25,6 +30,7 @@
   #:use-module ((heks-vps settings) #:prefix set:)
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps plan)
+  #:use-module (heks-vps config)
   #:export (access-log-format
             nginx-upstreams
             nginx-certificates
@@ -38,29 +44,36 @@
             make-reverse-proxied-service-conf
             radio-stream-locations))
 
+;;; ====== The shared baseline ======
+
 (define http-2-3-settings
-  (list "http2 on;"
-        "quic_retry on;"
-        "quic_gso on;"
-        "add_header Alt-Svc 'h3=\":443\"; ma=86400' always;"))
+  (nodes (directive "http2" "on")
+         (directive "quic_retry" "on")
+         (directive "quic_gso" "on")
+         (directive "add_header" "Alt-Svc" "'h3=\":443\"; ma=86400'" "always")))
 
 (define ssl-settings
-  (list "ssl_session_timeout 1d;"
-        "ssl_session_cache shared:SSL:10m;"
-        "ssl_session_tickets on;"
-        "ssl_protocols TLSv1.2 TLSv1.3;"
-        "ssl_prefer_server_ciphers off;"
-        "ssl_ecdh_curve X25519:prime256v1:secp384r1;"
-        "ssl_early_data on;"))
+  (nodes (directive "ssl_session_timeout" "1d")
+         (directive "ssl_session_cache" "shared:SSL:10m")
+         (directive "ssl_session_tickets" "on")
+         (directive "ssl_protocols" "TLSv1.2 TLSv1.3")
+         (directive "ssl_prefer_server_ciphers" "off")
+         (directive "ssl_ecdh_curve" "X25519:prime256v1:secp384r1")
+         (directive "ssl_early_data" "on")))
 
 (define security-settings
-  (list "add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;"
-        "add_header X-Content-Type-Options \"nosniff\" always;"
-        "add_header X-Frame-Options \"DENY\" always;"
-        "add_header X-XSS-Protection \"0\" always;"
-        "add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;"
-        "add_header Permissions-Policy \"accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\" always;"
-        "add_header Content-Security-Policy \"frame-ancestors 'none';\" always;"))
+  (nodes (directive "add_header" "Strict-Transport-Security"
+                    "\"max-age=31536000; includeSubDomains\"" "always")
+         (directive "add_header" "X-Content-Type-Options" "\"nosniff\"" "always")
+         (directive "add_header" "X-Frame-Options" "\"DENY\"" "always")
+         (directive "add_header" "X-XSS-Protection" "\"0\"" "always")
+         (directive "add_header" "Referrer-Policy"
+                    "\"strict-origin-when-cross-origin\"" "always")
+         (directive "add_header" "Permissions-Policy"
+                    "\"accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\""
+                    "always")
+         (directive "add_header" "Content-Security-Policy"
+                    "\"frame-ancestors 'none';\"" "always")))
 
 (define access-log-format
   (string-append
@@ -76,67 +89,101 @@
    "ua=\\\"$http_user_agent\\\"\""))
 
 (define gzip-settings
-  (list "gzip on;"
-        "gzip_static on;"
-        "gzip_vary on;"
-        "gzip_comp_level 5;"
-        "gzip_min_length 512;"
-        "gzip_proxied no-cache no-store private expired auth;"
-        "gzip_types text/plain text/css text/xml text/javascript application/javascript application/json application/xml application/manifest+json application/wasm image/svg+xml;"))
+  (nodes (directive "gzip" "on")
+         (directive "gzip_static" "on")
+         (directive "gzip_vary" "on")
+         (directive "gzip_comp_level" "5")
+         (directive "gzip_min_length" "512")
+         (directive "gzip_proxied" "no-cache no-store private expired auth")
+         (directive "gzip_types"
+                    "text/plain text/css text/xml text/javascript application/javascript application/json application/xml application/manifest+json application/wasm image/svg+xml")))
 
 (define no-store-settings
-  (list "open_file_cache off;"
-        "add_header Cache-Control \"no-store, no-cache, must-revalidate, max-age=0\" always;"
-        "add_header Pragma \"no-cache\" always;"
-        "add_header Expires \"0\" always;"))
+  (nodes (directive "open_file_cache" "off")
+         (directive "add_header" "Cache-Control"
+                    "\"no-store, no-cache, must-revalidate, max-age=0\"" "always")
+         (directive "add_header" "Pragma" "\"no-cache\"" "always")
+         (directive "add_header" "Expires" "\"0\"" "always")))
+
+(define proxy-http-version
+  (directive "proxy_http_version" "1.1"))
 
 (define reverse-proxy-headers
-  (list "proxy_http_version 1.1;"
-        "proxy_set_header Host $host;"
-        "proxy_set_header X-Real-IP $remote_addr;"
-        "proxy_set_header X-Forwarded-For $remote_addr;"
-        "proxy_set_header X-Forwarded-Proto $scheme;"
-        "proxy_set_header X-Forwarded-Host $host;"
-        "proxy_set_header X-Forwarded-Port $server_port;"
-        "proxy_set_header Upgrade $http_upgrade;"
-        "proxy_set_header Connection $connection_upgrade;"
-        "proxy_set_header Early-Data $ssl_early_data;"))
+  (nodes proxy-http-version
+         (directive "proxy_set_header" "Host" "$host")
+         (directive "proxy_set_header" "X-Real-IP" "$remote_addr")
+         (directive "proxy_set_header" "X-Forwarded-For" "$remote_addr")
+         (directive "proxy_set_header" "X-Forwarded-Proto" "$scheme")
+         (directive "proxy_set_header" "X-Forwarded-Host" "$host")
+         (directive "proxy_set_header" "X-Forwarded-Port" "$server_port")
+         (directive "proxy_set_header" "Upgrade" "$http_upgrade")
+         (directive "proxy_set_header" "Connection" "$connection_upgrade")
+         (directive "proxy_set_header" "Early-Data" "$ssl_early_data")))
 
 (define dotfile-location
-  "    location ~ /\\.(?!well-known) {\n      deny all;\n    }")
+  (block "location ~ /\\.(?!well-known)"
+         (directive "deny" "all")))
 
-(define* (render-location name body #:key (indent "    "))
-  (format #f "~alocation ~a {\n~a\n~a}"
-          indent name
-          (string-join (map (lambda (line)
-                              (if (string-null? line)
-                                  ""
-                                  (format #f "~a  ~a" indent line)))
-                            body)
-                       "\n")
-          indent))
+(define static-assets-pattern
+  "~* \\.(css|m?js|cjs|json|wasm|map|webmanifest|xml|txt|svg|jpe?g|png|gif|ico|cur|webp|avif|heic|heif|woff2?|ttf|otf|eot|mp4|webm|ogv|mp3|ogg|wav|flac|m4a|aac|pdf|zip|gz)$")
 
-(define* (render-server clients)
-  (string-join
-   (append
-    (list "server {")
-    (map (lambda (line) (format #f "  ~a" line)) clients)
-    (list "}"))
-   "\n"))
+;;; ====== The pieces a server block is made of ======
+
+(define (location path . children)
+  "Return the location block for PATH with CHILDREN as its body."
+  (apply block (string-append "location " path) children))
+
+(define (listen-directives listen)
+  "Return one `listen' directive per spec in LISTEN."
+  (map (lambda (listen-spec) (directive "listen" listen-spec)) listen))
+
+(define (server-name-directive domain)
+  (directive "server_name" domain))
+
+(define (certificate-directives cert-dir cert-name)
+  (nodes (directive "ssl_certificate"
+                    (format #f "~a/~a/fullchain.pem" cert-dir cert-name))
+         (directive "ssl_certificate_key"
+                    (format #f "~a/~a/privkey.pem" cert-dir cert-name))))
+
+(define (rate-limit-directives zone burst)
+  "Return the request-limit pair for ZONE allowing BURST requests through."
+  (nodes (directive "limit_req" (format #f "zone=~a" zone)
+                    (format #f "burst=~a" burst) "nodelay")
+         (directive "limit_req_status" "429")))
+
+(define (connection-limit-directives limit)
+  (nodes (directive "limit_conn" "conn_per_ip" limit)
+         (directive "limit_conn_status" "429")))
 
 (define* (static-assets-cache-location #:key (proxy-pass #f) (cors? #f))
-  (render-location
-   "~* \\.(css|m?js|cjs|json|wasm|map|webmanifest|xml|txt|svg|jpe?g|png|gif|ico|cur|webp|avif|heic|heif|woff2?|ttf|otf|eot|mp4|webm|ogv|mp3|ogg|wav|flac|m4a|aac|pdf|zip|gz)$"
-   (append
-    (list "access_log off;"
-          "log_not_found off;"
-          "limit_req zone=static_rate_limited burst=200 nodelay;"
-          "limit_req_status 429;"
-          "add_header Cache-Control \"public, max-age=172800, must-revalidate\" always;")
-    (if cors? (list "add_header Access-Control-Allow-Origin * always;") '())
-    security-settings
-    (list "add_header Alt-Svc 'h3=\":443\"; ma=86400' always;")
-    (if proxy-pass (list proxy-pass) '()))))
+  "Return the location block that serves static files with a long cache.
+
+PROXY-PASS, when given, is the directive that hands the request upstream - a
+proxied site caches its assets the same way a static one does."
+  (location
+   static-assets-pattern
+   (nodes (directive "access_log" "off")
+          (directive "log_not_found" "off")
+          (directive "limit_req" "zone=static_rate_limited" "burst=200" "nodelay")
+          (directive "limit_req_status" "429")
+          (directive "add_header" "Cache-Control"
+                     "\"public, max-age=172800, must-revalidate\"" "always")
+          (if cors? (directive "add_header" "Access-Control-Allow-Origin" "*" "always") #f)
+          security-settings
+          (directive "add_header" "Alt-Svc" "'h3=\":443\"; ma=86400'" "always")
+          proxy-pass)))
+
+(define* (www-redirect-conf domain #:key (cert-dir (set:certbot-certificate-directory)))
+  "Return the server block that redirects www.DOMAIN to DOMAIN."
+  (block "server"
+         (listen-directives '("443 ssl" "443 quic"))
+         http-2-3-settings
+         (directive "server_name" (format #f "www.~a" domain))
+         (certificate-directives cert-dir domain)
+         (directive "return" "301" (format #f "https://~a$request_uri" domain))
+         ssl-settings
+         security-settings))
 
 (define (with-www-for domain)
   "Return #t when DOMAIN has a `www.` alias in `nginx-sites`."
@@ -144,20 +191,6 @@
 
 (define (site-certificate-name domain)
   domain)
-
-(define* (www-redirect-conf domain #:key (cert-dir (set:certbot-certificate-directory)))
-  "Return a server block that redirects www.DOMAIN to DOMAIN."
-  (render-server
-   (append
-    (map (lambda (listen-spec) (format #f "listen ~a;" listen-spec))
-         '("443 ssl" "443 quic"))
-    http-2-3-settings
-    (list (format #f "server_name www.~a;" domain)
-          (format #f "ssl_certificate ~a/~a/fullchain.pem;" cert-dir domain)
-          (format #f "ssl_certificate_key ~a/~a/privkey.pem;" cert-dir domain)
-          (format #f "return 301 https://~a$request_uri;" domain))
-    ssl-settings
-    security-settings)))
 
 (define* (make-static-site-conf #:key
                                 domain
@@ -173,52 +206,45 @@
                                 (with-static-asset-cache? #t)
                                 (with-no-store? #f)
                                 (locations '())
-                                (root-location "try_files $uri $uri/ =404;")
+                                (root-location (nodes (directive "try_files" "$uri"
+                                                                 "$uri/" "=404")))
                                 (raw-content '()))
-  (let* ((server-name (list domain))
-         (served-root (if name-in-root-path?
+  "Return the server block - and, with WITH-WWW?, the redirect beside it - of a
+site served from disk."
+  (let* ((served-root (if name-in-root-path?
                           (format #f "~a/~a" root domain)
                           root))
          (cert-name (site-certificate-name domain))
          (cache-assets? (and with-static-asset-cache?
                              (not with-no-store?)
-                             with-gzip?))
-         (server-lines
-          (append
-           (map (lambda (listen-spec) (format #f "listen ~a;" listen-spec))
-                listen)
-           http-2-3-settings
-           (list (format #f "server_name ~a;" (string-join server-name " "))
-                 (format #f "ssl_certificate ~a/~a/fullchain.pem;" cert-dir cert-name)
-                 (format #f "ssl_certificate_key ~a/~a/privkey.pem;" cert-dir cert-name)
-                 (format #f "root ~a;" served-root)
-                 "client_max_body_size 1m;"
-                 "limit_conn conn_per_ip 50;"
-                 "limit_conn_status 429;")
-           (if with-rate-limit?
-               (list "limit_req zone=static_rate_limited burst=200 nodelay;"
-                     "limit_req_status 429;")
-               '())
-           (if with-gzip? '() (list "gzip off;"))
-           (if with-listdir? (list "autoindex on;") '())
-           ssl-settings
-           security-settings
-           (if with-no-store? no-store-settings '())
-           raw-content)))
-    (let ((main
-           (render-server
-            (append
-             server-lines
-             (list dotfile-location)
-             (if cache-assets?
-                 (list (static-assets-cache-location #:cors? with-cors?))
-                 '())
-             locations
-             (list (render-location "/" (list root-location)))))))
-      (if with-www?
-          (string-append main "\n\n"
-                         (www-redirect-conf domain #:cert-dir cert-dir))
-          main))))
+                             with-gzip?)))
+    (nodes
+     (block "server"
+            (listen-directives listen)
+            http-2-3-settings
+            (server-name-directive domain)
+            (certificate-directives cert-dir cert-name)
+            (directive "root" served-root)
+            (directive "client_max_body_size" "1m")
+            (connection-limit-directives "50")
+            (if with-rate-limit?
+                (rate-limit-directives "static_rate_limited" "200")
+                #f)
+            (if with-gzip? #f (directive "gzip" "off"))
+            (if with-listdir? (directive "autoindex" "on") #f)
+            ssl-settings
+            security-settings
+            (if with-no-store? no-store-settings #f)
+            raw-content
+            dotfile-location
+            (if cache-assets?
+                (static-assets-cache-location #:cors? with-cors?)
+                #f)
+            locations
+            (location "/" root-location))
+     (if with-www?
+         (www-redirect-conf domain #:cert-dir cert-dir)
+         #f))))
 
 (define* (make-reverse-proxied-service-conf #:key
                                             domain
@@ -234,84 +260,83 @@
                                             (with-cors? #f)
                                             (with-gzip? #t)
                                             (locations '()))
-  (let* ((server-name (list domain))
-         (cert-name (site-certificate-name domain))
-         (limit-conn (if with-admin-lockdown?
-                         (list "limit_conn conn_per_ip 10;"
-                               "limit_conn_status 429;")
-                         (list "limit_conn conn_per_ip 50;"
-                               "limit_conn_status 429;")))
+  "Return the server block - and, with WITH-WWW?, the redirect beside it - of a
+site whose requests go to UPSTREAM-NAME."
+  (let* ((cert-name (site-certificate-name domain))
+         (limit-conn (connection-limit-directives
+                      (if with-admin-lockdown? "10" "50")))
          (rate-limit (cond (with-admin-lockdown?
-                            (list "limit_req zone=admin_rate_limited burst=60 nodelay;"
-                                  "limit_req_status 429;"))
+                            (rate-limit-directives "admin_rate_limited" "60"))
                            (with-rate-limit?
-                            (list "limit_req zone=proxy_rate_limited burst=200 nodelay;"
-                                  "limit_req_status 429;"))
-                           (else '())))
+                            (rate-limit-directives "proxy_rate_limited" "200"))
+                           (else #f)))
          (body-size (if with-admin-lockdown?
-                        (list "client_max_body_size 2m;")
-                        (list "client_max_body_size 20M;"))))
-    (let ((main
-           (render-server
-            (append
-             (map (lambda (listen-spec) (format #f "listen ~a;" listen-spec)) listen)
-             http-2-3-settings
-             (list (format #f "server_name ~a;" (string-join server-name " "))
-                   (format #f "ssl_certificate ~a/~a/fullchain.pem;" cert-dir cert-name)
-                   (format #f "ssl_certificate_key ~a/~a/privkey.pem;" cert-dir cert-name)
-                   (format #f "root ~a;" root))
-             body-size
-             limit-conn
-             (if with-gzip? '() (list "gzip off;"))
-             rate-limit
-             ssl-settings
-             security-settings
-             reverse-proxy-headers
-             raw-content
-             (list dotfile-location)
-             (if with-static-asset-cache?
-                 (list (static-assets-cache-location
-                        #:proxy-pass (format #f "proxy_pass http://~a;" upstream-name)
-                        #:cors? with-cors?))
-                 '())
-             locations
-             (list (render-location
-                    "/"
-                    (list (format #f "proxy_pass http://~a;" upstream-name)
-                          "proxy_connect_timeout 10s;"
-                          "proxy_send_timeout 60s;"
-                          "proxy_read_timeout 60s;"
-                          "proxy_buffering on;")))))))
-      (if with-www?
-          (string-append main "\n\n"
-                         (www-redirect-conf domain #:cert-dir cert-dir))
-          main))))
+                        (directive "client_max_body_size" "2m")
+                        (directive "client_max_body_size" "20M")))
+         (proxy-pass (directive "proxy_pass"
+                                (format #f "http://~a" upstream-name))))
+    (nodes
+     (block "server"
+            (listen-directives listen)
+            http-2-3-settings
+            (server-name-directive domain)
+            (certificate-directives cert-dir cert-name)
+            (directive "root" root)
+            body-size
+            limit-conn
+            (if with-gzip? #f (directive "gzip" "off"))
+            rate-limit
+            ssl-settings
+            security-settings
+            reverse-proxy-headers
+            raw-content
+            dotfile-location
+            (if with-static-asset-cache?
+                (static-assets-cache-location #:proxy-pass proxy-pass
+                                              #:cors? with-cors?)
+                #f)
+            locations
+            (location "/"
+                      (nodes proxy-pass
+                             (directive "proxy_connect_timeout" "10s")
+                             (directive "proxy_send_timeout" "60s")
+                             (directive "proxy_read_timeout" "60s")
+                             (directive "proxy_buffering" "on"))))
+     (if with-www?
+         (www-redirect-conf domain #:cert-dir cert-dir)
+         #f))))
 
 (define* (radio-stream-locations #:key (upstream "radio-icecast"))
+  "Return the location block that hands the radio streams to Icecast.
+
+Streaming is the one place a proxy is told to get out of the way: no
+buffering on either side, an hour of read and send timeout, and a length
+whose absence is the answer to a `Content-Length' the client does not get."
   (list
-   (render-location
+   (location
     "^~ /radio/"
-    (append
-     (list (format #f "proxy_pass http://~a/;" upstream)
-           "proxy_http_version 1.1;"
-           "proxy_set_header Host $host;"
-           "proxy_set_header X-Real-IP $remote_addr;"
-           "proxy_set_header X-Forwarded-For $remote_addr;"
-           "proxy_set_header X-Forwarded-Proto $scheme;"
-           "proxy_set_header Connection \"\";"
-           "proxy_buffering off;"
-           "proxy_request_buffering off;"
-           "proxy_connect_timeout 10s;"
-           "proxy_send_timeout 3600s;"
-           "proxy_read_timeout 3600s;"
-           "proxy_ignore_client_abort on;"
-           "gzip off;"
-           "add_header Cache-Control \"no-store\" always;"
-           "add_header Access-Control-Allow-Origin \"*\" always;"
-           "add_header Access-Control-Allow-Methods \"GET, HEAD, OPTIONS\" always;"
-           "add_header Access-Control-Expose-Headers \"Content-Type, Content-Length, Accept-Ranges\" always;")
-     security-settings
-     (list "add_header Alt-Svc 'h3=\":443\"; ma=86400' always;")))))
+    (nodes (directive "proxy_pass" (format #f "http://~a/" upstream))
+           proxy-http-version
+           (directive "proxy_set_header" "Host" "$host")
+           (directive "proxy_set_header" "X-Real-IP" "$remote_addr")
+           (directive "proxy_set_header" "X-Forwarded-For" "$remote_addr")
+           (directive "proxy_set_header" "X-Forwarded-Proto" "$scheme")
+           (directive "proxy_set_header" "Connection" "\"\"")
+           (directive "proxy_buffering" "off")
+           (directive "proxy_request_buffering" "off")
+           (directive "proxy_connect_timeout" "10s")
+           (directive "proxy_send_timeout" "3600s")
+           (directive "proxy_read_timeout" "3600s")
+           (directive "proxy_ignore_client_abort" "on")
+           (directive "gzip" "off")
+           (directive "add_header" "Cache-Control" "\"no-store\"" "always")
+           (directive "add_header" "Access-Control-Allow-Origin" "\"*\"" "always")
+           (directive "add_header" "Access-Control-Allow-Methods"
+                      "\"GET, HEAD, OPTIONS\"" "always")
+           (directive "add_header" "Access-Control-Expose-Headers"
+                      "\"Content-Type, Content-Length, Accept-Ranges\"" "always")
+           security-settings
+           (directive "add_header" "Alt-Svc" "'h3=\":443\"; ma=86400'" "always")))))
 
 (define (admin-basic-auth)
   "Return the basic-auth directives the admin vhosts carry.
@@ -319,8 +344,10 @@
 The file is `basic-auth-file' - /srv/.htpasswd unless the operator moved it -
 and it is the operator's: `heks-vps htpasswd add USER' writes it and the plan
 never does, or a render would overwrite the passwords."
-  (list "auth_basic \"Restricted\";"
-        (format #f "auth_basic_user_file ~a;" (set:basic-auth-file))))
+  (nodes (directive "auth_basic" "\"Restricted\"")
+         (directive "auth_basic_user_file" (set:basic-auth-file))))
+
+;;; ====== Upstreams and the vhosts that use them ======
 
 (define upstream-servers
   '(("radio-icecast" . ("127.0.0.1:6690"))
@@ -337,13 +364,17 @@ never does, or a render would overwrite the passwords."
     ("wikimusic-proxy" . ("127.0.0.1:50050"))))
 
 (define (nginx-upstreams)
+  "Return the upstream blocks, one per server this host proxies to.
+
+Every upstream but Icecast keeps connections open: Icecast answers a stream
+request itself, so a pooled connection would only hold a slot."
   (map (lambda (entry)
-         (format #f "upstream ~a {\n  server ~a;\n~a}"
-                 (car entry)
-                 (car (cdr entry))
-                 (if (string=? (car entry) "radio-icecast")
-                     ""
-                     "  keepalive 64;\n  keepalive_timeout 60s;\n")))
+         (block (string-append "upstream " (car entry))
+                (directive "server" (car (cdr entry)))
+                (if (string=? (car entry) "radio-icecast")
+                    #f
+                    (nodes (directive "keepalive" "64")
+                           (directive "keepalive_timeout" "60s")))))
        upstream-servers))
 
 (define (site-domains)
@@ -405,33 +436,36 @@ are what such a host is saying it does not serve."
   (format #f "~a" domain))
 
 (define* (certbot-nginx-conf #:key (minimal-conf (set:minimal-nginx?)))
+  "Return the plain-HTTP server block that answers certificate challenges and
+sends everything else to https."
   (let ((domains (nginx-domains minimal-conf)))
-    (string-append
-     "server {\n"
-     "  listen 80;\n"
-     "  listen [::]:80;\n"
-     (format #f "  server_name ~a;\n"
-             (string-join
-              (append-map (lambda (domain) (set:domains-for domain))
-                          domains)
-              " "))
-   (format #f "  root ~a;\n" (set:web-root))
-   "  limit_conn conn_per_ip 20;\n"
-   "  limit_conn_status 429;\n"
-   "  limit_req zone=static_rate_limited burst=50 nodelay;\n"
-   "  limit_req_status 429;\n"
-   "  location ^~ /.well-known {\n"
-   (format #f "    root ~a;\n" (set:web-root))
-   "  }\n"
-     "  location / {\n"
-     "    return 301 https://$host$request_uri;\n"
-     "  }\n"
-     "}")))
+    (block "server"
+           (listen-directives '("80" "[::]:80"))
+           (directive "server_name"
+                      (string-join
+                       (append-map (lambda (domain) (set:domains-for domain))
+                                   domains)
+                       " "))
+           (directive "root" (set:web-root))
+           (connection-limit-directives "20")
+           (rate-limit-directives "static_rate_limited" "50")
+           (location "^~ /.well-known" (directive "root" (set:web-root)))
+           (location "/" (directive "return" "301"
+                                    "https://$host$request_uri")))))
 
 (define (metrics-nginx-conf)
-  (format #f
-          "server {\n  listen 81 default_server;\n  listen [::]:81 default_server;\n  root ~a;\n  location / {\n    try_files $uri $uri/ =404;\n  }\n  location /nginx_status {\n    stub_status;\n    allow 127.0.0.1;\n    deny all;\n  }\n}"
-          (format #f "~a/~a" (set:web-root) (set:primary-domain))))
+  "Return the loopback-only server block on port 81 that publishes nginx's own
+status to the exporter."
+  (block "server"
+         (directive "listen" "81" "default_server")
+         (directive "listen" "[::]:81" "default_server")
+         (directive "root" (format #f "~a/~a" (set:web-root)
+                                   (set:primary-domain)))
+         (location "/" (directive "try_files" "$uri" "$uri/" "=404"))
+         (location "/nginx_status"
+                   (directive "stub_status")
+                   (directive "allow" "127.0.0.1")
+                   (directive "deny" "all"))))
 
 (define (static-site-block domain)
   (let* ((primary (set:primary-domain))
@@ -441,14 +475,15 @@ are what such a host is saying it does not serve."
          (root (cond (is-visus "/srv/torikomi")
                      (else (set:web-root))))
          (name-in-root? (not is-visus))
-         (extra (append
+         (extra (nodes
                  (if is-main
-                     (cons (render-location
-                            "/articles/"
-                            '("rewrite ^/articles/(.*)$ /blog/articles/$1 last;"))
-                           (radio-stream-locations))
-                     '())
-                 '())))
+                     (nodes (location "/articles/"
+                                      (directive "rewrite"
+                                                 "^/articles/(.*)$"
+                                                 "/blog/articles/$1"
+                                                 "last"))
+                            (radio-stream-locations))
+                     #f))))
     (make-static-site-conf
      #:domain domain
      #:root root
@@ -459,7 +494,6 @@ are what such a host is saying it does not serve."
      ;; The SPA fallback that `symbanta.<primary>' wants is the dashboard
      ;; image's own (`packaging/container/nginx.conf'), which is why that vhost
      ;; is a proxy now; a static site here has files or it has nothing.
-     #:root-location "try_files $uri $uri/ =404;"
      #:locations extra)))
 
 (define (proxy-site-block domain)
@@ -480,9 +514,9 @@ are what such a host is saying it does not serve."
      #:raw-content (if basic-auth? (admin-basic-auth) '()))))
 
 (define* (nginx-server-blocks #:key (minimal-conf (set:minimal-nginx?)))
-  "Return the rendered server blocks, app vhosts included unless MINIMAL-CONF."
-  (let ((base (list (certbot-nginx-conf #:minimal-conf minimal-conf)
-                          (metrics-nginx-conf)))
+  "Return the server blocks, app vhosts included unless MINIMAL-CONF."
+  (let ((base (nodes (certbot-nginx-conf #:minimal-conf minimal-conf)
+                     (metrics-nginx-conf)))
         (app (map (lambda (domain)
                     (let ((upstream (proxy-upstream-for domain)))
                       (cond
@@ -495,8 +529,7 @@ are what such a host is saying it does not serve."
                         #f)
                        (else (static-site-block domain)))))
                   (nginx-domains minimal-conf))))
-    ;; sift is reserved for a future vhost; remove the #f sentinel.
-    (append base (filter identity app))))
+    (append base (filter identity (flatten app)))))
 
 (define (nginx-static-roots)
   "Return every directory the configured vhosts serve from."
@@ -521,125 +554,135 @@ Includes sift, which is requested before its vhost exists."
          (cons domain (set:domains-for domain)))
        (site-domains)))
 
-(define* (nginx-top-level-lines #:key (bootstrap? #f))
-  (append
-   (list "# Generated by heks-vps; do not edit by hand.")
-   (if bootstrap?
-       (list "# HTTP-only bootstrap while Let's Encrypt certificates are pending.")
-       '())
-   (list
-    "worker_processes auto;"
-    "worker_rlimit_nofile 16384;"
-    "pcre_jit on;"
-    "pid /run/nginx/nginx.pid;"
-    "error_log /var/log/nginx/error.log warn;"
-    ""
-    "events {"
-    "  worker_connections 8192;"
-    "  multi_accept on;"
-    "}"
-    ""
-    "http {")))
+;;; ====== The file the whole configuration is ======
 
-(define (nginx-common-http-lines)
-  (list
-   "  include /etc/nginx/mime.types;"
-   "  default_type application/octet-stream;"
-   "  charset utf-8;"
-   (format #f "  log_format heks_vps ~a;" access-log-format)
-   "  access_log /var/log/nginx/access.log heks_vps;"
-   "  error_log /var/log/nginx/error.log warn;"
-   "  sendfile on;"
-   "  tcp_nopush on;"
-   "  tcp_nodelay on;"
-   "  keepalive_timeout 65s;"
-   "  server_tokens off;"
-   "  client_max_body_size 20M;"
-   "  client_body_temp_path /var/lib/nginx/client_body;"
-   "  proxy_temp_path /var/lib/nginx/proxy;"
-   "  fastcgi_temp_path /var/lib/nginx/fastcgi;"
-   "  uwsgi_temp_path /var/lib/nginx/uwsgi;"
-   "  scgi_temp_path /var/lib/nginx/scgi;"))
+(define* (nginx-top-level-nodes #:key (bootstrap? #f))
+  "Return the directives that come before the `http' block."
+  (nodes
+   (comment "Generated by heks-vps; do not edit by hand.")
+   (if bootstrap?
+       (comment "HTTP-only bootstrap while Let's Encrypt certificates are pending.")
+       #f)
+   (directive "worker_processes" "auto")
+   (directive "worker_rlimit_nofile" "16384")
+   (directive "pcre_jit" "on")
+   (directive "pid" "/run/nginx/nginx.pid")
+   (directive "error_log" "/var/log/nginx/error.log" "warn")
+   (blank)
+   (block "events"
+          (directive "worker_connections" "8192")
+          (directive "multi_accept" "on"))
+   (blank)))
+
+(define (nginx-common-http-nodes)
+  "Return the directives every `http' block of this host starts with."
+  (nodes
+   (directive "include" "/etc/nginx/mime.types")
+   (directive "default_type" "application/octet-stream")
+   (directive "charset" "utf-8")
+   (directive "log_format" "heks_vps" access-log-format)
+   (directive "access_log" "/var/log/nginx/access.log" "heks_vps")
+   (directive "error_log" "/var/log/nginx/error.log" "warn")
+   (directive "sendfile" "on")
+   (directive "tcp_nopush" "on")
+   (directive "tcp_nodelay" "on")
+   (directive "keepalive_timeout" "65s")
+   (directive "server_tokens" "off")
+   (directive "client_max_body_size" "20M")
+   (directive "client_body_temp_path" "/var/lib/nginx/client_body")
+   (directive "proxy_temp_path" "/var/lib/nginx/proxy")
+   (directive "fastcgi_temp_path" "/var/lib/nginx/fastcgi")
+   (directive "uwsgi_temp_path" "/var/lib/nginx/uwsgi")
+   (directive "scgi_temp_path" "/var/lib/nginx/scgi")))
+
+(define (nginx-http-tuning-nodes)
+  "Return the caches, timeouts and rate-limit zones the `http' block sets."
+  (nodes
+   (directive "keepalive_requests" "2000")
+   (directive "reset_timedout_connection" "on")
+   (directive "client_body_timeout" "30s")
+   (directive "client_header_timeout" "30s")
+   (directive "send_timeout" "30s")
+   (directive "client_body_buffer_size" "256k")
+   (directive "types_hash_max_size" "2048")
+   (directive "server_names_hash_bucket_size" "64")
+   (directive "server_names_hash_max_size" "512")
+   (directive "open_file_cache" "max=20000" "inactive=30s")
+   (directive "open_file_cache_valid" "60s")
+   (directive "open_file_cache_min_uses" "2")
+   (directive "open_file_cache_errors" "on")
+   proxy-http-version
+   (directive "proxy_connect_timeout" "10s")
+   (directive "proxy_send_timeout" "60s")
+   (directive "proxy_read_timeout" "60s")
+   (directive "proxy_buffer_size" "16k")
+   (directive "proxy_buffers" "16" "16k")
+   (directive "proxy_busy_buffers_size" "64k")
+   (directive "proxy_headers_hash_max_size" "1024")
+   (directive "proxy_headers_hash_bucket_size" "128")
+   (directive "proxy_hide_header" "X-Powered-By")
+   (directive "proxy_hide_header" "X-AspNet-Version")
+   (block "map $http_upgrade $connection_upgrade"
+          (directive "default" "upgrade")
+          (directive "''" "''"))
+   (directive "limit_conn_zone" "$binary_remote_addr" "zone=conn_per_ip:20m")
+   (directive "limit_req_zone" "$binary_remote_addr"
+              "zone=proxy_rate_limited:32m" "rate=50r/s")
+   (directive "limit_req_zone" "$binary_remote_addr"
+              "zone=static_rate_limited:32m" "rate=100r/s")
+   (directive "limit_req_zone" "$binary_remote_addr"
+              "zone=admin_rate_limited:16m" "rate=10r/s")
+   (directive "limit_req_log_level" "warn")
+   (directive "limit_conn_log_level" "warn")))
 
 (define* (nginx-conf-text #:key (minimal-conf (set:minimal-nginx?)))
   "Return the complete /etc/nginx/nginx.conf text."
-  (string-join
-   (append
-    (nginx-top-level-lines)
-    (nginx-common-http-lines)
-    (list
-     "  keepalive_requests 2000;"
-     "  reset_timedout_connection on;"
-     "  client_body_timeout 30s;"
-     "  client_header_timeout 30s;"
-     "  send_timeout 30s;"
-     "  client_body_buffer_size 256k;"
-     "  types_hash_max_size 2048;"
-     "  server_names_hash_bucket_size 64;"
-     "  server_names_hash_max_size 512;"
-     "  open_file_cache max=20000 inactive=30s;"
-     "  open_file_cache_valid 60s;"
-     "  open_file_cache_min_uses 2;"
-     "  open_file_cache_errors on;"
-     "  proxy_http_version 1.1;"
-     "  proxy_connect_timeout 10s;"
-     "  proxy_send_timeout 60s;"
-     "  proxy_read_timeout 60s;"
-     "  proxy_buffer_size 16k;"
-     "  proxy_buffers 16 16k;"
-     "  proxy_busy_buffers_size 64k;"
-     "  proxy_headers_hash_max_size 1024;"
-     "  proxy_headers_hash_bucket_size 128;"
-     "  proxy_hide_header X-Powered-By;"
-     "  proxy_hide_header X-AspNet-Version;"
-     "  map $http_upgrade $connection_upgrade {"
-     "    default upgrade;"
-     "    ''      '';"
-     "  }"
-     "  limit_conn_zone $binary_remote_addr zone=conn_per_ip:20m;"
-     "  limit_req_zone $binary_remote_addr zone=proxy_rate_limited:32m rate=50r/s;"
-     "  limit_req_zone $binary_remote_addr zone=static_rate_limited:32m rate=100r/s;"
-     "  limit_req_zone $binary_remote_addr zone=admin_rate_limited:16m rate=10r/s;"
-     "  limit_req_log_level warn;"
-     "  limit_conn_log_level warn;")
-    (map (lambda (line) (format #f "  ~a" line)) gzip-settings)
-    (map (lambda (upstream) (format #f "  ~a" upstream)) (nginx-upstreams))
-    (map (lambda (block)
-           (string-join (map (lambda (line) (format #f "  ~a" line))
-                             (string-split block #\newline))
-                        "\n"))
-         (nginx-server-blocks #:minimal-conf minimal-conf))
-    (list "}"))
-   "\n"))
+  (nginx-text
+   (nginx-top-level-nodes)
+   (block "http"
+          (nginx-common-http-nodes)
+          (nginx-http-tuning-nodes)
+          gzip-settings
+          (nginx-upstreams)
+          (nginx-server-blocks #:minimal-conf minimal-conf))))
 
 (define nginx-full-config-path "/etc/heks-vps/nginx-full.conf")
 (define nginx-bootstrap-config-path "/etc/heks-vps/nginx-bootstrap.conf")
 
 (define (nginx-bootstrap-conf-text)
   "Return an HTTP-only nginx config used until every certificate exists."
-  (string-join
-   (append
-    (nginx-top-level-lines #:bootstrap? #t)
-    (nginx-common-http-lines)
-    (list
-     ""
-     "  server {"
-     "    listen 80 default_server;"
-     "    listen [::]:80 default_server;"
-     "    server_name _;"
-     (format #f "    root ~a;" (set:web-root))
-     "    location ^~ /.well-known/acme-challenge/ {"
-     "      default_type \"text/plain\";"
-     "      try_files $uri =404;"
-     "    }"
-     "    location / {"
-     "      default_type \"text/plain\";"
-     "      add_header Retry-After 60 always;"
-     "      return 503 \"HTTPS certificate setup is pending. Run heks-vps certbot request as root.\";"
-     "    }"
-     "  }"
-     "}"))
-   "\n"))
+  (nginx-text
+   (nginx-top-level-nodes #:bootstrap? #t)
+   (block "http"
+          (nginx-common-http-nodes)
+          (blank)
+          (block "server"
+                 (listen-directives '("80 default_server" "[::]:80 default_server"))
+                 (directive "server_name" "_")
+                 (directive "root" (set:web-root))
+                 (location "^~ /.well-known/acme-challenge/"
+                           (directive "default_type" "\"text/plain\"")
+                           (directive "try_files" "$uri" "=404"))
+                 (location "/"
+                           (directive "default_type" "\"text/plain\"")
+                           (directive "add_header" "Retry-After" "60" "always")
+                           (directive "return" "503"
+                                      "\"HTTPS certificate setup is pending. Run heks-vps certbot request as root.\""))))))
+
+(define (nginx-logrotate-text)
+  "Return the logrotate file nginx's access and error logs are rotated by."
+  (block-text
+   (block "/var/log/nginx/*.log"
+          (directive "size" "20M")
+          (directive "rotate" "7")
+          (directive "compress")
+          (directive "delaycompress")
+          (directive "missingok")
+          (directive "notifempty")
+          (directive "sharedscripts")
+          (directive "postrotate")
+          (directive "[ -f /run/nginx/nginx.pid ] && kill -USR1 $(cat /run/nginx/nginx.pid)")
+          (directive "endscript"))))
 
 (define* (nginx-entries #:key (minimal-conf (set:minimal-nginx?)))
   "Return the plan entries for nginx and the directories it serves from."
@@ -668,20 +711,8 @@ Includes sift, which is requested before its vhost exists."
                        bootstrap
                        #:mode #o644)
            (file-entry "/etc/logrotate.d/heks-vps-nginx"
-                     (string-append
-                      "/var/log/nginx/*.log {\n"
-                      "  size 20M\n"
-                      "  rotate 7\n"
-                      "  compress\n"
-                      "  delaycompress\n"
-                      "  missingok\n"
-                      "  notifempty\n"
-                      "  sharedscripts\n"
-                      "  postrotate\n"
-                      "    [ -f /run/nginx/nginx.pid ] && kill -USR1 $(cat /run/nginx/nginx.pid)\n"
-                      "  endscript\n"
-                      "}\n")
-                     #:mode #o644)
+                       (nginx-logrotate-text)
+                       #:mode #o644)
          (directory-entry "/var/lib/nginx" #:mode #o755)
          (directory-entry "/var/lib/nginx/client_body" #:mode #o755
                           #:owner "nginx" #:group "nginx")

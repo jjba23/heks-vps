@@ -39,6 +39,7 @@
   #:use-module ((heks-vps core) #:prefix core:)
   #:use-module (heks-vps prelude)
   #:use-module (heks-vps plan)
+  #:use-module (heks-vps config)
   #:export (monitoring-service-names
             monitoring-asset-root
             monitoring-ports
@@ -404,52 +405,68 @@ fills the admin account's Podman storage for both."
                            (provisioning "/etc/heks-vps/grafana/provisioning")
                            (dashboards "/etc/heks-vps/grafana/dashboards/json")
                            (domain (format #f "grafana.~a" (set:primary-domain))))
-  (string-append
-   "[server]\n"
-   "http_addr = 127.0.0.1\n"
-   (format #f "http_port = ~a\n" (monitoring-port 'grafana))
-   (format #f "domain = ~a\n" domain)
-   (format #f "root_url = https://~a/\n" domain)
-   "enforce_domain = true\n"
-   "[paths]\ndata = /var/lib/grafana\n"
-   "logs = /var/log/grafana\n"
-   "plugins = /var/lib/grafana/plugins\n"
-   (format #f "provisioning = ~a\n" provisioning)
-   ;; This host has no database server: Grafana's store is a SQLite file in
-   ;; its data directory.  sqlite3 is Grafana's own default, and the rendered
-   ;; value is here so that a change to that default cannot move the store
-   ;; somewhere else without the plan saying so.
-   "[database]\n"
-   "type = sqlite3\n"
-   (format #f "path = ~a\n" grafana-database-path)
-   "[dashboards]\n"
-   (format #f "default_home_dashboard_path = ~a/host-cpu-memory.json\n"
-           dashboards)
-   "[unified_alerting]\nenabled = true\n"
-   "[auth.anonymous]\nenabled = false\n"
-   "[users]\nallow_sign_up = false\nallow_org_create = false\n"
-   "[snapshots]\nexternal_enabled = false\n"
-   "[smtp]\n"
-   "enabled = false\n"
-   "host =\n"
-   "user =\n"
-   "password =\n"
-   "from_address = grafana@heks-vps.invalid\n"
-   "from_name = heks-vps\n"
-   "startTLS_policy = OpportunisticStartTLS\n"
-   "[log]\nmode = console\nlevel = info\n"
-   "[analytics]\nreporting_enabled = false\n"
-   "check_for_updates = false\n"
-   "[security]\n"
-   (format #f "csrf_trusted_origins = ~a\n"
-           (string-join (set:domains-for domain) " "))
-   "csrf_additional_headers = X-Forwarded-Host\n"
-   "cookie_samesite = lax\n"
-   "cookie_secure = true\n"
-   "strict_transport_security = true\n"
-   "x_content_type_options = true\n"
-   "hide_version = true\n"
-   "disable_gravatar = true\n"))
+  "Return /etc/grafana/grafana.ini.
+
+Every section the stack sets is a `section' of `setting's; the ones left at
+their defaults are not written, because Grafana's own default is what they
+are.  `[database]' is the exception and names its backend: this host has no
+database server, Grafana's store is a SQLite file in the data directory the
+plan stages, and sqlite3 is Grafana's own default - the rendered value is
+here so that a change to that default cannot move the store somewhere else
+without the plan saying so."
+  (ini-text
+   (section "server"
+            (setting "http_addr" "127.0.0.1")
+            (setting "http_port" (monitoring-port 'grafana))
+            (setting "domain" domain)
+            (setting "root_url" (format #f "https://~a/" domain))
+            (setting "enforce_domain" "true"))
+   (section "paths"
+            (setting "data" "/var/lib/grafana")
+            (setting "logs" "/var/log/grafana")
+            (setting "plugins" "/var/lib/grafana/plugins")
+            (setting "provisioning" provisioning))
+   (section "database"
+            (setting "type" "sqlite3")
+            (setting "path" grafana-database-path))
+   (section "dashboards"
+            (setting "default_home_dashboard_path"
+                     (format #f "~a/host-cpu-memory.json" dashboards)))
+   (section "unified_alerting"
+            (setting "enabled" "true"))
+   (section "auth.anonymous"
+            (setting "enabled" "false"))
+   (section "users"
+            (setting "allow_sign_up" "false")
+            (setting "allow_org_create" "false"))
+   (section "snapshots"
+            (setting "external_enabled" "false"))
+   ;; Grafana sends mail only through the contact point that names an SMTP
+   ;; host; the credentials arrive in the environment, not in this file.
+   (section "smtp"
+            (setting "enabled" "false")
+            (setting "host" "")
+            (setting "user" "")
+            (setting "password" "")
+            (setting "from_address" "grafana@heks-vps.invalid")
+            (setting "from_name" "heks-vps")
+            (setting "startTLS_policy" "OpportunisticStartTLS"))
+   (section "log"
+            (setting "mode" "console")
+            (setting "level" "info"))
+   (section "analytics"
+            (setting "reporting_enabled" "false")
+            (setting "check_for_updates" "false"))
+   (section "security"
+            (setting "csrf_trusted_origins"
+                     (string-join (set:domains-for domain) " "))
+            (setting "csrf_additional_headers" "X-Forwarded-Host")
+            (setting "cookie_samesite" "lax")
+            (setting "cookie_secure" "true")
+            (setting "strict_transport_security" "true")
+            (setting "x_content_type_options" "true")
+            (setting "hide_version" "true")
+            (setting "disable_gravatar" "true"))))
 
 (define (grafana-provider-text)
   (format #f "apiVersion: 1\nproviders:\n  - name: heks-vps\n    orgId: 1\n    folder: heks-vps\n    type: file\n    disableDeletion: true\n    updateIntervalSeconds: 30\n    allowUiUpdates: false\n    options:\n      path: ~a\n"
@@ -563,16 +580,20 @@ place for the config, the containers and nginx."
          (cons 'alloy-otlp-http (monitoring-port 'alloy-otlp-http)))))
 
 (define (monitoring-logrotate-text)
-  "/var/log/heks-vps/*.log /var/log/grafana/*.log {
-  size 20M
-  rotate 7
-  compress
-  delaycompress
-  missingok
-  notifempty
-  copytruncate
-}
-")
+  "Return the logrotate file the monitoring stack's own logs rotate by.
+
+`copytruncate' and not a signal: Grafana and the services beside it hold
+their log files open, so the rotation copies and empties rather than asking a
+process that is not nginx's to reopen a file."
+  (block-text
+   (block "/var/log/heks-vps/*.log /var/log/grafana/*.log"
+          (directive "size" "20M")
+          (directive "rotate" "7")
+          (directive "compress")
+          (directive "delaycompress")
+          (directive "missingok")
+          (directive "notifempty")
+          (directive "copytruncate"))))
 
 ;;; ====== Container specifications ======
 
