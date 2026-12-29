@@ -4,6 +4,9 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.34.2 — 2026-12-29
+- *The last CI assertion names the account the test runs as.*  The migration test asserted `USER=joe` after being handed `#:user (stub-account)`, so CI passed every argv check and failed the one that names the account.  It formats the account it runs as now, and the build is green.
+
 * v3.34.1 — 2026-12-29
 - *The tests run as the account the machine has, and CI is green again.*  The build has been red since v3.30.1 on five assertions of "A Daemon Is Migrated Before It Is Restarted": ~restart-app-daemons~ was handed ~#:user "joe"~, and ~podman-as-user~ looks its account up with ~getpwnam~ - on a GitHub runner there is no ~joe~, so it answered ~#f~, no argv was built and the job exited 1.  The stubs under test are ~chpst~ and ~podman~, not the account, so the tests name the account they run as.
   - ~podman-user-dirs~ called ~mkdir-p /run/user/<uid>~ unguarded, while it already caught the ~chown~ and ~chmod~ that follow: a caller that cannot create the directory - a test as an ordinary account - now gets the reason on stderr and a ~#f~, not an exception before the run script has said what Podman was asked for.
