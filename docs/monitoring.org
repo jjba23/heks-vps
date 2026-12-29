@@ -128,7 +128,7 @@ is given the window its own way:
 | Loki | 168 hours | ~limits_config.retention_period~, enforced by the compactor (~retention_enabled~, ~delete_request_store: filesystem~) |
 | Tempo | 72 hours of trace blocks | ~compactor.block_retention~ |
 | Alloy | keeps no data of its own | it is the collector: its ~/var/lib/alloy~ holds positions and the remote-write WAL, and the windows above govern what it sends |
-| Grafana | ~/var/lib/grafana/grafana.db~ | annotations and alert state; dashboards and datasources are provisioned from ~/etc~, not stored |
+| Grafana | ~/var/lib/grafana/grafana.db~ | annotations and alert state; dashboards and datasources are provisioned from ~/etc~, not stored.  The rendered ~grafana.ini~ names the backend (~[database] type = sqlite3~, ~path~) rather than inheriting Grafana's default, since there is no database server to point it at |
 
 Retention works by deleting, so the ~monitoring-offload~ job
 (~/etc/heks-vps/jobs/monitoring-offload.scm~, daily at 03:40 as root, gated on

@@ -51,6 +51,7 @@
             loki-conf-text
             tempo-conf-text
             alloy-conf-text
+            grafana-database-path
             grafana-ini-text
             grafana-provider-text
             grafana-datasources-text
@@ -395,6 +396,10 @@ fills the admin account's Podman storage for both."
 
 ;;; ====== Grafana ======
 
+;; Grafana's store: a SQLite file in the data directory the plan stages for
+;; the admin account.  There is no database server on this host to point at.
+(define grafana-database-path "/var/lib/grafana/grafana.db")
+
 (define* (grafana-ini-text #:key
                            (provisioning "/etc/heks-vps/grafana/provisioning")
                            (dashboards "/etc/heks-vps/grafana/dashboards/json")
@@ -410,6 +415,13 @@ fills the admin account's Podman storage for both."
    "logs = /var/log/grafana\n"
    "plugins = /var/lib/grafana/plugins\n"
    (format #f "provisioning = ~a\n" provisioning)
+   ;; This host has no database server: Grafana's store is a SQLite file in
+   ;; its data directory.  sqlite3 is Grafana's own default, and the rendered
+   ;; value is here so that a change to that default cannot move the store
+   ;; somewhere else without the plan saying so.
+   "[database]\n"
+   "type = sqlite3\n"
+   (format #f "path = ~a\n" grafana-database-path)
    "[dashboards]\n"
    (format #f "default_home_dashboard_path = ~a/host-cpu-memory.json\n"
            dashboards)

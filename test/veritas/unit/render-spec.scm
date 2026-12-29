@@ -2525,7 +2525,17 @@
       (assert-true
        (contains? (grafana-ini-text)
                   "default_home_dashboard_path = /etc/heks-vps/grafana/dashboards/json/host-cpu-memory.json")
-       #:name "and its home dashboard points at the rendered dashboards directory"))
+       #:name "and its home dashboard points at the rendered dashboards directory")
+      (let ((ini (grafana-ini-text)))
+        (assert-true (contains? ini "[database]")
+          #:name "Grafana's store names its backend instead of inheriting a default")
+        (assert-true (contains? ini "type = sqlite3")
+          #:name "which is SQLite: this host runs no database server")
+        (assert-true (contains? ini "path = /var/lib/grafana/grafana.db")
+          #:name "and the file is in the data directory the plan stages")
+        (assert-equal #:expect #f
+          #:got (contains? ini "postgres")
+          #:name "with no PostgreSQL anywhere in it")))
     (test "The Disk Guard Reclaims When / Is Over Its Threshold"
       (let* ((entries (maintenance-entries))
              (cron (entry-content
