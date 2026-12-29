@@ -726,7 +726,8 @@ BODY is extra shell text run after the argv is recorded."
                #:name "applying the migrations of the image about to run")
               (assert-true (contains? calls "env -i")
                 #:name "with a clean environment, not root's")
-              (assert-true (contains? calls "USER=joe")
+              (assert-true (contains? calls
+                                      (format #f "USER=~a" (stub-account)))
                 #:name "whose USER is the account Podman runs as, not root")
               (let ((migrate-at (string-contains calls "podman run"))
                     (restart-at (string-contains calls
