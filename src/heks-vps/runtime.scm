@@ -45,6 +45,8 @@
   #:export (wait->exit
             run-capture
             podman-run-options
+            container-home-directory
+            container-home-args
             checkout-ownership-problem
             with-quiet-stderr
             with-quiet-stdout
@@ -467,6 +469,31 @@ directory, with the same origin, that a clone would have left."
 
 ;;; ====== runit service runners ======
 
+(define (container-home-directory state-directory)
+  "Return the directory a container started from STATE-DIRECTORY calls HOME.
+
+The container shares the host's `/etc/passwd' - so a `getpwuid' on its own uid
+answers the account it runs as instead of #f - and Podman takes HOME from that
+entry, or, when the image has no such directory, sets it to `/tmp'.  A tmpfs
+mode 1777 is owned by root, and Nix refuses a HOME it does not own and falls
+back to the passwd one anyway: `nix develop' in a byggsteg job on symbanta
+failed in the fetcher with
+
+    warning: $HOME ('/tmp') is not owned by you, falling back to the one
+             defined in the 'passwd' file ('/home/joe')
+    error: creating directory \"/home/joe/.cache/nix/fetcher-locks\":
+           Permission denied
+
+- the image has no `/home/joe', so nothing could be created there.  This
+directory is the container's own: it is created and owned by the account the
+container runs as, and the state directory it sits in is mounted at the same
+path inside the container."
+  (string-append state-directory "/home"))
+
+(define (container-home-args state-directory)
+  "Return the Podman arguments that make `container-home-directory' the HOME."
+  (list "--env" (format #f "HOME=~a" (container-home-directory state-directory))))
+
 (define (env-list assignments)
   "Convert a list of KEY=VALUE strings or (KEY . VALUE) pairs to pairs."
   (map (lambda (entry)
@@ -823,7 +850,10 @@ times."
                (runtime-dir (format #f "/run/user/~a" uid))
                (socket-dir (string-append runtime-dir "/podman"))
                (socket (string-append socket-dir "/podman.sock"))
-               (home-dir (string-append state-directory "/home"))
+               ;; The container's own home: created here, owned by USER, and
+               ;; mounted at the same path inside the container with the rest
+               ;; of the state directory.  See `container-home-args'.
+               (home-dir (container-home-directory state-directory))
                (container-name (format #f "heks-vps-~a" name))
                (image-present?
                 (lambda ()
@@ -872,6 +902,10 @@ times."
                         ;; socket whose account this container's user is.
                         (list "--env" (format #f "DOCKER_HOST=unix://~a" socket)
                               "--env" (format #f "CONTAINER_HOST=unix://~a" socket))
+                        ;; HOME inside the container: Podman would leave it at
+                        ;; the host /etc/passwd's home (which the image does not
+                        ;; have) or at /tmp, and nix wants a HOME it owns.
+                        (container-home-args state-directory)
                         (append-map
                          (lambda (entry)
                            (list "--env"

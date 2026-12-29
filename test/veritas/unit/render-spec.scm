@@ -1504,6 +1504,26 @@
         (assert-equal #:expect #f
           #:got (if (member "--user" options) #t #f)
           #:name "An application container has no --user: keep-id is its account")))
+    (test "A Container Gets a Home It Owns"
+      ;; Podman leaves HOME at the host /etc/passwd entry's directory - which
+      ;; the image does not have - or at /tmp, which is a tmpfs owned by root.
+      ;; Nix refuses a HOME it does not own and falls back to the passwd one
+      ;; anyway: `nix develop' in a byggsteg job on symbanta died in the
+      ;; fetcher with `creating directory "/home/joe/.cache/nix/fetcher-locks":
+      ;; Permission denied'.  The state directory's `home' is the container's
+      ;; own, created and owned by the account it runs as.
+      (assert-equal #:expect "/var/lib/heks-vps/containers/byggsteg/home"
+        #:got (rt:container-home-directory "/var/lib/heks-vps/containers/byggsteg")
+        #:name "The container's home sits in its state directory")
+      (assert-equal #:expect '("--env" "HOME=/var/lib/heks-vps/containers/byggsteg/home")
+        #:got (rt:container-home-args "/var/lib/heks-vps/containers/byggsteg")
+        #:name "and is what the container is started with")
+      (let ((script (read-entry "/etc/sv/byggsteg-daemon/run" (services-entries))))
+        (assert-true (contains? script
+                                "#:state-directory \"/var/lib/heks-vps/containers/byggsteg\"")
+          #:name "byggsteg's run script names the state directory that home is in")
+        (assert-true (contains? script "#:privileged? #t")
+          #:name "and it is still the privileged container its builds need")))
     (test "The Nix Socket Is Reachable Where a Store Nix Looks For It"
       ;; Void's nix-daemon binds /var/nix/daemon-socket/socket; a nix from a
       ;; store profile (`nix profile install nixpkgs#nix', the one that runs

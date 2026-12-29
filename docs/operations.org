@@ -571,6 +571,27 @@ second at the first (~stores-entries~), which is what lets a container's nix
 talk to the host's daemon.  Guix travels as it is installed by ~enable-guix?~ -
 ~/gnu/store~, ~/var/guix~ and the launcher ~/usr/local/bin/guix~.
 
+*A container's HOME is its own.*  ~run-app-daemon-container~ mounts the host's
+~/etc/passwd~ (so a ~getpwuid~ on the container's uid answers the account it
+runs as), and Podman then takes ~HOME~ from that entry - ~/home/joe~, which
+the Alpine image does not have - or leaves it at ~/tmp~, a tmpfs owned by
+root.  Nix refuses a ~HOME~ it does not own and falls back to the passwd one
+anyway, so ~nix develop~ in symbanta's byggsteg job died in the fetcher:
+
+#+begin_src text
+warning: $HOME ('/tmp') is not owned by you, falling back to the one
+         defined in the 'passwd' file ('/home/joe')
+error: creating directory "/home/joe/.cache/nix/fetcher-locks": Permission denied
+#+end_src
+
+~container-home-directory~ and ~container-home-args~ in ~(heks-vps runtime)~
+give the container the ~home~ of its own state directory
+(~/var/lib/heks-vps/containers/byggsteg/home~) as ~HOME~: the runtime creates
+it, the container's account owns it, and the state directory it sits in is
+mounted at the same path inside the container.  ~nix develop~,
+~guix time-machine~ and anything else that wants a writable ~$HOME~ then have
+one, and it survives a replaced container.
+
 The same list carries the *web root* (~/srv/http~), because a job's last step
 is usually the deploy: jointhefreeworld's ~maak deploy~ ends in ~cp -r public/*
 /srv/http/jointhefreeworld.org/~ - a job that built for twelve minutes and met
