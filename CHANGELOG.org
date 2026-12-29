@@ -4,6 +4,10 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.32.0 — 2026-12-29
+- *Grafana's SQLite store is named in the rendered ~grafana.ini~.*  The monitoring stack keeps its own state in a SQLite file (~/var/lib/grafana/grafana.db~) - every service in it writes to a filesystem directory, and there is no database server on the host - but the rendered configuration left the backend to Grafana's own default: a sentence in the docs was the only place that said so.  ~grafana-ini-text~ now writes ~[database]~, ~type = sqlite3~ and the path, taken from the newly exported ~grafana-database-path~, so a change to Grafana's default cannot move the store without the plan showing it.  tests: the rendered ini carries the section, the type, the path, and no PostgreSQL in it.  docs: the retention table of ~docs/monitoring.org~.
+- *~maak backup-fetch~'s usage line names ~symbanta~.*  The example still read ~maak backup-fetch wikimusic postgres~, naming the backup project that left with PostgreSQL in v3.31.0.
+
 * v3.31.0 — 2026-12-28
 - *symbanta runs on SQLite and PostgreSQL leaves the host.*  symbanta moved to SQLite in its 0.9.0 release, so the API container is pointed at a SQLite file and the database server the tree used to render, run and back up is gone.
   - ~(heks-vps core)~: symbanta's container gets ~SPRING_DATASOURCE_URL=jdbc:sqlite:/app/data/symbanta.db?journal_mode=WAL&busy_timeout=10000&foreign_keys=true~ and mounts ~/etc/symbanta~ at ~/app/data~ (~app-container-state-mounts~).  It migrates itself on boot via Flyway, so it still has no separate migration step.
