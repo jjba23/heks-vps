@@ -1,0 +1,161 @@
+#+TITLE: How heks-vps is built
+#+OPTIONS: toc:nil num:nil
+
+heks-vps is one Guile program with three halves: *renderers* that turn
+~config.scm~ into files, a *plan* that holds those files and the commands that
+go with them, and an *installer* that either writes the plan under a directory
+or applies it to the host.  Nothing renders by writing to ~/~, and nothing
+applies by guessing: what ~apply~ writes is exactly what ~stage~ wrote, and
+what ~stage~ wrote is what the tests read.
+
+* From settings to a host
+
+#+begin_src text
+config.scm  ->  settings (SRFI-39 parameters)
+            ->  renderers: every module returns plan entries
+            ->  plan: files, directories, symlinks, absent paths, commands
+            ->  stage --root DIR   (writes under DIR, touches nothing)
+                apply              (writes under /, then runs the commands)
+#+end_src
+
+A plan entry is one of five kinds:
+
+| Kind | What it does |
+|------+--------------|
+| ~file~ | write the content, atomically, with its mode and owner |
+| ~directory~ | create it, set mode and owner (also on a re-stage) |
+| ~symlink~ | point it at a target, replacing a different link |
+| ~absent~ | remove a path the plan no longer renders |
+| ~command~ | run an argv list, with ~fatal?~ and ~restage?~ flags |
+
+A command marked ~restage?~ is followed by one more pass of the files, because
+~xbps-install~ unpacks a package's own ~/etc/sv/<name>/run~ over the one the
+plan rendered there.
+
+* Configuration files are data
+
+A rendered configuration is a tree of nodes, not a list of lines.  Every node
+comes from ~(heks-vps config)~, and the emitter owns the punctuation and the
+indentation:
+
+#+begin_src scheme
+(block "server"
+       (directive "listen" "443 ssl")
+       (directive "server_name" "example.org")
+       (block "location /" (directive "deny" "all")))
+#+end_src
+
+printed by ~nginx-text~ as
+
+#+begin_src text
+server {
+  listen 443 ssl;
+  server_name example.org;
+  location / {
+    deny all;
+  }
+}
+#+end_src
+
+~nodes~ splices the lists and drops the ~#f~ a conditional produces, so a
+setting that depends on a flag is one node and not an ~if~ around a list:
+
+#+begin_src scheme
+(nodes (directive "gzip" "on")
+       (if with-cors? (directive "add_header" "Access-Control-Allow-Origin" "*") #f))
+#+end_src
+
+Three emitters print the grammars this host writes:
+
+| Emitter | Grammar | Used for |
+|---------+---------+----------|
+| ~nginx-text~ | ~name args;~ and ~header { ... }~, two spaces a level | ~/etc/nginx/nginx.conf~ |
+| ~block-text~ | the same without the terminator | logrotate, ~/etc/mpd.conf~ |
+| ~ini-text~ | ~[section]~ and ~key = value~ | ~grafana.ini~, sysctl, Podman's ~*.conf~, ~nix.conf~ |
+
+Because indentation is computed from the nesting, a block can no longer drift
+to the wrong column - which is what the hand-built string lists used to do.
+
+* Every rendered script is Guile
+
+Nothing this tree installs is a shell script.  A run script, a cron job, a
+hook and an ISO helper are all Guile programs with the same shebang
+(~#!/usr/bin/env -S guile --no-auto-compile -L /etc/heks-vps/lib -C /etc/heks-vps/lib -s~)
+that import the installed runtime modules and call them:
+
+#+begin_src scheme
+(use-modules (heks-vps runtime))
+(exit (run-supervised-service #:log-file "/var/log/heks-vps/example.log"
+                              #:argv (list "/usr/bin/example" "--flag")))
+#+end_src
+
+Host commands are argv lists, never shell strings, so a port, a path or a
+password never has to be quoted twice.  The runtime modules live under
+~/etc/heks-vps/lib/heks-vps/~ and are staged by the same plan as the jobs that
+use them.
+
+* The modules
+
+| Module         | Responsibility |
+|----------------+----------------|
+| ~settings.scm~ | SRFI-39 parameters for host, paths, domains, users and feature switches. |
+| ~plan.scm~     | Plan entry types, staging under a root, applying and running commands. |
+| ~prelude.scm~  | Shared text, path, Guile-script and atomic-write helpers. |
+| ~config.scm~   | Configuration files as data: node constructors (~directive~, ~block~, ~setting~, ~section~) and the emitters (~nginx-text~, ~block-text~, ~ini-text~) that own the punctuation and the indentation. |
+| ~core.scm~     | Installed shared helpers: file operations, host file text and paths, application daemon data, service paths and maintenance defaults. |
+| ~runtime.scm~  | Installed runtime for runit scripts, jobs, services and host actions; re-exports the shared file helpers. |
+| ~maintenance-runtime.scm~ | Installed runtime for disk reports and maintenance jobs, built on ~core.scm~ and ~runtime.scm~. |
+| ~host.scm~     | Host plan entries and configure-host job; text and paths come from ~core.scm~. |
+| ~apps.scm~     | Wolk application repository list and checkout clone job. |
+| ~provision.scm~ | Live ISO unattended disk install, bootstrap and bootloader setup. |
+| ~iso.scm~      | ISO include-tree renderer and ~void-mklive~ build command. |
+| ~grub.scm~     | The boot theme (theme.txt, the matrix picture and ~/etc/default/grub~) the medium and the machine it installs draw. |
+| ~nginx.scm~    | The nginx configuration as a tree of ~(heks-vps config)~ nodes - servers, upstreams, locations - plus static roots and certificates. |
+| ~certbot.scm~  | Certificate list, initial request and activation jobs, renewal hook and cron entry. |
+| ~firewall.scm~ | iptables v4/v6 rules and sysctl hardening. |
+| ~packages.scm~ | Void package lists (server, console and development tools) and the collection tool specs read from ~packaging/void~. |
+| ~stores.scm~   | Nix and Guix: ~/etc/nix/nix.conf~, the ~guix-daemon~ run script, the Guix installer job and ~GUIX_LOCPATH~. |
+| ~secrets.scm~  | Radio secret bootstrap, registry ~auth.json~ derivation and ~secrets-apply~. |
+| ~radio.scm~    | MPD/Icecast configuration, stream definitions, health and scan scripts. |
+| ~gfs.scm~      | Backup retention planning and Storage Box upload logic. |
+| ~jobs.scm~     | Backup, prune, upload, restart and auto-upgrade scripts/cron. |
+| ~maintenance.scm~ | Disk report and maintenance scripts/cron. |
+| ~containers.scm~ | Rootless Podman configuration, API services and secrets cron. |
+| ~monitoring.scm~ | Monitoring stack: port/image tables, Guile-rendered Prometheus/Loki/Tempo/Alloy/Grafana configuration, container run scripts and plan entries. |
+| ~security.scm~ | Security audit runner and Prometheus textfile output. |
+| ~cve.scm~      | JSON reader, XBPS package parsing and KEV matching. |
+| ~services.scm~ | Application and service run scripts, SSH drop-in and enable links. |
+| ~install.scm~  | Top-level install plan, accounts/bootstrap scripts and apply commands. |
+| ~cli.scm~      | Command line interface and config loading. |
+
+* The repository
+
+| Path | What it holds |
+|------+---------------|
+| ~config.scm~ | This host: domains, users, sites, backups, switches. |
+| ~bin/heks-vps~ | The launcher: ~render~, ~stage~, ~apply~, ~iso~, ~certbot~, ~secrets~, ~audit~, ~upgrade~. |
+| ~src/heks-vps/~ | The modules above. |
+| ~test/veritas/unit/~ | The Veritas suites: ~render-spec~, ~install-spec~, ~root-paths-spec~, ~provision-spec~, ~cve-security-spec~. |
+| ~docs/~ | The documentation, and ~docs/img/~ with the README's demo GIF and the script that draws it. |
+| ~packaging/void/<name>/template~ | The xbps-src recipe of each of the collection's tools - ~maak~, ~sift~, ~mutastructura~ and ~bewaking~.  It names the release (~version~, ~distfiles~, ~checksum~), which is what ~apply~ installs and what ~xbps-src pkg~ builds. |
+| ~resources/grub/~ | The boot theme's picture. |
+| ~channels.scm~, ~manifest.scm~ | The Guile, Veritas and tools the gate runs in. |
+| ~maak.scm~ | The task manifest: ~test~, ~check~, ~render~, ~stage~, ~iso-build~, ~release~. |
+| ~CHANGELOG.org~ | Every release, with the reasoning behind it. |
+
+* The checkout and the upgrades
+
+~heks-vps~ runs from a git checkout - ~/etc/byggsteg/job-clone/heks-vps/trunk~
+by default - through the wrapper ~/usr/local/bin/heks-vps~.
+
+An install from the ISO leaves a copy with no git history.  The first
+~heks-vps upgrade~ adopts it: it initialises the repository, finds the commit
+the copy was made from (recorded in ~/heks-vps/commit~ and copied to
+~/etc/heks-vps/iso-commit~, or failing that a commit whose tree is what is on
+disk) and fast-forwards from there.  A tree that matches no commit, and a
+checkout with local changes, are refused with the reason instead of being
+replaced.
+
+Two things ask for a newer tree: ~sudo heks-vps upgrade~ (what ~main~ says,
+then ~apply~) and the quarter-hourly ~auto-upgrade~ cron job (the newest
+~vX.Y.Z~ release tag).  See [[file:operations.org][operations]].

@@ -1,0 +1,143 @@
+#+TITLE: Development and contributing
+#+OPTIONS: toc:nil num:nil
+
+Thank you for looking.  heks-vps is a small, readable tree written in Guile
+Scheme with the standard library only: if something here is confusing, that is
+a bug and a patch against this page is as welcome as a patch against the code.
+
+* Getting a checkout
+
+#+begin_src sh
+git clone https://github.com/jjba23/heks-vps.git
+cd heks-vps
+./bin/heks-vps version          # heks-vps X.Y.Z
+./bin/heks-vps render | head    # what the plan would write
+#+end_src
+
+~render~ and ~stage~ need no privileges and no secrets (they print
+~REPLACE-ME-*~ placeholders for the radio passwords, or take them from
+~HEKS_VPS_SECRETS~).  Only ~apply~ needs root.
+
+* The tasks
+
+The repository ships a [[file:../maak.scm][maak.scm]] task manifest for the Guile
+task runner:
+
+#+begin_src sh
+maak                     # list all tasks
+maak test                # run the Veritas unit suites
+maak check               # tests, module loads/parse, render/ISO smoke checks, version check
+maak render              # list the install plan (placeholders if no secrets)
+maak stage               # stage under /tmp/heks-vps-stage with fixture secrets
+maak iso-render          # render the ISO include tree
+sudo maak iso-build      # dist/heks-vps-<version>.iso; disk, after-action and keys from config.scm
+maak secrets bootstrap   # generate the radio passwords
+maak audit               # run the CVE/security audit
+maak demo-gif            # redraw docs/img/demo.gif
+maak version-check       # check prelude.scm and CHANGELOG.org agree
+maak release 3.0.0 "notes"  # tests, commit, tag, push and GitHub release
+#+end_src
+
+* The pinned shell
+
+The gate runs in the shell this repository pins - [[file:../channels.scm][channels.scm]]
+and [[file:../manifest.scm][manifest.scm]] - through ~guix time-machine~, so
+what proves a change is the Guile, the Veritas and the libraries the pin
+names, not whatever the machine that runs the gate happens to have:
+
+#+begin_src sh
+maak test     # the five suites, one Guile process each
+maak check    # suites, module loads, parse, both renders, version check
+#+end_src
+
+The same suite by hand, in the same shell:
+
+#+begin_src sh
+guix time-machine --channels=channels.scm -- shell -m manifest.scm -- \
+  guile --no-auto-compile -L src -L test \
+  -c "((@ (veritas unit render-spec) spec))"
+#+end_src
+
+What the suites cover, and what they deliberately do not, is in
+[[file:testing.org][testing]].
+
+* Continuous integration
+
+GitHub Actions runs the same tests, module loads, monitoring asset checks and
+staged-tree checks on pushes to ~main~, tags and pull requests; see
+[[file:../.github/workflows/ci.yml][.github/workflows/ci.yml]] and
+[[file:testing.org][testing]].  CI also refuses a shell script, a Minecraft
+port and a staged ~.scm~ file that does not parse in the generated tree.
+
+* Releasing
+
+Releases are tagged ~vX.Y.Z~ and recorded in [[file:../CHANGELOG.org][CHANGELOG.org]].
+One task does the whole thing - the gate, the version bump in
+~src/heks-vps/prelude.scm~, the CHANGELOG entry, the commit, the tag, the push
+and the GitHub release:
+
+#+begin_src sh
+maak release 3.33.0 "one sentence, or a path to a notes file"
+#+end_src
+
+The entry it writes is the release's own notes: a paragraph saying *why* the
+change exists and a bullet for each part of it.  The ISO is not built by CI:
+~void-mklive~ needs root and a root-capable Void build host.
+
+* Redrawing the README's demo GIF
+
+[[file:img/demo.gif][docs/img/demo.gif]] is drawn by
+[[file:img/make-demo.scm][docs/img/make-demo.scm]], a Guile script whose
+session is data - a list of the command and the lines it printed:
+
+#+begin_src sh
+maak demo-gif                              # rewrites docs/img/demo.gif
+maak demo-gif -- --out /tmp/demo.gif       # somewhere else
+#+end_src
+
+It needs ~magick~ (ImageMagick 7) and ~gifsicle~ on ~PATH~ and a monospace font
+on disk (JuliaMono or DejaVu Sans Mono).  The commands in it are real: the
+script types them and prints what this checkout answered, so after a change to
+the plan or to ~config.scm~ the picture is redrawn rather than edited.
+
+* Contributing
+
+** Reporting a bug
+
+Open an issue at [[https://github.com/jjba23/heks-vps/issues][github.com/jjba23/heks-vps/issues]]
+with what you ran, what you expected and what happened.  For anything the plan
+renders, the most useful line is often:
+
+#+begin_src sh
+./bin/heks-vps render | grep <the file or the path>
+./bin/heks-vps render /etc/nginx/nginx.conf
+#+end_src
+
+On a live host, ~sudo heks-vps audit~ and ~sv status /var/service/*~ answer
+most of the first questions.
+
+** Sending a patch
+
+- Fork, branch, commit.  The history is written as ~feat:~, ~fix:~,
+  ~refactor:~, ~docs:~ and ~chore: Release vX.Y.Z~.
+- Run ~maak check~.  A change to a rendered file should come with the
+  assertion that reads it back; the suites are in ~test/veritas/unit/~.
+- Say why in the commit: the entries in [[file:../CHANGELOG.org][CHANGELOG.org]] are
+  written the same way, and a future reader is who they are for.
+- Shell scripts do not belong in this tree: host commands are argv lists
+  passed to ~(heks-vps runtime)~, and every rendered script is Guile.
+- Configuration text is a tree of ~(heks-vps config)~ nodes, not a string of
+  lines - see [[file:architecture.org][architecture]].
+
+** Where to start
+
+The smallest useful first contributions are a documentation fix in ~docs/~, an
+assertion for something the suites do not pin yet, or a setting in
+[[file:configuration.org][configuration]] that deserves a clearer sentence.
+Larger work has a home too: the roadmap in
+[[file:non-goals.org][non-goals]] says what this host deliberately does not
+do, and anything that is not on that list is open for discussion.
+
+* License
+
+MIT.  See [[file:../LICENSE][LICENSE]].

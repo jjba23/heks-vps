@@ -49,8 +49,8 @@ jobs:
 
       - name: Load every module
         run: |
-          for module in settings core prelude plan nginx certbot firewall packages \
-                        secrets gfs radio jobs maintenance containers cve \
+          for module in settings core prelude plan config nginx certbot firewall \
+                        packages secrets gfs radio jobs maintenance containers cve \
                         security monitoring services stores install host apps \
                         runtime maintenance-runtime provision iso cli; do
             echo "Loading (heks-vps $module)"
@@ -59,7 +59,7 @@ jobs:
 
       - name: Parse repository Scheme files
         run: |
-          for file in config.scm maak.scm bin/heks-vps; do
+          for file in config.scm maak.scm bin/heks-vps docs/img/make-demo.scm; do
             echo "Parsing $file"
             guile --no-auto-compile -c \
               "(call-with-input-file \"$file\" (lambda (p) (let r () (let ((x (read p))) (unless (eof-object? x) (r))))))"

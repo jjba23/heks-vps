@@ -1,0 +1,198 @@
+#+TITLE: What heks-vps configures
+#+OPTIONS: toc:nil num:nil
+
+Everything on this page is delivered by one ~apply~: the files are rendered,
+written under ~/~ with their owners and modes, the commands are run in order,
+and the run scripts, cron jobs and hooks that keep the host that way are Guile
+Scheme calling the installed runtime under ~/etc/heks-vps/lib/heks-vps/~.
+
+| Command line | Where the job is scheduled |
+|--------------+----------------------------|
+| ~heks-vps render~ | prints every file, directory, symlink and command of the plan |
+| ~heks-vps stage --root DIR~ | writes the same plan under a directory and touches nothing |
+| ~heks-vps apply~ | writes the plan to ~/~ and runs its commands, as root |
+
+The short version of this page is in the [[file:../README.org][README]]; the
+sections below are the detail.
+
+* The web server
+
+** nginx
+
+~/etc/nginx/nginx.conf~ with HTTP/2, HTTP/3/QUIC, TLS, gzip, the security
+headers, per-IP rate and connection limits, every configured vhost, the radio
+proxy and the monitoring upstreams.  An HTTP-only bootstrap configuration
+serves ACME challenges until every certificate exists.  The static roots are
+created.
+
+The configuration is a tree of ~(heks-vps config)~ nodes and the indentation
+is the emitter's, not the caller's - see
+[[file:architecture.org][architecture]].
+
+** Certbot
+
+An automatic initial request on ~apply~, ~heks-vps certbot status~, ~request~
+and ~renew~, staging and dry-run support, ~/etc/cron.d/heks-vps-certbot~, a
+directory deploy hook that activates the full TLS configuration once the
+certificates are there, and the initial certificate list derived from
+~nginx-sites~.
+
+** Firewall
+
+~/etc/iptables/iptables.rules~ and ~ip6tables.rules~; the open ports are SSH
+2323, HTTP 80, HTTPS 443 tcp/udp, MPD 6600 and Icecast 6690.  sysctl
+hardening in ~/etc/sysctl.d/99-heks-vps.conf~.
+
+** SSH
+
+~/etc/ssh/sshd_config.d/heks-vps.conf~ on port 2323 with password login and
+X11 forwarding disabled, and a helper job that adds the include line to
+~/etc/ssh/sshd_config~.
+
+* The applications
+
+** Containerized daemons
+
+Byggsteg, WikiMusic, Lucidplan, Torikomi, PingWing, Symbanta (API and
+dashboard) and GGG run in rootless Podman containers
+(~localhost/heks-vps-<project>:latest~, pulled from their GitHub Packages
+releases by ~pull-app-images.scm~), with their state in ~/etc/<project>~.
+
+There is no database server: the API services keep their SQLite file under
+~/etc/<project>~, symbanta's at ~/etc/symbanta/symbanta.db~.
+
+** Containers
+
+~/etc/containers/*~, ~/etc/subuid~ and ~/etc/subgid~ rendered from
+~podman-subuid-base~ and ~podman-subuid-count~, a state directory per
+containerized application (~/etc/byggsteg~, ~/etc/wikimusic~,
+~/etc/lucidplan~, ~/etc/torikomi~, ~/etc/pingwing~, ~/etc/symbanta~,
+~/etc/ggg~) for its ~env.scm~, SQLite database or sunk files, the images
+pulled from GitHub Packages (~ghcr.io/jjba23/<project>:latest~), the rootless
+Podman setup and ~/etc/sv/podman-api-{joe,byggsteg-runner}~.
+
+* The radio
+
+~/etc/mpd.conf~, ~/etc/icecast.xml~, two streams (~radio.opus~ and
+~radio-low.opus~; there is no MP3 - see [[file:operations.org][operations]]),
+a health and metrics script and a nightly scan job.
+
+* Monitoring
+
+Prometheus, Loki, Grafana, Tempo and Alloy in rootless Podman containers, the
+upstream images pulled by ~pull-app-images.scm~, the data under
+~/var/lib/{prometheus,loki,grafana,tempo,alloy}~, ~node_exporter~ on 9100,
+and the alert rules and dashboards provisioned from
+~/etc/heks-vps/grafana/~.  The configuration under ~/etc/heks-vps/monitoring/*~
+and ~/etc/heks-vps/grafana/*~ is rendered in Guile; the stack's ports, images,
+retention and alerts are in [[file:monitoring.org][monitoring]].
+
+* Backups and disk
+
+** Backups
+
+Encrypted per-project archives (each SQLite database captured with
+~sqlite3 .backup~, beside the deployment's ~env.scm~), uploaded to the Storage
+Box, kept by local and remote GFS retention, verified, and uploaded on an
+hourly cron.
+
+** Maintenance
+
+~/etc/cron.d/heks-vps-maintenance~ with the disk report, XBPS cleanup, the
+optional Nix and Guix garbage collections, Podman prune, cache, tmp and log
+cleanup, the build-clone prune, symbanta's event retention, ~fstrim~ and the
+backup verification.  The disk guard runs hourly and only acts when ~/~ is
+over its threshold.  See [[file:operations.org][operations]].
+
+** Disk space
+
+Seven days and 2GB of metrics (~prometheus-retention~,
+~prometheus-retention-size~), ~enable-dev-toolchain?~ to drop about 1.5 GiB of
+compilers, a nightly Nix and Guix collection that keeps no generation but the
+current one, the hourly disk guard that reclaims when ~/~ is over its
+threshold, weekly ~fstrim~ and compressed rotated logs.
+
+* The host
+
+** Accounts
+
+~/etc/heks-vps/jobs/create-accounts.scm~ creates ~joe~, ~byggsteg-runner~,
+~backer-upper~ and the service accounts, the groups, and the directory
+ownership.
+
+** Packages
+
+~xbps-install -S --yes~ for the Void package list: the server, nginx, certbot,
+the radio, SQLite, Podman, the monitoring dependencies, logging, crypto, the
+console tools (~bat~, ~btop~, ~direnv~, ~fd~, ~fzf~, ~less~, ~mg~, ~yq~,
+~github-cli~, ~nftables~, ...), the development toolchain (~gcc~, ~cargo~,
+~rust~, ~llvm~, ~gradle~, ~ninja~, ~pandoc~, ~pkg-config~), the development
+utilities (~guile~, ~just~, ~passt~, ~podman-compose~), ~nix~ when
+~enable-nix?~, and the collection's own tools.
+
+** Tools
+
+~maak~, ~sift~, ~mutastructura~ and ~bewaking~ are installed into ~/usr/local~
+from the release archives their ~packaging/void/<name>/template~ pins, with
+the SHA-256 checked.  The same templates are xbps-src recipes for a Void host
+that builds them itself.
+
+** Stores
+
+Nix (~enable-nix?~, on) and Guix (~enable-guix?~, off by default and off in
+~config.scm~): ~/etc/nix/nix.conf~, the ~nix-daemon~ enable link, and - with
+Guix - the binary installation in ~/gnu~ and ~/var/guix~, a rendered
+~guix-daemon~ service and ~GUIX_LOCPATH~ for login shells.  The live medium
+carries Void's ~nix~ package and, when ~enable-guix?~, the pinned Guix
+archive; the provisioner copies the archive into the new system's cache, so
+installing Guix there needs no download.
+
+** Runit
+
+~/etc/sv/<name>/run~ and enable links for the custom services and the package
+services: ~nginx~, ~icecast~, ~mpd~, the application daemons,
+~prometheus~, ~loki~, ~grafana~, ~tempo~, ~alloy~, the Podman API, ~sshd~,
+~crond~, ~socklog-unix~, ~nanoklogd~, ~openntpd~, ~dbus~, ~elogind~,
+~dhcpcd~, ~nix-daemon~ and - when ~enable-guix?~ - ~guix-daemon~.
+
+** Host files and application checkouts
+
+~/etc/hostname~, ~/etc/hosts~, ~/etc/localtime~, ~/etc/locale.conf~ with
+locale activation, plus the wolk application repository list for
+~heks-vps apps clone~.
+
+** Security audit
+
+~/etc/cron.d/heks-vps-security~, ~/etc/heks-vps/jobs/security-audit.scm~, and
+the textfile metric contract for the CISA KEV and sshd checks.
+
+** Logs
+
+Flat logs ~/var/log/heks-vps/<service>.log~, the ~socklog-void~ system logs
+and the logrotate files ~/etc/logrotate.d/heks-vps*~.
+
+* The unattended ISO
+
+~heks-vps iso render~ and ~heks-vps iso build~ render and build a Void live
+ISO with an unattended Guile provisioning service.  The medium carries
+~guile~, ~nix~, the console tools and - with ~enable-guix?~ - the Guix binary
+archive, which the provisioner copies into the new system.
+
+With ~iso-offline?~ it also carries a local XBPS repository of the target's
+package closure, the collection tool release archives and tarballs of the
+application checkouts, so the install needs no network; container images are
+fetched by the hourly ~pull-app-images~ job once the target has a route.
+
+The target is installed with ~kernel-package~ (~linux-mainline~ in
+~config.scm~) and the nonfree ~proprietary-packages~ (Void's nonfree
+repository enabled with ~void-repo-nonfree~).  What a build downloads is
+cached in ~iso-cache-directory~ (~/var/cache/heks-vps/iso~, or
+~--cache-dir DIR~) - void-mklive's XBPS caches, the Guix archive, the verified
+tool archives, the application checkouts and the offline repository - so a
+rebuild only fetches what changed.  See [[file:iso.org][iso]].
+
+* What this host deliberately is not
+
+No game server, no desktop-adjacent services, no local MTA, and the stores
+belong to the host rather than to this tree.  [[file:non-goals.org][Non-goals]]
+says why.

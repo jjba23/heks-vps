@@ -38,7 +38,7 @@
   #:use-module ((maak dsl) #:select (mkdir-p with-load-path time-machine
                                             time-machine-manifest-shell))
   #:export (default test check render stage iso-render iso-build secrets
-            audit version version-check release fmt help backup-fetch))
+            audit demo-gif version version-check release fmt help backup-fetch))
 
 ;;; ====== Repository helpers ======
 
@@ -631,7 +631,8 @@ module that fails is still the one the log was last about."
 `config.scm' and `maak.scm' are read by the Guile the pin names, and the
 launcher is read too: a file that does not parse is a task that fails before
 it runs, and the reader is the one that would fail on it."
-  (let ((files '("config.scm" "maak.scm" "bin/heks-vps" "manifest.scm")))
+  (let ((files '("config.scm" "maak.scm" "bin/heks-vps" "manifest.scm"
+                 "docs/img/make-demo.scm")))
     (log-info "Parsing ~a" (string-join files ", "))
     (pinned-guile
      (list "-c"
@@ -683,6 +684,17 @@ for one build:
 (define (audit)
   "Run the security audit and write its Prometheus textfile."
   (run (list "./bin/heks-vps" "audit")))
+
+(define (demo-gif . args)
+  "Render docs/img/demo.gif: the terminal the README opens with.
+
+The picture is drawn by docs/img/make-demo.scm - a Guile script whose session
+is data - with ImageMagick for the frames and gifsicle for the optimisation,
+so it needs `magick' and `gifsicle' on PATH and a monospace font on disk.
+Arguments are passed through: `maak demo-gif -- --out /tmp/demo.gif'."
+  (require-command "magick")
+  (require-command "gifsicle")
+  (run (append (list "guile" "--no-auto-compile" "docs/img/make-demo.scm") args)))
 
 (define (check)
   "Run the test suites, load every module, parse the repository Scheme files,
