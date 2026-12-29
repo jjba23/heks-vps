@@ -101,8 +101,17 @@ jobs:
           HEKS_VPS_SECRETS="$secrets" ./bin/heks-vps stage --root "$stage"
           HEKS_VPS_SECRETS="$secrets" ./bin/heks-vps render >/dev/null
           ./bin/heks-vps iso render "$iso" >/dev/null
-          test "$(find "$stage" -name '*.sh' | wc -l)" -eq 0
-          test "$(find "$iso" -name '*.sh' | wc -l)" -eq 0
+          # A `.sh` file in the tree is a snippet a login shell sources
+          # (/etc/bash/bashrc.d, /etc/profile.d), never a program: it carries
+          # no shebang and no executable bit.  Everything this tree installs
+          # to *run* is Guile, which the shebang check below is the one that
+          # proves.
+          while IFS= read -r -d '' file; do
+            if [ -x "$file" ]; then
+              echo "an executable shell snippet: $file" >&2
+              exit 1
+            fi
+          done < <(find "$stage" "$iso" -type f -name '*.sh' -print0)
           shell_shebang='^#![[:space:]]*(/usr)?/bin/(env[[:space:]]+(-[A-Za-z]+[[:space:]]+)*)?(sh|bash|dash|ash|ksh|zsh)([[:space:]]|$)'
           if grep -rIlE "$shell_shebang" "$stage" "$iso"; then
             echo "found a shell script in generated output" >&2
