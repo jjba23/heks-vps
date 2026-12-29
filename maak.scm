@@ -473,7 +473,7 @@ transferred again, so re-running costs the sidecars and not the archives.  The
 archives stay encrypted: the passphrase is the host's, not this task's.
 
   maak backup-fetch                      every project in backup-projects
-  maak backup-fetch wikimusic postgres   only the projects named
+  maak backup-fetch wikimusic symbanta   only the projects named
   maak backup-fetch -- --dest DIR        copy somewhere other than ~/Downloads
   maak backup-fetch -- --alias NAME      another SSH alias (default: config.scm's)
   maak backup-fetch -- --remote-root PATH  another directory on the box
