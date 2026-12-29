@@ -4,6 +4,9 @@
 All notable changes to heks-vps are recorded here.  Releases are tagged
 ~vX.Y.Z~ and published on GitHub.
 
+* v3.34.3 — 2026-12-29
+- *CI counts shell snippets, not shell scripts.*  The staging step asserted that no ~.sh~ file exists in the staged or rendered tree, and failed on ~/etc/bash/bashrc.d/heks-vps.sh~ - the bash configuration a login shell sources, which is named ~.sh~ and is not a program (no shebang, no executable bit).  The step now asserts that no ~.sh~ file in either tree is executable, and the shebang check beside it still proves that every generated program is Guile.  The check had been failing behind the unit specs, so no run had reached it since v3.30.
+
 * v3.34.2 — 2026-12-29
 - *The last CI assertion names the account the test runs as.*  The migration test asserted `USER=joe` after being handed `#:user (stub-account)`, so CI passed every argv check and failed the one that names the account.  It formats the account it runs as now, and the build is green.
 
